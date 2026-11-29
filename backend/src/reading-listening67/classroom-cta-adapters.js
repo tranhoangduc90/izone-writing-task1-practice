@@ -1,3 +1,5 @@
+import { hasHomeworkCtaLabel } from './web-homework-docs.js';
+
 const readingLegacyCode = '67-reading-materials-beyond-concrete-matching-information-nen-cap-1';
 const readingCodes = [
   readingLegacyCode, '67-reading-homework-butterflies-britain-tfng', '67-reading-green-roofs',
@@ -56,7 +58,7 @@ export function findK67ReadingHomeworkCode(document, courseId) {
 
 export function findK67ListeningHomeworkCode(document) {
   const paragraphs = documentParagraphs(document);
-  return paragraphs.some(p => p.trim() === listeningAnchor)
+  return hasHomeworkCtaLabel(document, listeningAnchor)
     ? exclusiveMarker(paragraphs, listeningCodes, 'LISTENING_HW_CODE_AMBIGUOUS')
     : null;
 }

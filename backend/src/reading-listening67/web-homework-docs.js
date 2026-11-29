@@ -15,8 +15,15 @@ const allTabs=tabs=>(tabs||[]).flatMap(tab=>[tab,...allTabs(tab.childTabs)]);
 const runs=content=>(content||[]).flatMap(e=>e.paragraph?.elements||[]).filter(e=>e.textRun).map(e=>({start:e.startIndex,end:e.startIndex+e.textRun.content.length,text:e.textRun.content,style:e.textRun.textStyle||{}}));
 const cellText=cell=>runs(cell?.content).map(r=>r.text).join('').replace(/\n$/,'');
 function scan(content,parents=[],found={paragraphs:[],statuses:[]},statusLabel=HOMEWORK_STATUS){
+ let flow={};
  for(const e of content||[]){
-  if(e.paragraph){const rs=runs([e]);found.paragraphs.push({text:rs.map(r=>r.text).join(''),runs:rs,parents});}
+  if(e.paragraph){
+   const rs=runs([e]),textOnly=(e.paragraph.elements||[]).every(part=>part.textRun);
+   found.paragraphs.push({text:rs.map(r=>r.text).join(''),runs:rs,parents,flow:textOnly?flow:null});
+   if(!textOnly)flow={};
+   continue;
+  }
+  flow={};
   if(!e.table)continue;
   const rows=e.table.tableRows||[];
   for(let i=0;i<rows.length-1;i++)for(let col=0;col<(rows[i].tableCells||[]).length;col++){
@@ -33,6 +40,32 @@ export function homeworkMarkerTabs(document,code){
  return allTabs(document.tabs).flatMap(tab=>scan(tab.documentTab?.body?.content).paragraphs
   .filter(p=>p.text.trim()===code).map(()=>tab.tabProperties?.tabId));
 }
+const normalizedCtaLabel=text=>text.normalize('NFKC').trim().replace(/\s+/gu,' ');
+
+// The label must end at the requested paragraph. Only adjacent text paragraphs
+// in the same document body or table cell can contribute to one label.
+function ctaParagraphsEndingAt(paragraphs,end,label){
+ const flow=paragraphs[end]?.flow;
+ if(!flow)return [];
+ let suffix='';
+ for(let index=end;index>=0&&paragraphs[index].flow===flow;index--){
+  const text=normalizedCtaLabel(paragraphs[index].text);
+  suffix=suffix?text+' '+suffix:text;
+  if(suffix===label)return paragraphs.slice(index,end+1);
+  if(!label.endsWith(' '+suffix))break;
+ }
+ return [];
+}
+
+export function hasHomeworkCtaLabel(document,label){
+ const expected=normalizedCtaLabel(label);
+ const contents=document.tabs?.length?allTabs(document.tabs).map(tab=>tab.documentTab?.body?.content):[document.body?.content];
+ return contents.some(content=>{
+  const paragraphs=scan(content).paragraphs.filter(p=>p.text.trim());
+  return paragraphs.some((_,index)=>ctaParagraphsEndingAt(paragraphs,index,expected).length>0);
+ });
+}
+
 function indexAt(rs,offset){
  let used=0;
  for(const r of rs){if(offset<used+r.text.length)return r.start+offset-used;used+=r.text.length;}
@@ -57,11 +90,22 @@ export function locateReading67Homework(document,binding,contract={}){
  const mentions=paragraphs.filter(p=>p.text.trim()===binding.code);
  const markerTabs=homeworkMarkerTabs(document,binding.code);
  if(mentions.length!==1||markerTabs.length!==1||markerTabs[0]!==binding.tab_id)fail('DOC_CODE_MISMATCH');
- const ctaLabel=contract.cta||HOMEWORK_CTA;
- const code=mentions[0],at=paragraphs.indexOf(code),cta=paragraphs[at-1];
- if(!cta||cta.text.trim()!==ctaLabel)fail('DOC_CTA_PAIR_INVALID');
- const offset=cta.text.indexOf(ctaLabel),start=indexAt(cta.runs,offset);
- charsBetween(cta.runs,start,start+ctaLabel.length);
+ const ctaLabel=normalizedCtaLabel(contract.cta||HOMEWORK_CTA);
+ const code=mentions[0],at=paragraphs.indexOf(code);
+ const labelParagraphs=ctaParagraphsEndingAt(paragraphs,at-1,ctaLabel);
+ if(!labelParagraphs.length)fail('DOC_CTA_PAIR_INVALID');
+ const preceding=at-labelParagraphs.length-1;
+ if(paragraphs[preceding]?.flow===labelParagraphs[0].flow&&ctaParagraphsEndingAt(paragraphs,preceding,ctaLabel).length)
+  fail('DOC_CTA_PAIR_INVALID');
+ const fragments=[];
+ for(const p of labelParagraphs)for(const span of p.text.matchAll(/[^\r\n\v\u2028\u2029]+/gu)){
+  const text=span[0].trim();
+  if(!text)continue;
+  const offset=span.index+span[0].length-span[0].trimStart().length;
+  const start=indexAt(p.runs,offset),end=start+text.length;
+  fragments.push({start,end,chars:charsBetween(p.runs,start,end)});
+ }
+ const cta={...labelParagraphs.at(-1),start:fragments[0].start,end:fragments.at(-1).end,fragments};
  let candidates=[];
  for(const parent of [...code.parents].reverse()){
   // Ô trạng thái phải thuộc chính bảng bao mã, không lấy từ bảng bài bên cạnh.
@@ -69,18 +113,26 @@ export function locateReading67Homework(document,binding,contract={}){
   if(scoped.length){candidates=scoped;break;}
  }
  if(candidates.length!==1)fail('DOC_STATUS_AMBIGUOUS');
- return {tabId:binding.tab_id,cta:{...cta,start,end:start+ctaLabel.length},cell:candidates[0].cell};
+ return {tabId:binding.tab_id,cta,cell:candidates[0].cell};
 }
 
 export function planReading67HomeworkWrite(document,binding,job,contract={}){
  const scope=locateReading67Homework(document,binding,contract),tabId=scope.tabId;
  if(job.kind==='cta'){
   if(!/^https:\/\//.test(job.payload.url||''))fail('DOC_LINK_INVALID');
-  const {cta}=scope,correct=charsBetween(cta.runs,cta.start,cta.end).every(({style})=>{
+  const {fragments}=scope.cta;
+  const existingLinks=new Set(fragments.flatMap(({chars})=>chars.map(({style})=>style.link?.url).filter(Boolean)));
+  if(existingLinks.size>1)fail('DOC_CTA_PAIR_INVALID');
+  const isCurrent=({style})=>{
    const rgb=style.foregroundColor?.color?.rgbColor;
    return style.link?.url===job.payload.url&&style.underline!==true&&rgb?.red===1&&rgb?.green===1&&rgb?.blue===1;
-  });
-  return {revisionId:document.revisionId,verified:correct,requests:correct?[]:[{updateTextStyle:{range:{startIndex:cta.start,endIndex:cta.end,tabId},textStyle:{link:{url:job.payload.url},underline:false,foregroundColor:{color:{rgbColor:{red:1,green:1,blue:1}}}},fields:'link,underline,foregroundColor'}}]};
+  };
+  const requests=fragments.filter(({chars})=>!chars.every(isCurrent)).map(({start,end})=>({updateTextStyle:{
+   range:{startIndex:start,endIndex:end,tabId},
+   textStyle:{link:{url:job.payload.url},underline:false,foregroundColor:{color:{rgbColor:{red:1,green:1,blue:1}}}},
+   fields:'link,underline,foregroundColor',
+  }}));
+  return {revisionId:document.revisionId,verified:requests.length===0,requests};
  }
  if(job.kind!=='status')fail('DOC_STATUS_INVALID');
  if(job.payload.link&&!/^https:\/\//.test(job.payload.link))fail('DOC_LINK_INVALID');

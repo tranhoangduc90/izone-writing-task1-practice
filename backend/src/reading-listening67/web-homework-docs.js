@@ -44,7 +44,8 @@ const normalizedCtaLabel=text=>text.normalize('NFKC').trim().replace(/\s+/gu,' '
 
 // The label must end at the requested paragraph. Only adjacent text paragraphs
 // in the same document body or table cell can contribute to one label.
-function ctaParagraphsEndingAt(paragraphs,end,label){
+export function ctaParagraphsEndingAt(paragraphs,end,label){
+ label=normalizedCtaLabel(label);
  const flow=paragraphs[end]?.flow;
  if(!flow)return [];
  let suffix='';

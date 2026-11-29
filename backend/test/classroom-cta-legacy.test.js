@@ -91,3 +91,41 @@ test('đọc lại chặn cả thay đổi style ngoài CTA dù hyperlink hợp 
   const h = harness([practice, code, 'Văn bản ngoài CTA'], { changeOtherStyle: true });
   await assert.rejects(h.adapter(event, context), { code: 'CTA_LEGACY_CONTENT_OR_STYLE_CHANGED' });
 });
+
+test('Legacy K67 và proof Reading cùng nhận nhãn tách đoạn, đọc lại đúng link và 0 ghi khi lặp', async () => {
+  const first='NHẤN VÀO',rest=label=>label.slice(first.length+1);
+  const h=harness([first,rest(practice),code,first,rest(old),'67-reading-01',old,'67-listening-02','Ghi chú']);
+  const firstResult=await h.adapter(event,context);
+  assert.equal(firstResult.status,'verified');
+  assert.equal(firstResult.entryUrls.length,3);
+  assert.deepEqual(h.writes,[5]);
+  assert.deepEqual([...h.units],['67-reading-01','67-listening-02']);
+  const revision=h.current().revisionId;
+  const secondResult=await h.adapter(event,context);
+  assert.deepEqual(secondResult,firstResult);
+  assert.deepEqual(h.writes,[5]);
+  assert.equal(h.current().revisionId,revision);
+});
+
+test('Legacy K67 nút tách đoạn có mã sai chặn cả ghi và đăng ký', async () => {
+  const first='NHẤN VÀO',rest=old.slice(first.length+1);
+  const h=harness([first,rest,'67-listening-02-sai-ma']);
+  assert.deepEqual(await h.adapter(event,context),{
+    documentId,status:'review',errorCode:'CTA_1_ASSIGNMENT_CODE_INVALID',
+  });
+  assert.deepEqual(h.writes,[]);
+  assert.equal(h.units.size,0);
+});
+
+test('Legacy K67 nút tách đoạn có hai URL khác nhau giữ nguyên Docs', async () => {
+  const first='NHẤN VÀO',rest=old.slice(first.length+1);
+  const h=harness([first,rest,'67-listening-02']);
+  const [a,b]=h.current().tabs[0].documentTab.body.content;
+  a.paragraph.elements[0].textRun.textStyle.link={url:'https://example.test/one'};
+  b.paragraph.elements[0].textRun.textStyle.link={url:'https://example.test/two'};
+  assert.deepEqual(await h.adapter(event,context),{
+    documentId,status:'review',errorCode:'CTA_1_LINK_CONFLICT',
+  });
+  assert.deepEqual(h.writes,[]);
+  assert.equal(h.units.size,0);
+});

@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
+import { ctaParagraphsEndingAt } from './web-homework-docs.js';
 
 const legacyAnchor = 'NHẤN VÀO ĐÂY ĐỂ CHẤM BÀI NGAY';
 const practiceAnchor = 'NHẤN VÀO ĐÂY ĐỂ LUYỆN TẬP READING';
@@ -20,12 +21,17 @@ function requireLegacy(condition, code) {
 function walkDocument(doc) {
   const paragraphs = [];
   function read(items, tabId, parents = []) {
+    let flow = {};
     for (const item of items || []) {
       if (item.paragraph) {
         const runs = item.paragraph.elements || [];
         const raw = runs.map(run => run.textRun?.content || '').join('');
-        paragraphs.push({ raw, text: raw.trim(), tabId, parents, runs });
+        const plain = runs.every(run => typeof run.textRun?.content === 'string');
+        paragraphs.push({ raw, text: raw.trim(), tabId, parents, runs, flow: plain ? flow : null });
+        if (!plain) flow = {};
+        continue;
       }
+      flow = {};
       for (const row of item.table?.tableRows || []) {
         for (const cell of row.tableCells || []) read(cell.content, tabId, [...parents, { table: item.table, cell }]);
       }
@@ -48,9 +54,8 @@ function currentStyle(style, url) {
   return style?.link?.url === url && style?.underline !== true && rgb?.red === 1 && rgb.green === 1 && rgb.blue === 1;
 }
 
-function linkFor(paragraph, url) {
-  const offset = paragraph.raw.indexOf(paragraph.text);
-  const finish = offset + paragraph.text.length;
+function linkFor(paragraph, url, offset, finish) {
+  const existing = new Set();
   let position = 0, startIndex = null, endIndex = null, correct = true;
   for (const run of paragraph.runs) {
     const text = run.textRun?.content ?? '';
@@ -62,17 +67,33 @@ function linkFor(paragraph, url) {
       requireLegacy(endIndex === null || endIndex === from, 'CTA_LEGACY_RANGE_INVALID');
       startIndex ??= from;
       endIndex = from + right - left;
+      const current = run.textRun.textStyle?.link?.url;
+      if (current) existing.add(current);
       correct &&= currentStyle(run.textRun.textStyle, url);
     }
     position += text.length;
   }
-  requireLegacy(startIndex !== null && endIndex - startIndex === paragraph.text.length, 'CTA_LEGACY_RANGE_INVALID');
+  requireLegacy(startIndex !== null && endIndex - startIndex === finish - offset, 'CTA_LEGACY_RANGE_INVALID');
   const range = { startIndex, endIndex, ...(paragraph.tabId ? { tabId: paragraph.tabId } : {}) };
-  return { range, url, correct, request: { updateTextStyle: {
+  return { range, url, correct, existing, request: { updateTextStyle: {
     range, fields: styleKeys.join(','), textStyle: {
       link: { url }, underline: false, foregroundColor: { color: { rgbColor: { red: 1, green: 1, blue: 1 } } },
     },
   } } };
+}
+
+function linksFor(paragraphs, url) {
+  const links = [];
+  for (const paragraph of paragraphs) {
+    for (const span of paragraph.raw.matchAll(/[^\r\n\v\u2028\u2029]+/gu)) {
+      const text = span[0].trim();
+      if (!text) continue;
+      const start = span.index + span[0].length - span[0].trimStart().length;
+      links.push(linkFor(paragraph, url, start, start + text.length));
+    }
+  }
+  requireLegacy(new Set(links.flatMap(link => [...link.existing])).size <= 1, 'CTA_LEGACY_LINK_CONFLICT');
+  return links;
 }
 
 const normalizedCode = value => value?.text.normalize('NFKC').toLowerCase();
@@ -82,7 +103,8 @@ function planOldLinks(paragraphs, event) {
   const codes = new Set(), skills = new Set();
   let position = 0;
   for (const [index, cta] of paragraphs.entries()) {
-    if (cta.text !== legacyAnchor) continue;
+    const label = ctaParagraphsEndingAt(paragraphs, index, legacyAnchor);
+    if (!label.length) continue;
     position++;
     const next = paragraphs[index + 1];
     const code = normalizedCode(next);
@@ -95,10 +117,10 @@ function planOldLinks(paragraphs, event) {
     else {
       const query = new URLSearchParams({ documentId: event.doc_id, assignmentCode: code });
       try {
-        links.push(linkFor(cta, root + 'check-now.html?' + query));
+        links.push(...linksFor(label, root + 'check-now.html?' + query));
       } catch (error) {
-        if (error.code !== 'CTA_LEGACY_RANGE_INVALID') throw error;
-        errors.push('CTA_' + position + '_RANGE_INVALID');
+        if (!['CTA_LEGACY_RANGE_INVALID', 'CTA_LEGACY_LINK_CONFLICT'].includes(error.code)) throw error;
+        errors.push('CTA_' + position + (error.code.endsWith('LINK_CONFLICT') ? '_LINK_CONFLICT' : '_RANGE_INVALID'));
         continue;
       }
       registrations.push({ assignmentCode: code, ...(cta.tabId ? { tabId: cta.tabId } : {}) });
@@ -118,7 +140,8 @@ function planPracticeLink(paragraphs, event, proof) {
   }
   requireLegacy(matches.length === 1, 'READING9_CTA_CODE_DUPLICATE');
   const codeParagraph = paragraphs[matches[0]], target = paragraphs[matches[0] - 1];
-  requireLegacy(target && target.tabId === codeParagraph.tabId && target.text === practiceAnchor, 'READING9_CTA_PAIR_INVALID');
+  const label = ctaParagraphsEndingAt(paragraphs, matches[0] - 1, practiceAnchor);
+  requireLegacy(target && target.tabId === codeParagraph.tabId && label.length, 'READING9_CTA_PAIR_INVALID');
   const codeParent = codeParagraph.parents.at(-1), targetParent = target.parents.at(-1);
   if (codeParent || targetParent) {
     requireLegacy(codeParent && (targetParent?.table === codeParent.table
@@ -135,7 +158,7 @@ function planPracticeLink(paragraphs, event, proof) {
   const validConfirmation = proof.entryMode === 'self-confirmation' && proof.entryUrl.startsWith(confirmationPrefix)
     && /^[0-9a-f-]{36}$/i.test(proof.entryUrl.slice(confirmationPrefix.length));
   requireLegacy(proof.entryUrl === studentUrl || validConfirmation, 'READING_CTA_OWNER_LINK_MISMATCH');
-  return linkFor(target, proof.entryUrl);
+  return linksFor(label, proof.entryUrl);
 }
 
 // Keep canonical spans rather than a copy of the style for every character in the document.
@@ -196,7 +219,7 @@ export function createK67LegacyCta({ docs, register, practiceProof }) {
     const hasPractice = paragraphs.some(p => practiceCodes.some(code => normalizedCode(p).includes(code)));
     const special = hasPractice ? planPracticeLink(paragraphs, event, await practiceProof(event, context)) : null;
     const old = planOldLinks(paragraphs, event);
-    const links = [...(special ? [special] : []), ...(old.errorCode ? [] : old.links)];
+    const links = [...(special ?? []), ...(old.errorCode ? [] : old.links)];
     if (!links.length) return { documentId: event.doc_id,
       ...(old.errorCode ? { status: 'review', errorCode: old.errorCode } : { status: 'not_applicable' }) };
     const expected = canonicalSpans(before, links, false);
@@ -220,6 +243,6 @@ export function createK67LegacyCta({ docs, register, practiceProof }) {
     requireLegacy(isDeepStrictEqual(expected, canonicalSpans(after, links, true)), 'CTA_LEGACY_CONTENT_OR_STYLE_CHANGED');
     return { documentId: event.doc_id,
       ...(old.errorCode ? { status: 'review', errorCode: old.errorCode }
-        : { status: 'verified', entryUrls: links.map(link => link.url) }) };
+        : { status: 'verified', entryUrls: [...new Set(links.map(link => link.url))] }) };
   };
 }

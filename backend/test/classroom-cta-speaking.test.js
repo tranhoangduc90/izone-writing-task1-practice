@@ -79,7 +79,8 @@ test('không chọn bừa registry trùng hoặc timestamp thiếu múi giờ', 
 test('registry và luồng Speaking giữ nguyên mã CTA clone ở lớp đã đăng ký', async () => {
   for (const code of [
     '67-speaking-on_tap_lam_ro_diem_giua-clone', '67-speaking-freestyle_on_tap-clone',
-    '67-speaking-ly_do_hanh_vi-clone', '67-speaking-cach_lam_mot_viec-clone'
+    '67-speaking-ly_do_hanh_vi-clone', '67-speaking-cach_lam_mot_viec-clone',
+    '67-speaking-so_sanh-clone'
   ]) {
     const apiRow = { ...registry, assignment_code: code };
     const [scanned] = parseK67SpeakingScopes({ ok: true, assignments: [apiRow] });

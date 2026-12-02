@@ -1,5 +1,7 @@
 import {isLesson6Outline,lesson6OutlineRelation,LESSON6_STANCES} from './writing-lesson6.mjs';
 
+import {FASHION_STANCES,isFashionIdeas} from './writing-fashion-homework.mjs';
+
 // Hai thân bài dùng cùng chính sách chấm; khóa có tiền tố giữ đúng nguồn–đích khi lưu/AI trả muộn.
 export const GUIDED='guided-bax-v1', WHOLE='whole-chain-v1', MULTI='two-bodies-v1';
 export const PREPARATION='ideas-first-v1';
@@ -12,11 +14,16 @@ const preparationKindOf=s=>s.activity==='lesson15'&&s.preparationKind===OPINION?
 export const AGREEMENT_LEVELS=['Đồng ý hoàn toàn','Phản đối hoàn toàn','Đồng ý một phần'];
 export const OUTLINE_DIRECTIONS={agree:'Nghiêng về đồng ý',disagree:'Nghiêng về phản đối',balanced:'Cân bằng hai phía'};
 export const isBodyOutline=s=>s.outlineOnly===true;
-export const isTwoQuestionOutline=s=>isBodyOutline(s)&&s.activity==='lesson4';
+export const isTwoQuestionOutline=s=>isBodyOutline(s)&&(s.activity==='lesson4'||isFashionIdeas(s));
 export const validOutlineDirection=value=>typeof value==='string'&&Object.hasOwn(OUTLINE_DIRECTIONS,value);
 export const validOutlineStance=(s,value)=>isLesson6Outline(s)?typeof value==='string'&&Object.hasOwn(LESSON6_STANCES,value):validOutlineDirection(value);
 export function outlineRelation(s){
  const steps=[s.steps?.body1_topic,s.steps?.body2_topic];
+ if(isFashionIdeas(s)){
+  const stance=s.practice?.stance;
+  if(s.practice?.status!=='accepted'||steps.some(step=>step?.status!=='passed'))return 'waiting';
+  return FASHION_STANCES.includes(stance)&&steps[1].fashionStance===stance?'passed':'fashion_stance';
+ }
  if(isTwoQuestionOutline(s))return steps.every(step=>step?.status==='passed')?'passed':'waiting';
  const stance=s.responses?.stance;
  if(isLesson6Outline(s))return lesson6OutlineRelation(stance,steps);

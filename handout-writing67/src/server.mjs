@@ -16,6 +16,7 @@ import {createProcessor,gatewayAdapter} from './processor.mjs';
 import {createLesson4ShareWorker, lesson4ShareAnalyzer, lesson4ShareEnabled} from './writing-lesson4-share.mjs';
 import {lesson6ShareEnabled} from './writing-lesson6.mjs';
 import {LESSON6_RECOGNIZER_VERSION,lesson6ShareAnalyzer,verifyLesson6Conversation} from './writing-lesson6-share.mjs';
+import {FASHION_RECOGNIZER_VERSION,fashionShareAnalyzer,fashionShareEnabled,verifyFashionConversation} from './writing-fashion-homework.mjs';
 import {readSpeakingShare} from './vendor/chatgpt-share-reader.mjs';
 
 // Chỉ mở tiến trình Handout 67. Không import app/server/notifier Writing hoặc biến env chung.
@@ -63,7 +64,35 @@ if(lesson7Scope.length){
     defaultClass:{enumerable:true,get(){return this.classes.includes(defaultClass)?defaultClass:this.classes[0];}},
   });
 }
+const fashionCourseScope=process.env.HANDOUT67_FASHION_COURSE_SCOPE?.split(',').filter(Boolean)||[];
+if(fashionCourseScope.some(ref=>!/^IC[0-9]+$/.test(ref)||!settings.classes.includes(ref))||
+   new Set(fashionCourseScope).size!==fashionCourseScope.length||
+   fashionCourseScope.length&&(!courseRosterPath||!lessons.lesson8||!lessons.lesson9))throw Error('FASHION_COURSE_SCOPE_INVALID');
+function fashionCourseRoster(){
+  const snapshot=fashionCourseScope.length?lesson5CourseRoster():null;
+  if(!snapshot)return null;
+  const classes=snapshot.classes.filter(row=>fashionCourseScope.includes(row.classRef)&&row.students.length);
+  const refs=classes.map(row=>row.classRef);
+  const teachers=snapshot.teachers.map(grant=>({...grant,classes:grant.classes.filter(ref=>refs.includes(ref))})).filter(grant=>grant.classes.length);
+  return {classes,teachers};
+}
 const roster=async(activity,scope)=>{
+  if(activity==='lesson8'&&fashionCourseScope.length){
+    const snapshot=fashionCourseRoster();
+    if(!snapshot)throw Object.assign(new Error('ROSTER_UNAVAILABLE'),{status:503});
+    return snapshot.classes;
+  }
+  if(activity==='lesson9'&&fashionCourseScope.length){
+    const current=fashionCourseRoster();
+    const legacy=await staticRoster(activity,scope).catch(error=>{if(!current)throw error;return [];});
+    const combined=new Map(legacy.map(row=>[row.classRef,row]));
+    for(const row of current?.classes||[]){
+      const former=combined.get(row.classRef)?.students||[];
+      const seen=new Set(row.students.map(s=>s.studentRef));
+      combined.set(row.classRef,{...row,students:[...row.students,...former.filter(s=>!seen.has(s.studentRef))]});
+    }
+    return [...combined.values()];
+  }
   if(activity==='lesson7'&&lesson7Scope.length){
     const snapshot=lesson7CourseRoster();
     const legacy=(await staticRoster(activity,scope)).filter(row=>lesson7LegacyClasses.includes(row.classRef));
@@ -84,11 +113,14 @@ const roster=async(activity,scope)=>{
   const snapshot=activity==='lesson5'?lesson5CourseRoster():null;
   return snapshot?snapshot.classes:staticRoster(activity,scope);
 };
+const legacyFashionClasses=fashionCourseScope.length?(process.env.HANDOUT67_FASHION_LEGACY_CLASSES||'').split(',').filter(Boolean):null;
+if(legacyFashionClasses?.some(ref=>!lessons.lesson9.classes?.includes(ref)))throw Error('FASHION_COURSE_SCOPE_INVALID');
 const writingEntryKey=process.env.HANDOUT67_WRITING_ENTRY_KEY_FILE?
   fs.readFileSync(process.env.HANDOUT67_WRITING_ENTRY_KEY_FILE,'utf8').trim():null;
-if((lesson4ShareEnabled(lessons.lesson4)||lesson6ShareEnabled(lessons.lesson6))&&(!writingEntryKey||writingEntryKey.length<32||
+if((lesson4ShareEnabled(lessons.lesson4)||lesson6ShareEnabled(lessons.lesson6)||fashionShareEnabled(lessons.lesson8))&&(!writingEntryKey||writingEntryKey.length<32||
   [settings.internalSecret,settings.secret].includes(writingEntryKey)))throw Error('WRITING_ENTRY_CONFIG_REQUIRED');
 const service=createService({store,roster,secret:settings.secret,renderJob,lessons,
+  fashionHomeworkImport:process.env.HANDOUT67_LESSON9_HOMEWORK==='1',legacyFashionClasses,
   lesson5HomeworkImport:process.env.HANDOUT67_LESSON5_HOMEWORK==='1',
   lesson7HomeworkImport:process.env.HANDOUT67_LESSON7_HOMEWORK==='1',lesson7CanOpen:lesson7Scope.length>0,retryDelays:[0,5000,15000]});
 // Không có pump gọi AI nền; n8n phải chờ endpoint xử lý mỗi attempt để giữ trần chung.
@@ -115,6 +147,8 @@ if(nativeDispatch) {
   });
 }
 const shareWorkers=[
+ fashionShareEnabled(lessons.lesson8)&&createLesson4ShareWorker({store,readShare:readSpeakingShare,analyze:fashionShareAnalyzer(callAI),
+   activity:'lesson8',verify:verifyFashionConversation,recognizerVersion:FASHION_RECOGNIZER_VERSION}),
  lesson4ShareEnabled(lessons.lesson4)&&createLesson4ShareWorker({store,readShare:readSpeakingShare,analyze:lesson4ShareAnalyzer(callAI)}),
  lesson6ShareEnabled(lessons.lesson6)&&createLesson4ShareWorker({store,readShare:readSpeakingShare,analyze:lesson6ShareAnalyzer(callAI),
   activity:'lesson6',verify:verifyLesson6Conversation,recognizerVersion:LESSON6_RECOGNIZER_VERSION}),
@@ -136,7 +170,10 @@ oauth.transporter.defaults={...oauth.transporter.defaults,timeout:5000};
 const registry=()=>{
   const value=JSON.parse(fs.readFileSync(settings.teacherFile,'utf8'));
   const lesson5Registry=lesson5TeacherRegistry(validateTeacherRegistry(value,settings.classes),lesson5CourseRoster());
-  return lesson5TeacherRegistry(lesson5Registry,lesson7CourseRoster(),'lesson7');
+  const lesson7Registry=lesson5TeacherRegistry(lesson5Registry,lesson7CourseRoster(),'lesson7');
+  const fashion=fashionCourseRoster();
+  const lesson8Registry=lesson5TeacherRegistry(lesson7Registry,fashion,'lesson8');
+  return lesson5TeacherRegistry(lesson8Registry,fashion,'lesson9');
 };
 if(settings.teacherFile)registry();
 const teacher=settings.teacherFile?createTeacher({db:pool,store,roster,registry,lessons,secret:settings.teacherSecret,verifyGoogleToken:async(token,audience)=>(await oauth.verifyIdToken({idToken:token,audience})).getPayload()}):null;

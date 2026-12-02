@@ -5,7 +5,7 @@ function requireWriting(condition, code) {
 }
 const numeric = /^[1-9][0-9]{0,19}$/;
 const codePattern = /^[a-zA-Z0-9_-]{4,100}$/;
-const pendingCourseworkCodes = ['hw-writing-67-than-bai-mua-sam-khong-can-thiet','hw-writing-67-handout-lesson-7'];
+const pendingCourseworkCodes = ['hw-writing-67-than-bai-mua-sam-khong-can-thiet','hw-writing-67-handout-lesson-7','hw-writing-67-handout-lesson-9'];
 const cleanCode = (error, fallback) => /^[A-Z0-9_]{1,100}$/.test(error?.code || '') ? error.code : fallback;
 
 export function createK67WritingRegistry({ pool, useReadonlyView = false, classCodes }) {

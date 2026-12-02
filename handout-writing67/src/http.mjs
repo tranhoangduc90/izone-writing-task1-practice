@@ -58,10 +58,13 @@ export function createApi({service,teacher=null,processor=null,origins,internalS
         path===prefix+'/integrations/homework/lesson7/writing-outline';
       const lesson7Entry=!origin&&writingEntryKey&&lesson7Writing&&req.method==='POST'&&
         equal(req.headers.authorization,'Bearer '+writingEntryKey);
+      const verifiedFashion=!origin&&writingEntryKey&&equal(req.headers.authorization,'Bearer '+writingEntryKey)&&
+        (path.startsWith(prefix+'/integrations/homework/lesson8/')||path.startsWith(prefix+'/integrations/homework/lesson9/')||
+          path===prefix+'/roster'&&['lesson8','lesson9'].includes(requestUrl.searchParams.get('activity')));
       if(!internal && path!==prefix+'/health'){
         const now=Date.now();
         // The authenticated Docs worker reads independently of the public entry budget.
-        let key=lesson6Read?'writing-lesson6-read':lesson7Entry?'writing-lesson7-entry':'bootstrap:'+networkAddress(req);
+        let key=verifiedFashion?'writing-fashion-bridge':lesson6Read?'writing-lesson6-read':lesson7Entry?'writing-lesson7-entry':'bootstrap:'+networkAddress(req);
         const sessionPath=path.match(/^\/api\/handout67\/v1\/sessions\/([^/]+)(?:\/|$)/);
         if(sessionPath && uuid.test(sessionPath[1])) {
           service.authorizeSession(sessionPath[1],req.headers.authorization?.replace(/^Bearer /,''));
@@ -70,7 +73,7 @@ export function createApi({service,teacher=null,processor=null,origins,internalS
         for(const [k,v] of limits)if(v.until<=now)limits.delete(k);
         if(limits.size>=10000&&!limits.has(key))fail('RATE_LIMITED',429);
         const bucket=limits.get(key)||{until:now+60000,count:0};bucket.count++;limits.set(key,bucket);
-        if(bucket.count>(lesson6Read||lesson7Entry?480:120)){res.setHeader('Retry-After','60');fail('RATE_LIMITED',429);}
+        if(bucket.count>(lesson6Read||lesson7Entry||verifiedFashion?480:120)){res.setHeader('Retry-After','60');fail('RATE_LIMITED',429);}
       }
       let value,status=200;
       if(teacherPath){
@@ -113,12 +116,13 @@ export function createApi({service,teacher=null,processor=null,origins,internalS
       else if(path.startsWith(prefix+'/lessons/')&&req.method==='GET')value={lesson:service.lesson(path.slice((prefix+'/lessons/').length))};
       else if(path===prefix+'/roster'&&req.method==='GET'){
         const activity=requestUrl.searchParams.get('activity')||'lesson5';
-        if(['lesson4','lesson6'].includes(activity)&&!equal(req.headers.authorization,writingEntryKey&&'Bearer '+writingEntryKey))fail('WRITING_ENTRY_REQUIRED',403);
-        value={classes:await service.roster(activity)};
+        if(['lesson4','lesson6','lesson8'].includes(activity)&&!equal(req.headers.authorization,writingEntryKey&&'Bearer '+writingEntryKey))fail('WRITING_ENTRY_REQUIRED',403);
+        const verified=!origin&&writingEntryKey&&equal(req.headers.authorization,'Bearer '+writingEntryKey);
+        value={classes:await (activity==='lesson9'&&!verified?service.publicRoster(activity):service.roster(activity))};
       }
       else if(path===prefix+'/sessions'&&req.method==='POST'){
         const input=await jsonBody(req);
-        if(['lesson4','lesson6'].includes(input?.activity)&&!equal(req.headers.authorization,writingEntryKey&&'Bearer '+writingEntryKey))fail('WRITING_ENTRY_REQUIRED',403);
+        if(['lesson4','lesson6','lesson8'].includes(input?.activity)&&!equal(req.headers.authorization,writingEntryKey&&'Bearer '+writingEntryKey))fail('WRITING_ENTRY_REQUIRED',403);
         value=await service.open(input,req.headers.authorization?.replace(/^Bearer /,''));status=201;
       }
       else if(path===prefix+'/integrations/homework/lesson5/open'&&req.method==='POST'){
@@ -152,6 +156,16 @@ export function createApi({service,teacher=null,processor=null,origins,internalS
           }
         }
       }
+      else if(req.method==='POST'&&[prefix+'/integrations/homework/lesson8/progress',
+        prefix+'/integrations/homework/lesson9/open-writing',prefix+'/integrations/homework/lesson9/writing-outline',
+        prefix+'/integrations/homework/lesson9/transfer'].includes(path)){
+        if(origin||!writingEntryKey||!equal(req.headers.authorization,'Bearer '+writingEntryKey))fail('WRITING_ENTRY_REQUIRED',403);
+        const input=await jsonBody(req);
+        if(path.endsWith('/progress'))value={progress:await service.readFashionIdeasProgress(input)};
+        else if(path.endsWith('/open-writing')){value=await service.openLesson9Writing(input);status=201;}
+        else if(path.endsWith('/writing-outline'))value={outline:await service.readLesson9WritingOutline(input)};
+        else value={transfer:await service.transferFashionIdeas(input)};
+      }
       else if(path===prefix+'/integrations/homework/lesson5/outline'&&req.method==='POST'){
         if(origin||!lesson5OutlineKey||!equal(req.headers.authorization,'Bearer '+lesson5OutlineKey))fail('WRITING_ENTRY_REQUIRED',403);
         value={outline:await service.readHomeworkLesson5Outline(await jsonBody(req))};
@@ -180,7 +194,7 @@ export function createApi({service,teacher=null,processor=null,origins,internalS
         const match=path.match(/^\/api\/handout67\/v1\/sessions\/([^/]+)(?:\/(practice|responses|checks|attest|edit|threads|idea2|vocabulary\/(?:[012]|all)\/retry))?$/);
         if(!match||!uuid.test(match[1]))fail('NOT_FOUND',404);
         const ref=match[1],token=req.headers.authorization?.replace(/^Bearer /,'');
-        if((token?.startsWith('writing4-')||token?.startsWith('writing7-'))&&!equal(req.headers['x-handout67-writing-entry'],writingEntryKey))fail('WRITING_ENTRY_REQUIRED',403);
+        if((token?.startsWith('writing4-')||token?.startsWith('writing7-')||token?.startsWith('writing8-')||token?.startsWith('writing9-'))&&!equal(req.headers['x-handout67-writing-entry'],writingEntryKey))fail('WRITING_ENTRY_REQUIRED',403);
         if(req.method==='GET'&&!match[2]){
           const result=await service.readForPoll(ref,token,req.headers['if-none-match']);
           if(result.etag){

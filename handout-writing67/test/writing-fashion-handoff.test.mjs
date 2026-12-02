@@ -1,0 +1,87 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
+import {readFile} from 'node:fs/promises';
+import {PGlite} from '@electric-sql/pglite';
+import {createApi} from '../src/http.mjs';
+import {createService} from '../src/service.mjs';
+import {createStore} from '../src/store.mjs';
+import {FASHION_TOPIC,FASHION_SHARE_POLICY} from '../src/writing-fashion-homework.mjs';
+
+test('Fashion bridge preserves the Handout draft and binds the import to one verified learner', async t=>{
+  const db=new PGlite();
+  t.after(()=>db.close());
+  for(const file of ['001-initial.sql','002-activity-log.sql'])await db.exec(await readFile(new URL('../db/'+file,import.meta.url),'utf8'));
+  const classRef='IC9998',studentRef='qa-owner',wrongStudent='qa-other';
+  const activity=(number,extra)=>({activity:'lesson'+number,topic:FASHION_TOPIC,classes:[classRef],promptVersion:'test-fashion',workflowMode:'whole-chain-v1',...extra});
+  const store=createStore(db);
+  const service=createService({store,secret:'isolated-fashion-test'.repeat(3),fashionHomeworkImport:true,
+    roster:async()=>[{classRef,students:[{studentRef},{studentRef:wrongStudent}]}],
+    lessons:{lesson8:activity(8,{outlineOnly:true,handoutMode:'two-bodies-v1',sharePolicy:FASHION_SHARE_POLICY}),lesson9:activity(9,{body:1})}});
+  const writingEntryKey='fashion-bridge-test-key';
+  const server=createApi({service,origins:['https://pages.example.test'],internalSecret:'qa-test',writingEntryKey});
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  t.after(()=>new Promise(resolve=>server.close(resolve)));
+  async function post(path,body,options={}){
+    const response=await fetch(`http://127.0.0.1:${server.address().port}/api/handout67/v1`+path,{method:'POST',
+      headers:{'Content-Type':'application/json',...(options.unauthenticated?{}:{Authorization:'Bearer '+writingEntryKey}),...(options.origin?{Origin:options.origin}:{})},
+      body:JSON.stringify(body)});
+    return {status:response.status,payload:await response.json()};
+  }
+  const sourceScope={classRef,studentRef,assignmentId:'hw-k67-writing-lesson8-9998',contentVersion:1};
+  const bridge='/integrations/homework/lesson9/';
+  const targetScope={...sourceScope,assignmentId:'hw-k67-writing-lesson9-9998'};
+  const legacy=await service.open({activity:'lesson9',classRef,studentRef});
+  await store.edit(legacy.session.ref,draft=>{draft.responses.idea1='An existing idea';});
+  const source=(await post('/sessions',{...sourceScope,activity:'lesson8',writingEntry:sourceScope})).payload.session;
+  const answers={
+    body1_topicSentence:'People follow trends to fit in and because advertising makes trends visible.',
+    body1_idea1:'They want to fit in.',body1_idea2:'Advertising makes trends visible.',
+    body2_topicSentence:'This trend creates waste and financial pressure.',
+    body2_idea1:'People replace clothes too soon.',body2_idea2:'People spend more than they intend.',
+  };
+  let ready=false;
+  async function updateSource(){
+    await store.edit(source.ref,draft=>{
+      Object.assign(draft.responses,answers);draft.version=3;
+      draft.practice={id:randomUUID(),status:'accepted',policy:FASHION_SHARE_POLICY,stance:'negative',queuedAt:Date.now()};
+      for(const name of ['body1_topic','body2_topic']){
+        const step=draft.steps[name],status=ready?'passed':'draft';
+        step.status=status;step.history=[{status,jobRef:randomUUID()}];
+        if(name==='body2_topic')step.fashionStance='negative';
+      }
+    });
+  }
+  await updateSource();
+  const req={...sourceScope,targetAssignmentId:targetScope.assignmentId,targetContentVersion:1,sourceRef:source.ref,sourceVersion:3,requestId:randomUUID()};
+  assert.equal((await post(bridge+'transfer',req,{unauthenticated:true})).status,403);
+  assert.equal((await post(bridge+'transfer',req,{origin:'https://pages.example.test'})).status,403);
+  assert.equal((await post(bridge+'transfer',{...req,studentRef:wrongStudent})).status,403);
+  assert.equal(await store.readIdentity(JSON.stringify(['lesson9',classRef,wrongStudent])),undefined);
+  assert.equal((await post(bridge+'transfer',req)).status,409);
+  ready=true;
+  await updateSource();
+  await store.edit(source.ref,draft=>{draft.steps.body2_topic.fashionStance='positive';});
+  const mismatch=(await post('/integrations/homework/lesson8/progress',sourceScope)).payload.progress;
+  assert.equal(mismatch?.relation,'fashion_stance');
+  assert.equal(mismatch?.completed,false);
+  assert.equal((await post(bridge+'transfer',req)).status,409);
+  await store.edit(source.ref,draft=>{draft.steps.body2_topic.fashionStance='negative';});
+  assert.equal((await post(bridge+'transfer',{...req,sourceVersion:2})).status,409);
+  const first=await post(bridge+'transfer',req),again=await post(bridge+'transfer',req);
+  assert.equal(first.status,200);
+  assert.deepEqual(first.payload.transfer.fields,['idea2']);
+  assert.equal(again.payload.transfer.status,'unchanged');
+  assert.equal(again.payload.transfer.targetVersion,first.payload.transfer.targetVersion);
+  const reopened=(await post(bridge+'open-writing',targetScope)).payload.session;
+  assert.equal(reopened.ref,legacy.session.ref);
+  assert.equal(reopened.responses.idea1,'An existing idea');
+  assert.equal(reopened.responses.idea2,answers.body1_idea2);
+  assert.equal(reopened.fashionIdeas.effects.message,answers.body2_topicSentence);
+  await assert.rejects(service.read(legacy.session.ref,legacy.token),{message:'LESSON9_HOMEWORK_AUTH_REQUIRED'});
+  const writing=(await post(bridge+'writing-outline',targetScope)).payload.outline;
+  assert.equal(writing.approved,false);
+  assert.equal(writing.ref,reopened.ref);
+  assert.deepEqual(writing.fashionIdeas.effects.ideas,[answers.body2_idea1,answers.body2_idea2]);
+  assert.equal((await db.query("select COUNT(*)::int AS count from handout67.activity_event where kind='lesson9_homework_ideas_applied'")).rows[0].count,1);
+});

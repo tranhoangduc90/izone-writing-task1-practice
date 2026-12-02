@@ -54,9 +54,9 @@ export function createStore(db,{clock=Date.now,onQueueCommitted,onQueueError=()=
         return result.rows[0].payload;
       });
     },
-    async transferLesson7(sourceIdentity,targetIdentity,initial,validate,change) {
+    async transferOutline(sourceIdentity,targetIdentity,initial,validate,change) {
       return db.transaction(async tx=>{
-        // Luôn khóa nguồn Lesson 6 trước đích Lesson 7. Không mở đích khi nguồn đã đổi.
+        // Luôn khóa và kiểm nguồn trước khi tạo hoặc khóa đích.
         const {rows:[source]}=await tx.query('SELECT payload FROM handout67.session WHERE identity_key=$1 FOR UPDATE',[sourceIdentity]);
         validate(source?.payload);
         const ref=randomUUID();
@@ -109,6 +109,7 @@ export function createStore(db,{clock=Date.now,onQueueCommitted,onQueueError=()=
       const result = await db.query(`
         SELECT revision, payload ? 'lesson5IdeaSource' AS requires_homework,
           payload ? 'lesson7IdeaSource' AS requires_lesson7_homework,
+          payload ? 'fashionIdeaSource' AS requires_fashion_homework,
           CASE WHEN revision IS DISTINCT FROM $2::text THEN payload END AS payload,
           CASE WHEN revision = $2::text THEN (
             SELECT min(least(

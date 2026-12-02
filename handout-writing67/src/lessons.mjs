@@ -10,7 +10,10 @@ const fields=['preparationMode','preparationKind','solutionOptions','rosterScope
 import {LESSON4_SHARE_POLICY,LESSON4_TITLE,LESSON4_TOPIC} from './writing-lesson4-share.mjs';
 import {LESSON6_SHARE_POLICY,LESSON6_TITLE,LESSON6_TOPIC} from './writing-lesson6.mjs';
 
+import {FASHION_SHARE_POLICY,FASHION_IDEAS_TITLE,FASHION_TOPIC} from './writing-fashion-homework.mjs';
+
 const shareLessons = new Map([
+ ['lesson8', {policy:FASHION_SHARE_POLICY,title:FASHION_IDEAS_TITLE,topic:FASHION_TOPIC}],
  ['lesson4', {policy:LESSON4_SHARE_POLICY,title:LESSON4_TITLE,topic:LESSON4_TOPIC}],
  ['lesson6', {policy:LESSON6_SHARE_POLICY,title:LESSON6_TITLE,topic:LESSON6_TOPIC}],
 ]);

@@ -45,8 +45,8 @@ test('Lesson 6 HTTP opens one-idea Check after Share and projects coverage of cu
   const store = createStore(db);
   const lesson = { activity:'lesson6',outlineOnly:true,handoutMode:'two-bodies-v1',sharePolicy:LESSON6_SHARE_POLICY,
     workflowMode:'whole-chain-v1',topic:LESSON6_TOPIC,promptVersion:'lesson6-rubric-v1' };
-  const service = createService({store,lessons:{lesson6:lesson},secret:'session-secret'.padEnd(40,'x'),
-    roster:async()=>[{classRef:'IC9999',students:[{studentRef:'qa'}]}]});
+  const settings={store,secret:'session-secret'.padEnd(40,'x'),roster:async()=>[{classRef:'IC9999',students:[{studentRef:'qa'}]}]};
+  const service=createService({...settings,lessons:{lesson6:lesson}});
   const entryKey = 'writing-entry'.padEnd(40,'x');
   const api = createApi({service,origins:[],internalSecret:'internal-secret'.padEnd(40,'x'),writingEntryKey:entryKey});
   await new Promise(resolve=>api.listen(0,'127.0.0.1',resolve));
@@ -90,12 +90,33 @@ test('Lesson 6 HTTP opens one-idea Check after Share and projects coverage of cu
   assert.equal((await check(2,2)).status,202);
   const [second] = await service.claim();
   await service.complete({...second,result:{resultStatus:'passed',direction:'agree',feedback:'Làm rõ mối nguy.',coverage:{
+    uncontrolled:{field:'body2_idea1',quote:'chưa kiểm chứng'},
+  }}});
+  assert.equal((await progress()).completed,false);
+  assert.equal((await send('/checks','POST',{requestId:'repeat-with-old-rubric',baseVersion:2,section:'body2_topic',bodyIndex:2})).body.error,'STEP_LOCKED');
+  const updated=createService({...settings,lessons:{lesson6:{...lesson,promptVersion:'lesson6-rubric-v2'}}});
+  const oldResult=await updated.read(session.ref,token);
+  assert.deepEqual(oldResult.missingDimensions,['exchange']);
+  assert.deepEqual(oldResult.recheckSections,['body1_topic','body2_topic']);
+  const recheck={requestId:'recheck-with-new-rubric',baseVersion:2,section:'body2_topic',bodyIndex:2};
+  const enqueued=await updated.check(session.ref,token,recheck);
+  assert.equal((await updated.check(session.ref,token,recheck)).jobRef,enqueued.jobRef);
+  assert.equal(enqueued.session.recheckSections,undefined);
+  assert.deepEqual(enqueued.session.responses,oldResult.responses);
+  const [fresh]=await updated.claim();
+  assert.equal(fresh.promptVersion,'lesson6-rubric-v2');
+  await updated.complete({...fresh,result:{resultStatus:'passed',direction:'agree',feedback:'Ý trao đổi thể hiện qua tác động.',coverage:{
     exchange:{field:'body2_idea1',quote:'Chuyển tiếp'},uncontrolled:{field:'body2_idea1',quote:'chưa kiểm chứng'},
   }}});
+  const completed=await updated.read(session.ref,token);
+  assert.equal(completed.recheckSections,undefined);
+  assert.deepEqual(completed.responses,oldResult.responses);
+  assert.equal(completed.steps.body1_topic.history.at(-1).jobRef,first.jobRef);
+  await assert.rejects(updated.check(session.ref,token,{...recheck,requestId:'extra-check'}),{message:'STEP_LOCKED'});
   assert.equal((await progress()).completed,true);
   const revised = await save(2,{body2_idea2:'Dữ liệu riêng tư lan ngoài phạm vi người gửi dự tính'});
   assert.deepEqual((await progress()).bodies.map(body=>body.passed),[true,false]);
-  assert.equal(revised.body.session.steps.body2_topic.history.length,1);
+  assert.equal(revised.body.session.steps.body2_topic.history.length,2);
 });
 
 test('Lesson 6 Docs reads have a bounded authenticated budget separate from public entry', async t => {

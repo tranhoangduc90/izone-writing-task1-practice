@@ -85,11 +85,20 @@ export function createService({store, roster, secret, clock=Date.now, leaseMs=30
   const sign = value => createHmac('sha256',secret).update(value).digest('base64url');
   const lessonFor=activity=>{if(!Object.hasOwn(lessons,activity))fail('LESSON_NOT_FOUND',404);return lessons[activity];};
   const versionAvailable=j=>j.promptVersion===lessonFor(j.snapshot?.activity||'lesson5').promptVersion;
+  function lesson6RecheckSections(session) {
+    if(!isLesson6Outline(session)||session.practice?.status!=='accepted'||
+      lessonFor(session.activity).promptVersion!=='lesson6-rubric-v2'||outlineRelation(session)!=='coverage')return [];
+    return [1,2].map(n=>bodyKey(n,'topic')).filter(section=>{
+      const last=session.steps[section].history.at(-1);
+      return last?.status==='passed'&&session.jobs.some(job=>job.jobRef===last.jobRef&&job.promptVersion==='lesson6-rubric-v1');
+    });
+  }
   const publicSession = s => {
     // Lấy job cuối của từng bước/ý trước khi lọc, không hiện lỗi cũ sau lượt mới đã đạt.
     const latest=Object.fromEntries(s.jobs.map(j=>[jobStateKey(j),j]));
     const processing=Object.fromEntries(Object.entries(latest).filter(([,j])=>['queued','leased','failed'].includes(j.status)).map(([key,j])=>[key,{jobRef:j.jobRef,status:j.status,tries:j.tries,maxTries:3,createdAt:j.createdAt,deadlineAt:j.deadlineAt??j.createdAt+maxJobMs,leaseUntil:j.leaseUntil,nextAttemptAt:j.nextAttemptAt??null,error:j.error??null}]));
-    return withBodies({ref:s.ref,activity:s.activity,...(isBodyOutline(s)?{outlineOnly:true}:{}),...(isMulti(s)?{handoutMode:s.handoutMode,bodyProgress:s.bodyProgress,...(isPrepared(s)?{preparationMode:s.preparationMode,...preparationContext(s)}:{})}:{}),workflowMode:s.workflowMode||GUIDED,workflowVersion:s.workflowVersion||1,body:s.body||2,classRef:s.classRef,studentRef:s.studentRef,responses:s.responses,version:s.version,idea2Open:s.idea2Open,steps:s.steps,vocabulary:s.vocabulary,teacherComments:publicTeacherComments(s),commentThreads:publicThreads(s),commentVersion:s.commentVersion||0,...(s.lesson5IdeaSource?{lesson5IdeaSource:s.lesson5IdeaSource}:{}),...(s.lesson7IdeaSource?{lesson7IdeaSource:lesson7IdeaSummary(s.lesson7IdeaSource)}:{}),...(s.fashionIdeaSource?{fashionIdeas:fashionContext(s.fashionIdeaSource)}:{}),submittedSections:[...new Set(s.jobs.filter(j=>j.kind==='grade').map(j=>j.section))],processing,...(usesShare(s)?{practice:practiceStatus(s.practice),writingEntry:s.writingEntry,...(canOfferLesson5(s)?{lesson5IdeaAvailable:true}:{}),...lesson7Offer(s)}:{})});
+    const recheckSections=lesson6RecheckSections(s);
+    return withBodies({ref:s.ref,activity:s.activity,...(recheckSections.length?{recheckSections}:{}),...(isBodyOutline(s)?{outlineOnly:true}:{}),...(isMulti(s)?{handoutMode:s.handoutMode,bodyProgress:s.bodyProgress,...(isPrepared(s)?{preparationMode:s.preparationMode,...preparationContext(s)}:{})}:{}),workflowMode:s.workflowMode||GUIDED,workflowVersion:s.workflowVersion||1,body:s.body||2,classRef:s.classRef,studentRef:s.studentRef,responses:s.responses,version:s.version,idea2Open:s.idea2Open,steps:s.steps,vocabulary:s.vocabulary,teacherComments:publicTeacherComments(s),commentThreads:publicThreads(s),commentVersion:s.commentVersion||0,...(s.lesson5IdeaSource?{lesson5IdeaSource:s.lesson5IdeaSource}:{}),...(s.lesson7IdeaSource?{lesson7IdeaSource:lesson7IdeaSummary(s.lesson7IdeaSource)}:{}),...(s.fashionIdeaSource?{fashionIdeas:fashionContext(s.fashionIdeaSource)}:{}),submittedSections:[...new Set(s.jobs.filter(j=>j.kind==='grade').map(j=>j.section))],processing,...(usesShare(s)?{practice:practiceStatus(s.practice),writingEntry:s.writingEntry,...(canOfferLesson5(s)?{lesson5IdeaAvailable:true}:{}),...lesson7Offer(s)}:{})});
   };
   const expiryDue = (session, now) => session.jobs.some(job =>
     ['queued', 'leased'].includes(job.status) && (now >= (job.deadlineAt ?? job.createdAt + maxJobMs) ||
@@ -619,7 +628,8 @@ export function createService({store, roster, secret, clock=Date.now, leaseMs=30
         const prior=s.jobs.find(j=>j.requestId===input.requestId);
         if(prior) {if(prior.section!==input.section || prior.requestHash!==hash(input))fail('REQUEST_ID_CONFLICT',409);return {jobRef:prior.jobRef,session:publicSession(s)};}
         if(s.version!==input.baseVersion)fail('VERSION_CONFLICT',409);
-        if(!available(s,input.section) || ['passed','pending'].includes(s.steps[input.section].status))fail('STEP_LOCKED',409);
+        const status=s.steps[input.section].status;
+        if(!available(s,input.section)||status==='pending'||status==='passed'&&!lesson6RecheckSections(s).includes(input.section))fail('STEP_LOCKED',409);
         if(isBodyOutline(s)&&!isTwoQuestionOutline(s)&&!validOutlineStance(s,s.responses.stance))fail('OUTLINE_STANCE_INVALID');
         if(requiredFields(s,input.section).some(k=>!string(s.responses[k])))fail('EMPTY_RESPONSE');
         if(isPrepared(s)){const error=preparationError(s);if(error)fail(error);}

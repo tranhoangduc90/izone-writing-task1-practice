@@ -27,7 +27,13 @@ export async function verifyLesson6Conversation(conversation, analyze, evidence 
   const stages = Object.keys(evidence.notices).slice(1);
   const rejectStage = stage => reject(stage, evidence.notices);
   const messages = shareTranscript(conversation);
-  const opening = messages.findIndex(message => message.role === 'assistant' && normalize(message.text).includes(normalize(evidence.topic)));
+  const topic = normalize(evidence.topic);
+  let opening = messages.findIndex(message => message.role === 'assistant' && normalize(message.text).includes(topic));
+  if (opening < 0 && evidence.allowTopicInOpeningPrompt && messages[0]?.role === 'user' &&
+      normalize(messages[0].text).includes(topic) && messages[1]?.role === 'assistant') {
+    // The copied prompt identifies the task. Only the subsequent dialogue can prove completion.
+    opening = 1;
+  }
   if (opening < 0) return rejectStage('topic');
   const eligible = messages.slice(opening).filter(message => message.text);
   if (!eligible.some(message => message.role === 'user')) return rejectStage('analysis');

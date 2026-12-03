@@ -80,7 +80,8 @@ test('registry và luồng Speaking giữ nguyên mã CTA clone ở lớp đã �
   for (const code of [
     '67-speaking-on_tap_lam_ro_diem_giua-clone', '67-speaking-freestyle_on_tap-clone',
     '67-speaking-ly_do_hanh_vi-clone', '67-speaking-cach_lam_mot_viec-clone',
-    '67-speaking-so_sanh-clone'
+    '67-speaking-so_sanh-clone',
+    '67-speaking-ta_vat_gioi_thieu_mieu_ta-clone', '67-speaking-ta_vat_mieu_ta_chuc_nang_what_if-clone'
   ]) {
     const apiRow = { ...registry, assignment_code: code };
     const [scanned] = parseK67SpeakingScopes({ ok: true, assignments: [apiRow] });

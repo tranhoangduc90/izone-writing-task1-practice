@@ -3,7 +3,7 @@ import { lesson6ShareAnalyzer, verifyLesson6Conversation } from './writing-lesso
 export const FASHION_TOPIC = 'Nowadays in many countries, people are following the latest fashion, hairstyles and so on. Why are they so influenced by fashion? Is this a positive or a negative development?';
 export const FASHION_IDEAS_TITLE = 'Chuẩn bị ý tưởng · Chạy theo mốt thời trang';
 export const FASHION_SHARE_POLICY = 'writing67-lesson8-fashion-chat-v1';
-export const FASHION_RECOGNIZER_VERSION = 'lesson8-fashion-evidence-v2';
+export const FASHION_RECOGNIZER_VERSION = 'lesson8-fashion-evidence-v3';
 export const FASHION_STANCES = ['positive','negative'];
 export const isFashionIdeas = lesson => lesson?.activity === 'lesson8' && lesson.outlineOnly === true;
 export const fashionShareEnabled = lesson => isFashionIdeas(lesson) && lesson.sharePolicy === FASHION_SHARE_POLICY;
@@ -30,6 +30,7 @@ const fashionEvidence = {
     'ideas: học viên đã chốt hai nguyên nhân khác nhau và hai ý về tác động. Nếu thiếu một ý hoặc học viên chưa chọn rõ, bỏ mốc này.',
     'opinion: học viên chốt đánh giá tổng thể tích cực hoặc tiêu cực. Có thể chốt lập trường trước khi sửa lại các ý cuối. summary: trợ lý tổng kết đủ hai thân theo lựa chọn và lập trường cuối cùng.',
   ],
+  allowTopicInOpeningPrompt: true,
   allowOpinionBeforeFinalIdeas: true,
 };
 

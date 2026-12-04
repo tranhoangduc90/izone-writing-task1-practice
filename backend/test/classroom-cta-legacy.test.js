@@ -21,8 +21,13 @@ function makeDocument(rows) {
     documentTab: { body: { content } } }] };
 }
 
-function harness(rows, { changeOtherStyle = false, loseAck = false } = {}) {
+function harness(rows, { changeOtherStyle = false, loseAck = false, personalProof, existingPersonalLink } = {}) {
   let current = makeDocument(rows);
+  if (existingPersonalLink) {
+    const run=current.tabs[0].documentTab.body.content[0].paragraph.elements[0];
+    Object.assign(run.textRun.textStyle,{link:{url:existingPersonalLink},underline:false,
+      foregroundColor:{color:{rgbColor:{red:1,green:1,blue:1}}}});
+  }
   const writes = [];
   const units = new Set();
   const entryUrl = 'https://tranhoangduc90.github.io/izone-ai-team-pages/reading-practice/?' + new URLSearchParams({
@@ -62,7 +67,7 @@ function harness(rows, { changeOtherStyle = false, loseAck = false } = {}) {
   };
   const adapter = createK67LegacyCta({
     docs, register,
-    async practiceProof() { return { documentId, status: 'verified', code, entryUrl }; },
+    async practiceProof() { return personalProof ?? { documentId, status: 'verified', code, entryUrl }; },
   });
   return { adapter, writes, units, current: () => current };
 }
@@ -128,4 +133,31 @@ test('Legacy K67 nút tách đoạn có hai URL khác nhau giữ nguyên Docs', 
   });
   assert.deepEqual(h.writes,[]);
   assert.equal(h.units.size,0);
+});
+
+
+test('reads a verified personal Reading CTA without registering or writing it again', async()=>{
+  const entryUrl='https://tranhoangduc90.github.io/izone-ai-team-pages/reading-practice/?'
+    + new URLSearchParams({assignmentCode:code,documentId})+'#login?entry='+ 'A'.repeat(43);
+  const uuid='12345678-1234-4234-8234-123456789012';
+  const proof={documentId,status:'verified',code,entryMode:'homework',entryUrl,
+    bindingId:uuid,assignmentId:uuid,studentRef:uuid};
+  const h=harness([practice,code,'Elsewhere'],{personalProof:proof,existingPersonalLink:entryUrl});
+  assert.equal((await h.adapter(event,context)).status,'verified');
+  assert.equal((await h.adapter(event,context)).status,'verified');
+  assert.deepEqual(h.writes,[]);
+  assert.equal(h.units.size,0);
+  for (const bad of [
+    {...proof,entryUrl:entryUrl.replace(documentId,'another_document_1234567890')},
+    {...proof,entryUrl:entryUrl.replace(code,'other')},
+    {...proof,bindingId:null},
+    {...proof,entryMode:'shared'},
+  ]) {
+    const badRun=harness([practice,code],{personalProof:bad,existingPersonalLink:entryUrl});
+    await assert.rejects(badRun.adapter(event,context),{code:'READING_CTA_OWNER_LINK_MISMATCH'});
+    assert.deepEqual(badRun.writes,[]);
+  }
+  const absent=harness([practice,code],{personalProof:proof});
+  await assert.rejects(absent.adapter(event,context),{code:'READING_CTA_PERSONAL_NOT_READ_BACK'});
+  assert.deepEqual(absent.writes,[]);
 });

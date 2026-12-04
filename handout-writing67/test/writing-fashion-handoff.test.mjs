@@ -33,7 +33,16 @@ test('Fashion bridge preserves the Handout draft and binds the import to one ver
   const targetScope={...sourceScope,assignmentId:'hw-k67-writing-lesson9-9998'};
   const legacy=await service.open({activity:'lesson9',classRef,studentRef});
   await store.edit(legacy.session.ref,draft=>{draft.responses.idea1='An existing idea';});
-  const source=(await post('/sessions',{...sourceScope,activity:'lesson8',writingEntry:sourceScope})).payload.session;
+  const opened=(await post('/sessions',{...sourceScope,activity:'lesson8',writingEntry:sourceScope})).payload;
+  const {session:source,token}=opened;
+  async function poll(etag) {
+    const response=await fetch(new URL('/api/handout67/v1/sessions/'+source.ref,'http://127.0.0.1:'+server.address().port), {
+      headers:{Authorization:'Bearer '+token,'X-Handout67-Writing-Entry':writingEntryKey,
+        ...(etag?{'If-None-Match':etag}:{})},
+    });
+    return {status:response.status,etag:response.headers.get('ETag'),
+      session:response.status===200?(await response.json()).session:null};
+  }
   const answers={
     body1_topicSentence:'People follow trends to fit in and because advertising makes trends visible.',
     body1_idea1:'They want to fit in.',body1_idea2:'Advertising makes trends visible.',
@@ -61,6 +70,39 @@ test('Fashion bridge preserves the Handout draft and binds the import to one ver
   assert.equal((await post(bridge+'transfer',req)).status,409);
   ready=true;
   await updateSource();
+  const fresh=(await post('/sessions',{...sourceScope,activity:'lesson8',writingEntry:sourceScope})).payload.session;
+  const loaded=await poll();
+  const expectedProgress=(await post('/integrations/homework/lesson8/progress',sourceScope)).payload.progress;
+  assert.equal(loaded.status,200);
+  assert.equal(expectedProgress.completed,true);
+  assert.equal(fresh.relation,expectedProgress.relation,'opening and progress must agree');
+  assert.equal(loaded.session.relation,expectedProgress.relation,'polling and progress must agree');
+  assert.equal(loaded.session.completed,true);
+  assert.equal(loaded.session.practice.stance,undefined);
+  assert.equal((await poll(loaded.etag)).status,304);
+  assert.equal((await poll(loaded.etag.replace('session-v2:','session-v1:'))).status,200,
+    'a tab with the old view ETag must refresh even on the same stored row');
+  for(const [chat,body,status,completed] of [
+    ['negative','positive','fashion_stance',false],
+    ['positive','negative','fashion_stance',false],
+    ['positive','positive','passed',true],
+    [null,'negative','fashion_stance_unknown',false],
+    ['negative',null,'fashion_stance_unknown',false],
+  ]){
+    await store.edit(source.ref,draft=>{
+      draft.practice.stance=chat;
+      draft.steps.body2_topic.fashionStance=body;
+    });
+    const {session}=await poll();
+    const {progress}=(await post('/integrations/homework/lesson8/progress',sourceScope)).payload;
+    assert.equal(session.relation,status);
+    assert.equal(progress.relation,status);
+    assert.equal(session.completed,completed);
+    assert.equal(progress.completed,completed);
+    if(!completed)assert.deepEqual(session.fashionComparison,{chat,body});
+  }
+  await store.edit(source.ref,draft=>{draft.practice.stance='negative';});
+
   await store.edit(source.ref,draft=>{draft.steps.body2_topic.fashionStance='positive';});
   const mismatch=(await post('/integrations/homework/lesson8/progress',sourceScope)).payload.progress;
   assert.equal(mismatch?.relation,'fashion_stance');

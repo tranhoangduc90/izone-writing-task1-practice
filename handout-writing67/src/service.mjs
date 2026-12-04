@@ -2,7 +2,7 @@ import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto
 import {parseAiResult} from './processor.mjs';
 import {publicThreads, changeThread} from './comments.mjs';
 import {LEGACY_LESSON5,publicLesson} from './lessons.mjs';
-import {isBodyOutline,isTwoQuestionOutline,outlineRelation,validOutlineDirection,validOutlineStance} from './workflow.mjs';
+import {fashionDirections,isBodyOutline,isTwoQuestionOutline,outlineRelation,validOutlineDirection,validOutlineStance} from './workflow.mjs';
 import {lesson4ShareEnabled, normalizeLesson4Share, practiceStatus, queueLesson4Share} from './writing-lesson4-share.mjs';
 import {isLesson6Outline,lesson6CoverageMissing,lesson6ShareEnabled,LESSON6_DIMENSIONS} from './writing-lesson6.mjs';
 
@@ -45,12 +45,15 @@ const shareEnabled = lesson => lesson4ShareEnabled(lesson) || lesson6ShareEnable
 const homeworkAssignment = (value, activity) => typeof value === 'string' &&
   /^hw-k67-writing-lesson[46789]-\d+$/.test(value) && value.startsWith('hw-k67-writing-'+activity+'-');
 
-export function withBodies(value){
-  if(!isMulti(value))return value;
-  if(isBodyOutline(value)){
-    const relation=(isLesson6Outline(value)||isFashionIdeas(value))&&value.practice?.status!=='accepted'?'waiting':outlineRelation(value);
-    return {...value,relation,completed:relation==='passed',...(isLesson6Outline(value)&&relation==='coverage'?{
-      missingDimensions:lesson6CoverageMissing([value.steps.body1_topic,value.steps.body2_topic]),
+export function withBodies(session,value){
+  if(!isMulti(session))return value;
+  if(isBodyOutline(session)){
+    // Compare the stored inputs before returning the fields allowed in this view.
+    const relation=outlineRelation(session);
+    return {...value,relation,completed:relation==='passed',...(isLesson6Outline(session)&&relation==='coverage'?{
+      missingDimensions:lesson6CoverageMissing([session.steps.body1_topic,session.steps.body2_topic]),
+    }:{}),...(relation==='fashion_stance'||relation==='fashion_stance_unknown'?{
+      fashionComparison:fashionDirections(session),
     }:{})};
   }
   return {...value,bodies:Object.fromEntries([1,2].map(n=>[n,bodyView(value,n)])),completed:workflowFor(value).order.every(k=>value.steps[k]?.status==='passed')};
@@ -98,7 +101,7 @@ export function createService({store, roster, secret, clock=Date.now, leaseMs=30
     const latest=Object.fromEntries(s.jobs.map(j=>[jobStateKey(j),j]));
     const processing=Object.fromEntries(Object.entries(latest).filter(([,j])=>['queued','leased','failed'].includes(j.status)).map(([key,j])=>[key,{jobRef:j.jobRef,status:j.status,tries:j.tries,maxTries:3,createdAt:j.createdAt,deadlineAt:j.deadlineAt??j.createdAt+maxJobMs,leaseUntil:j.leaseUntil,nextAttemptAt:j.nextAttemptAt??null,error:j.error??null}]));
     const recheckSections=lesson6RecheckSections(s);
-    return withBodies({ref:s.ref,activity:s.activity,...(recheckSections.length?{recheckSections}:{}),...(isBodyOutline(s)?{outlineOnly:true}:{}),...(isMulti(s)?{handoutMode:s.handoutMode,bodyProgress:s.bodyProgress,...(isPrepared(s)?{preparationMode:s.preparationMode,...preparationContext(s)}:{})}:{}),workflowMode:s.workflowMode||GUIDED,workflowVersion:s.workflowVersion||1,body:s.body||2,classRef:s.classRef,studentRef:s.studentRef,responses:s.responses,version:s.version,idea2Open:s.idea2Open,steps:s.steps,vocabulary:s.vocabulary,teacherComments:publicTeacherComments(s),commentThreads:publicThreads(s),commentVersion:s.commentVersion||0,...(s.lesson5IdeaSource?{lesson5IdeaSource:s.lesson5IdeaSource}:{}),...(s.lesson7IdeaSource?{lesson7IdeaSource:lesson7IdeaSummary(s.lesson7IdeaSource)}:{}),...(s.fashionIdeaSource?{fashionIdeas:fashionContext(s.fashionIdeaSource)}:{}),submittedSections:[...new Set(s.jobs.filter(j=>j.kind==='grade').map(j=>j.section))],processing,...(usesShare(s)?{practice:practiceStatus(s.practice),writingEntry:s.writingEntry,...(canOfferLesson5(s)?{lesson5IdeaAvailable:true}:{}),...lesson7Offer(s)}:{})});
+    return withBodies(s,{ref:s.ref,activity:s.activity,...(recheckSections.length?{recheckSections}:{}),...(isBodyOutline(s)?{outlineOnly:true}:{}),...(isMulti(s)?{handoutMode:s.handoutMode,bodyProgress:s.bodyProgress,...(isPrepared(s)?{preparationMode:s.preparationMode,...preparationContext(s)}:{})}:{}),workflowMode:s.workflowMode||GUIDED,workflowVersion:s.workflowVersion||1,body:s.body||2,classRef:s.classRef,studentRef:s.studentRef,responses:s.responses,version:s.version,idea2Open:s.idea2Open,steps:s.steps,vocabulary:s.vocabulary,teacherComments:publicTeacherComments(s),commentThreads:publicThreads(s),commentVersion:s.commentVersion||0,...(s.lesson5IdeaSource?{lesson5IdeaSource:s.lesson5IdeaSource}:{}),...(s.lesson7IdeaSource?{lesson7IdeaSource:lesson7IdeaSummary(s.lesson7IdeaSource)}:{}),...(s.fashionIdeaSource?{fashionIdeas:fashionContext(s.fashionIdeaSource)}:{}),submittedSections:[...new Set(s.jobs.filter(j=>j.kind==='grade').map(j=>j.section))],processing,...(usesShare(s)?{practice:practiceStatus(s.practice),writingEntry:s.writingEntry,...(canOfferLesson5(s)?{lesson5IdeaAvailable:true}:{}),...lesson7Offer(s)}:{})});
   };
   const expiryDue = (session, now) => session.jobs.some(job =>
     ['queued', 'leased'].includes(job.status) && (now >= (job.deadlineAt ?? job.createdAt + maxJobMs) ||
@@ -541,8 +544,10 @@ export function createService({store, roster, secret, clock=Date.now, leaseMs=30
       return publicSession(s);
     },
     async readForPoll(ref, token, ifNoneMatch) {
-      authorize(ref, token);
-      const prefix = `W/"handout67-session-v1:${ref}:`;
+      const owner = authorize(ref, token);
+      // Existing Fashion tabs must refresh the view even if the stored row has not changed.
+      const viewVersion = owner==='writing8-'+ref ? 'v2' : 'v1';
+      const prefix = `W/"handout67-session-${viewVersion}:${ref}:`;
       const knownRevision = typeof ifNoneMatch === 'string' && ifNoneMatch.startsWith(prefix) && ifNoneMatch.endsWith('"')
         ? ifNoneMatch.slice(prefix.length, -1) : null;
       const row = await store.readForPoll(ref, knownRevision, maxJobMs);

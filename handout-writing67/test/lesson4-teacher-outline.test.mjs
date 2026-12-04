@@ -45,7 +45,7 @@ test('Lesson 6 teacher view follows live completion and requires the right lesso
   const responses={stance:'agree',body1_topicSentence:'Lợi ích',body1_idea1:'Cảnh báo',body2_topicSentence:'Mối nguy',body2_idea1:'Tin sai'};
   const step=(direction,dimensions)=>({status:'passed',direction,dimensions,
     history:[{status:'passed',jobRef:'fixture-check',snapshot:{...responses},feedback:'Đã Check'}]});
-  const session={ref,activity:'lesson6',classRef:'IC9006',studentRef:'test-a',outlineOnly:true,
+  const session={ref,activity:'lesson6',classRef:'IC9006',studentRef:'test-a',outlineOnly:true,handoutMode:'two-bodies-v1',jobs:[],
     writingEntry:{assignmentId:'hw-k67-writing-lesson6-9006',contentVersion:1},practice:{status:'accepted',policy:LESSON6_SHARE_POLICY},
     responses,steps:{body1_topic:step('disagree',['access','rapid']),body2_topic:step('agree',['exchange','uncontrolled'])}};
   const account={email:'teacher@example.test',subject:'test-sub',classes:[],lessonClasses:{lesson6:['IC9006']}};
@@ -71,6 +71,12 @@ test('Lesson 6 teacher view follows live completion and requires the right lesso
   assert.deepEqual([shown.ref,shown.activity,shown.classRef,shown.displayName,shown.stance,shown.passed,shown.completed,shown.relation],
     [ref,'lesson6','IC9006','Học viên mẫu','agree',2,true,'passed']);
   assert.equal(shown.bodies[1].feedback,'Đã Check');
+  const detailResponse=await fetch(root+'sessions/'+ref,options);
+  assert.equal(detailResponse.status,200);
+  const detail=(await detailResponse.json()).session;
+  assert.equal(detail.relation,shown.relation);
+  assert.equal(detail.completed,shown.completed);
+  assert.equal(detail.practice,undefined);
   session.steps.body2_topic.dimensions=['exchange'];
   shown=await outline();
   assert.deepEqual([shown.passed,shown.completed,shown.relation,shown.missingDimensions],[2,false,'coverage',['uncontrolled']]);

@@ -1,6 +1,6 @@
-import {isLesson6Outline,lesson6OutlineRelation,LESSON6_STANCES} from './writing-lesson6.mjs';
+import {isLesson6Outline,lesson6OutlineRelation,LESSON6_SHARE_POLICY,LESSON6_STANCES} from './writing-lesson6.mjs';
 
-import {FASHION_STANCES,isFashionIdeas} from './writing-fashion-homework.mjs';
+import {FASHION_SHARE_POLICY,FASHION_STANCES,isFashionIdeas} from './writing-fashion-homework.mjs';
 
 // Hai thân bài dùng cùng chính sách chấm; khóa có tiền tố giữ đúng nguồn–đích khi lưu/AI trả muộn.
 export const GUIDED='guided-bax-v1', WHOLE='whole-chain-v1', MULTI='two-bodies-v1';
@@ -17,16 +17,26 @@ export const isBodyOutline=s=>s.outlineOnly===true;
 export const isTwoQuestionOutline=s=>isBodyOutline(s)&&(s.activity==='lesson4'||isFashionIdeas(s));
 export const validOutlineDirection=value=>typeof value==='string'&&Object.hasOwn(OUTLINE_DIRECTIONS,value);
 export const validOutlineStance=(s,value)=>isLesson6Outline(s)?typeof value==='string'&&Object.hasOwn(LESSON6_STANCES,value):validOutlineDirection(value);
+export function fashionDirections(session) {
+  const normalize = value => FASHION_STANCES.includes(value) ? value : null;
+  return {chat:normalize(session.practice?.stance),body:normalize(session.steps?.body2_topic?.fashionStance)};
+}
+
 export function outlineRelation(s){
  const steps=[s.steps?.body1_topic,s.steps?.body2_topic];
  if(isFashionIdeas(s)){
-  const stance=s.practice?.stance;
-  if(s.practice?.status!=='accepted'||steps.some(step=>step?.status!=='passed'))return 'waiting';
-  return FASHION_STANCES.includes(stance)&&steps[1].fashionStance===stance?'passed':'fashion_stance';
+  if(s.practice?.status!=='accepted'||s.practice.policy!==FASHION_SHARE_POLICY||
+    steps.some(step=>step?.status!=='passed'))return 'waiting';
+  const {chat,body}=fashionDirections(s);
+  if(chat===null||body===null)return 'fashion_stance_unknown';
+  return chat===body?'passed':'fashion_stance';
  }
  if(isTwoQuestionOutline(s))return steps.every(step=>step?.status==='passed')?'passed':'waiting';
  const stance=s.responses?.stance;
- if(isLesson6Outline(s))return lesson6OutlineRelation(stance,steps);
+ if(isLesson6Outline(s)){
+  if(s.practice?.status!=='accepted'||s.practice.policy!==LESSON6_SHARE_POLICY)return 'waiting';
+  return lesson6OutlineRelation(stance,steps);
+ }
  if(!validOutlineDirection(stance)||steps.some(step=>step?.status!=='passed'||!validOutlineDirection(step.direction)))return 'waiting';
  const [first,second]=steps.map(step=>step.direction);
  if(first===second)return first===stance?'passed':'stance';

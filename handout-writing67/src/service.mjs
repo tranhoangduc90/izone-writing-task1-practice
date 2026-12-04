@@ -134,17 +134,44 @@ export function createService({store, roster, secret, clock=Date.now, leaseMs=30
     if(!object(input)||!/^IC[0-9]+$/.test(input.classRef||'')||!id(input.studentRef)||
       !homeworkAssignment(input.assignmentId,activity)||!Number.isSafeInteger(input.contentVersion)||input.contentVersion<1)
       fail('WRITING_ENTRY_REQUIRED',403);
+    return fashionRosterScope(input,activity);
+  }
+  async function fashionRosterScope({classRef,studentRef},activity){
     const lesson=lessonFor(activity);
     if(lesson.topic!==FASHION_TOPIC||activity==='lesson9'&&(!isWhole(lesson)||isMulti(lesson)||lesson.body!==1))
       fail('WRITING_ENTRY_MISMATCH',409);
-    const room=(await api.roster(activity)).find(row=>row.classRef===input.classRef);
-    if(!room?.students.some(student=>student.studentRef===input.studentRef))fail('STUDENT_OUT_OF_SCOPE',403);
-    return {activity,classRef:input.classRef,studentRef:input.studentRef};
+    const room=(await api.roster(activity)).find(row=>row.classRef===classRef);
+    if(!room?.students.some(student=>student.studentRef===studentRef))fail('STUDENT_OUT_OF_SCOPE',403);
+    return {activity,classRef,studentRef};
   }
-  function assertFashionAssignment(session,input){
-    if(session.fashionIdeaSource&&(session.fashionIdeaSource.targetAssignmentId!==input.assignmentId||
-      session.fashionIdeaSource.targetContentVersion!==input.contentVersion))
+  const fashionSourceKey=({classRef,studentRef,assignmentId,contentVersion})=>
+    JSON.stringify(['lesson8',classRef,studentRef,assignmentId,contentVersion]);
+  const fashionHandoutKey=({classRef,studentRef})=>JSON.stringify(['lesson9',classRef,studentRef]);
+  const fashionSourceMatches=(source,{classRef,studentRef,assignmentId,contentVersion})=>
+    source&&isFashionIdeas(source)&&source.classRef===classRef&&source.studentRef===studentRef&&
+    source.writingEntry?.assignmentId===assignmentId&&source.writingEntry?.contentVersion===contentVersion;
+  function fashionSourceComplete(source){
+    const progress=lesson6Progress(source,lessonFor('lesson8').sharePolicy);
+    return progress.completed&&progress.bodies.every(body=>body.passed)&&
+      Object.values(workflowFor(source).fields).flat().every(field=>string(source.responses[field]));
+  }
+  function assertFashionAssignment(session,assignmentId){
+    const imported=session.fashionIdeaSource;
+    const sourceAssignment=assignmentId.replace('writing-lesson9-','writing-lesson8-');
+    // The import belongs to the learner and the Lesson 8 assignment. The
+    // Homework service verifies the current Lesson 9 entry on its own route.
+    if(imported&&(imported.assignmentId!==sourceAssignment||
+      imported.targetAssignmentId&&imported.targetAssignmentId!==assignmentId))
       fail('WRITING_ENTRY_MISMATCH',403);
+  }
+  async function openedFashionHandout(session){
+    const projection=publicSession(session);
+    if(session.fashionIdeaSource){
+      const source=session.fashionIdeaSource;
+      const current=await store.readIdentity(fashionSourceKey({...session,...source}));
+      projection.fashionIdeas.sourceChanged=Boolean(current&&current.version!==source.sourceVersion);
+    }
+    return {session:projection,token:signed(`writing9-${session.ref}.${clock()+sessionMs}`)};
   }
   const lesson7IdeaSummary=({fields,sourceVersion,stance})=>({fields,sourceVersion,stance});
   const verifiedOutline=s=>isTwoQuestionOutline(s)&&s.writingEntry&&s.practice?.status==='accepted'&&
@@ -421,23 +448,33 @@ export function createService({store, roster, secret, clock=Date.now, leaseMs=30
         return {fields,sourceVersion,targetVersion:session.version,status:fields.length?'applied':'unchanged'};
       });
     },
+    async offerFashionHandout(input){
+      if(!fashionHomeworkImport||!lessons.lesson9)return false;
+      await fashionScope(input,'lesson8');
+      try{await fashionRosterScope(input,'lesson9');}
+      catch(error){if(error.message==='STUDENT_OUT_OF_SCOPE')return false;throw error;}
+      const source=await store.readIdentity(fashionSourceKey(input));
+      return Boolean(fashionSourceMatches(source,input)&&fashionSourceComplete(source));
+    },
+    async openFashionHandout(input){
+      await fashionScope(input,'lesson8');
+      await fashionRosterScope(input,'lesson9');
+      const session=await store.readIdentity(fashionHandoutKey(input));
+      if(!session?.fashionIdeaSource)fail('SESSION_NOT_FOUND',404);
+      if(session.fashionIdeaSource.assignmentId!==input.assignmentId)fail('WRITING_ENTRY_MISMATCH',403);
+      return openedFashionHandout(session);
+    },
     async openLesson9Writing(input){
       const target=await fashionScope(input,'lesson9');
-      const session=await store.open(JSON.stringify(['lesson9',target.classRef,target.studentRef]),makeSession(target,lessonFor('lesson9')));
-      assertFashionAssignment(session,input);
-      const projection=publicSession(session);
-      if(session.fashionIdeaSource){
-        const source=session.fashionIdeaSource;
-        const current=await store.readIdentity(JSON.stringify(['lesson8',target.classRef,target.studentRef,source.assignmentId,source.contentVersion]));
-        projection.fashionIdeas.sourceChanged=Boolean(current&&current.version!==source.sourceVersion);
-      }
-      return {session:projection,token:signed(`writing9-${session.ref}.${clock()+sessionMs}`)};
+      const session=await store.open(fashionHandoutKey(target),makeSession(target,lessonFor('lesson9')));
+      assertFashionAssignment(session,input.assignmentId);
+      return openedFashionHandout(session);
     },
     async readLesson9WritingOutline(input){
       const target=await fashionScope(input,'lesson9');
-      const session=await store.readIdentity(JSON.stringify(['lesson9',target.classRef,target.studentRef]));
+      const session=await store.readIdentity(fashionHandoutKey(target));
       if(!session)fail('SESSION_NOT_FOUND',404);
-      assertFashionAssignment(session,input);
+      assertFashionAssignment(session,input.assignmentId);
       if(session.activity!==target.activity||session.classRef!==target.classRef||session.studentRef!==target.studentRef||
         !isWhole(session)||isMulti(session)||isBodyOutline(session)||session.body!==1)fail('WRITING_ENTRY_MISMATCH',409);
       const policy=workflowFor(session);
@@ -450,27 +487,22 @@ export function createService({store, roster, secret, clock=Date.now, leaseMs=30
         steps,vocabulary:session.vocabulary,...(session.fashionIdeaSource?{fashionIdeas:fashionContext(session.fashionIdeaSource)}:{}),
       };
     },
-    async transferFashionIdeas(input){
+    async transferFashionIdeas(input,{inClass=false}={}){
       if(!fashionHomeworkImport)fail('LESSON9_TRANSFER_UNAVAILABLE',404);
-      const sourceScope=await fashionScope(input,'lesson8');
-      const {classRef,studentRef,assignmentId,contentVersion,sourceRef,sourceVersion,requestId,targetAssignmentId,targetContentVersion}=input;
-      if(targetAssignmentId!==assignmentId.replace('writing-lesson8-','writing-lesson9-'))fail('WRITING_ENTRY_MISMATCH',403);
-      const target=await fashionScope({...sourceScope,assignmentId:targetAssignmentId,contentVersion:targetContentVersion},'lesson9');
+      await fashionScope(input,'lesson8');
+      const {assignmentId,contentVersion,sourceRef,sourceVersion,requestId,targetAssignmentId,targetContentVersion}=input;
+      const writingAssignment=assignmentId.replace('writing-lesson8-','writing-lesson9-');
+      if(!inClass&&targetAssignmentId!==writingAssignment)fail('WRITING_ENTRY_MISMATCH',403);
+      const target=inClass?await fashionRosterScope(input,'lesson9'):
+        await fashionScope({...input,assignmentId:targetAssignmentId,contentVersion:targetContentVersion},'lesson9');
       if(!uuid.test(sourceRef||'')||!uuid.test(requestId||'')||!Number.isSafeInteger(sourceVersion)||sourceVersion<0)
         fail('LESSON9_TRANSFER_INVALID',422);
-      const sourceKey=JSON.stringify(['lesson8',classRef,studentRef,assignmentId,contentVersion]);
-      const targetKey=JSON.stringify(['lesson9',classRef,studentRef]);
-      return store.transferOutline(sourceKey,targetKey,makeSession(target,lessonFor('lesson9')),source=>{
-        if(!isFashionIdeas(source)||source.ref!==sourceRef||source.classRef!==classRef||source.studentRef!==studentRef||
-          source.writingEntry?.assignmentId!==assignmentId||source.writingEntry?.contentVersion!==contentVersion)
-          fail('WRITING_ENTRY_MISMATCH',403);
+      return store.transferOutline(fashionSourceKey(input),fashionHandoutKey(target),makeSession(target,lessonFor('lesson9')),source=>{
+        if(!fashionSourceMatches(source,input)||source.ref!==sourceRef)fail('WRITING_ENTRY_MISMATCH',403);
         if(source.version!==sourceVersion)fail('LESSON9_SOURCE_CHANGED',409);
-        const progress=lesson6Progress(source,lessonFor('lesson8').sharePolicy);
-        if(!progress.completed||!progress.bodies.every(body=>body.passed)||
-          !Object.values(workflowFor(source).fields).flat().every(field=>string(source.responses[field])))
-          fail('LESSON9_SOURCE_INCOMPLETE',409);
+        if(!fashionSourceComplete(source))fail('LESSON9_SOURCE_INCOMPLETE',409);
       },(source,session)=>{
-        assertFashionAssignment(session,{assignmentId:targetAssignmentId,contentVersion:targetContentVersion});
+        assertFashionAssignment(session,writingAssignment);
         if(session.fashionIdeaSource)return {status:'unchanged',fields:[],sourceVersion:session.fashionIdeaSource.sourceVersion,
           sourceChanged:session.fashionIdeaSource.sourceVersion!==sourceVersion,targetVersion:session.version};
         const fields=[];
@@ -484,7 +516,7 @@ export function createService({store, roster, secret, clock=Date.now, leaseMs=30
           }
         }
         session.fashionIdeaSource={
-          assignmentId,contentVersion,targetAssignmentId,targetContentVersion,sourceRef,sourceVersion,requestId,fields,
+          assignmentId,contentVersion,...(!inClass?{targetAssignmentId,targetContentVersion}:{}),sourceRef,sourceVersion,requestId,fields,
           whyMessage:source.responses.body1_topicSentence,
           effects:{stance:source.practice.stance,message:source.responses.body2_topicSentence,ideas:[source.responses.body2_idea1,source.responses.body2_idea2]},
         };

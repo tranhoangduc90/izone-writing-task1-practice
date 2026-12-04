@@ -110,18 +110,37 @@ test('Fashion bridge preserves the Handout draft and binds the import to one ver
   assert.equal((await post(bridge+'transfer',req)).status,409);
   await store.edit(source.ref,draft=>{draft.steps.body2_topic.fashionStance='negative';});
   assert.equal((await post(bridge+'transfer',{...req,sourceVersion:2})).status,409);
-  const first=await post(bridge+'transfer',req),again=await post(bridge+'transfer',req);
+  const {targetAssignmentId,targetContentVersion,...handoutRequest}=req;
+  assert.equal((await post(bridge+'handout-offer',sourceScope)).payload.available,true);
+  assert.equal((await post(bridge+'open-handout',sourceScope)).status,404,'opening alone does not import');
+  assert.equal((await post(bridge+'transfer-handout',handoutRequest,{unauthenticated:true})).status,403);
+  assert.equal((await post(bridge+'transfer-handout',{...handoutRequest,studentRef:wrongStudent})).status,403);
+  const first=await post(bridge+'transfer-handout',handoutRequest),again=await post(bridge+'transfer-handout',handoutRequest);
   assert.equal(first.status,200);
   assert.deepEqual(first.payload.transfer.fields,['idea2']);
   assert.equal(again.payload.transfer.status,'unchanged');
   assert.equal(again.payload.transfer.targetVersion,first.payload.transfer.targetVersion);
-  const reopened=(await post(bridge+'open-writing',targetScope)).payload.session;
+  const handout=await post(bridge+'open-handout',sourceScope);
+  assert.equal(handout.status,201);
+  assert.equal(handout.payload.session.ref,legacy.session.ref);
+  const save=await fetch('http://127.0.0.1:'+server.address().port+'/api/handout67/v1/sessions/'+legacy.session.ref+'/responses',{
+    method:'PUT',headers:{'Content-Type':'application/json',Authorization:'Bearer '+handout.payload.token,'X-Handout67-Writing-Entry':writingEntryKey},
+    body:JSON.stringify({baseVersion:handout.payload.session.version,responses:{idea1:'Updated in class'},requestId:randomUUID()}),
+  });
+  assert.equal(save.status,200);
+  assert.equal((await post(bridge+'open-handout',sourceScope)).payload.session.responses.idea1,'Updated in class');
+  const original=(await post(bridge+'open-writing',targetScope)).payload.session;
+  assert.equal(original.ref,legacy.session.ref);
+  // Older deployed records may contain the Homework target fields.
+  await store.edit(legacy.session.ref,draft=>Object.assign(draft.fashionIdeaSource,{targetAssignmentId,targetContentVersion}));
+  const rebound={...targetScope,contentVersion:2};
+  const reopened=(await post(bridge+'open-writing',rebound)).payload.session;
   assert.equal(reopened.ref,legacy.session.ref);
-  assert.equal(reopened.responses.idea1,'An existing idea');
+  assert.equal(reopened.responses.idea1,'Updated in class');
   assert.equal(reopened.responses.idea2,answers.body1_idea2);
   assert.equal(reopened.fashionIdeas.effects.message,answers.body2_topicSentence);
   await assert.rejects(service.read(legacy.session.ref,legacy.token),{message:'LESSON9_HOMEWORK_AUTH_REQUIRED'});
-  const writing=(await post(bridge+'writing-outline',targetScope)).payload.outline;
+  const writing=(await post(bridge+'writing-outline',rebound)).payload.outline;
   assert.equal(writing.approved,false);
   assert.equal(writing.ref,reopened.ref);
   assert.deepEqual(writing.fashionIdeas.effects.ideas,[answers.body2_idea1,answers.body2_idea2]);

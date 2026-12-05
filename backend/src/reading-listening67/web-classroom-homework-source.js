@@ -24,7 +24,8 @@ export function classroomHomeworkScope(courseId, courseWorkId, googleUserId) {
   return {ownerId, courseId: ['classroom', courseId, courseWorkId].join('-')};
 }
 
-export function createClassroomHomeworkSource({auth, docs, locate, metadata, authority, fetcher = fetch}) {
+export function createClassroomHomeworkSource({auth, docs, locate, metadata, authority,
+  allowReadOnlyCopy = false, fetcher = fetch}) {
   if (typeof authority?.course !== 'function' || typeof authority?.learner !== 'function')
     throw Error('CLASSROOM_HOMEWORK_MAPPING_AUTHORITY_REQUIRED');
   const verifyCopy = verifyClassroomCopy(auth, {fetcher});
@@ -55,7 +56,7 @@ export function createClassroomHomeworkSource({auth, docs, locate, metadata, aut
 
   function readMarker(document, documentId, {template = false} = {}) {
     if (document?.documentId !== documentId || !Array.isArray(document.tabs) || !document.tabs.length ||
-        (!template && !document.revisionId)) fail('DOC_IDENTITY_MISMATCH');
+        (!template && !allowReadOnlyCopy && !document.revisionId)) fail('DOC_IDENTITY_MISMATCH');
     const tabs = homeworkMarkerTabs(document, metadata.code);
     if (tabs.length > 1) fail('DOC_CODE_MISMATCH');
     if (tabs.length) locate(document, {document_id: documentId, tab_id: tabs[0], code: metadata.code});
@@ -131,6 +132,7 @@ export function createClassroomHomeworkSource({auth, docs, locate, metadata, aut
     const [source, course, student, file] = await Promise.all([
       verifyCopy(event, {nativeHomework: true}).catch(error => {
         if (error.code === 'CLASSROOM_COPY_NOT_VERIFIED') fail('DOCUMENT_OWNER_MISMATCH', 403);
+        if (error.code === 'CLASSROOM_SOURCE_FORBIDDEN') fail('CLASSROOM_SOURCE_FORBIDDEN', 403);
         fail('DOC_TRANSPORT_UNAVAILABLE', 503);
       }),
       google(courseUrl + '?' + courseFields),
@@ -172,4 +174,43 @@ export function createClassroomHomeworkSource({auth, docs, locate, metadata, aut
       }, target, account);
     },
   };
+}
+
+const sourceAccessErrors = new Set(['CLASSROOM_SOURCE_FORBIDDEN','DOC_HTTP_403','DOC_HTTP_404']);
+
+// Repeat the full Classroom check with one identity. Never join facts from two grants.
+export function withClassroomHomeworkFallback(primary, fallback, log = () => {}) {
+  if (!fallback) return primary;
+  function read(operation) {
+    return async (...args) => {
+      try {
+        return await primary[operation](...args);
+      } catch(error) {
+        if (!sourceAccessErrors.has(error.code)) throw error;
+        const target=args[0];
+        log({event:'classroom_homework_source_fallback',operation,
+          courseId:target.courseId??target.classroom_course_id,
+          courseWorkId:target.courseWorkId??target.coursework_id});
+        return fallback[operation](...args);
+      }
+    };
+  }
+  return {
+    inspectAssignment:read('inspectAssignment'),
+    attest:read('attest'),
+    verify:read('verify'),
+    assertTargetAuthority:primary.assertTargetAuthority,
+  };
+}
+
+export function classroomHomeworkDocs(primary, fallback) {
+  if (!fallback) return primary;
+  return {async read(id,options) {
+    try {
+      return await primary.read(id,options);
+    } catch(error) {
+      if (!sourceAccessErrors.has(error.code)) throw error;
+      return fallback.read(id,options);
+    }
+  }};
 }

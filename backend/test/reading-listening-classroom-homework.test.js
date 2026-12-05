@@ -4,9 +4,10 @@ import request from 'supertest';
 import {readFile} from 'node:fs/promises';
 import test from 'node:test';
 import {PGlite} from '@electric-sql/pglite';
-import {createClassroomHomeworkSource} from '../src/reading-listening67/web-classroom-homework-source.js';
+import {classroomHomeworkDocs,createClassroomHomeworkSource,withClassroomHomeworkFallback} from '../src/reading-listening67/web-classroom-homework-source.js';
 import {createClassroomHomework} from '../src/reading-listening67/web-classroom-homework.js';
 import {createReading67Homework} from '../src/reading-listening67/web-homework.js';
+import {createHomeworkSharedStatusWriter} from '../src/reading-listening67/web-homework-shared-writer.js';
 import {locateReading67Homework, planReading67HomeworkWrite} from '../src/reading-listening67/web-homework-docs.js';
 import {waitForReading67Cta} from '../src/reading-listening67/web-homework-cta.js';
 import {createReading67WebRouter} from '../src/reading-listening67/web-routes.js';
@@ -21,9 +22,9 @@ const ids = {course:'123456789012', subject:'100000000000000000001', other:'1000
 const sourceVersion = '2026-12-05T02:00:00.000Z';
 const email = 'learner@example.test';
 
-function classroom(docs, mapped = false) {
+function classroom(docs,mapped=false,{lesson=metadata,contract,allowReadOnlyCopy=false}={}) {
   const settings = {approved:mapped, activeLearner:mapped, authorityStudentRef:'fixture-student-mapping',
-    state:'PUBLISHED', active:true, copy:true, shared:false, ambiguous:false, owner:email, time:sourceVersion};
+    state:'PUBLISHED', active:true, copy:true, shared:false, ambiguous:false, owner:email, time:sourceVersion, submissionHttpStatus:200};
   const initial = {classroom_course_id:ids.course, coursework_id:ids.work, source_version:sourceVersion};
   const first = {classroom_course_id:ids.course, coursework_id:ids.work,
     submission_id:ids.submission, doc_id:ids.doc, student_id:ids.subject};
@@ -35,6 +36,7 @@ function classroom(docs, mapped = false) {
       id, mimeType:'application/vnd.google-apps.document', owners:[{emailAddress:settings.owner}],
     });
     if (p.includes('studentSubmissions')) {
+      if(settings.submissionHttpStatus!==200)return Response.json({}, {status:settings.submissionHttpStatus});
       const original = id===ids.submission ? first : second;
       const attachment = settings.shared ? ids.template : original.doc_id;
       return Response.json({id, courseId:ids.course, courseWorkId:original.coursework_id, userId:ids.subject,
@@ -63,7 +65,8 @@ function classroom(docs, mapped = false) {
     },
   };
   const source=createClassroomHomeworkSource({auth:{getAccessToken:async()=> 'fixture'},docs,
-    locate:locateReading67Homework,metadata,authority,fetcher:responses});
+    locate:(doc,binding)=>locateReading67Homework(doc,binding,contract),
+    metadata:lesson,authority,allowReadOnlyCopy,fetcher:responses});
   return {source,settings,initial,first,second};
 }
 
@@ -244,3 +247,92 @@ test('Listening audio uses the same native Classroom session and exact Docs scop
   await client.get(route).set('Authorization','Bearer '+token)
     .set('X-Reading-Homework-Document',ids.doc).expect(200).expect(r=>assert.equal(r.body.audio.id,recording.id));
 });
+
+
+for (const listening of [false,true]) {
+  test((listening?'Listening':'Reading')+' Classroom uses verified fallback reads and reconciles an uncertain write on its chosen account',async t=>{
+    const contract=listening?{cta:'NHẤN VÀO ĐÂY ĐỂ LUYỆN TẬP LISTENING',status:'TÌNH TRẠNG NỘP BÀI THỰC CHIẾN'}:undefined;
+    const lesson=listening?{...metadata,code:'67-listening-horton-castle'}:metadata;
+    const planWrite=(doc,binding,job)=>planReading67HomeworkWrite(doc,binding,job,contract);
+    const docs=memoryDocs(lesson.code,contract);
+    const db=new PGlite();t.after(()=>db.close());
+    for(const name of ['web','homework'])
+      await db.exec(await readFile(new URL('../../docs/migrations/2026-10-22-reading67-'+name+'.sql',import.meta.url),'utf8'));
+    await db.exec(await readFile(new URL('../../docs/migrations/2026-11-20-homework-shared-docs-attempt.sql',import.meta.url),'utf8'));
+    await db.exec(await readFile(new URL('../ops/reading-listening67/classroom-homework.sql',import.meta.url),'utf8'));
+    const denied=Object.assign(Error(),{code:'DOC_HTTP_403'});
+    const readonly={async read(id){
+      const document=await docs.read(id);delete document.revisionId;return document;
+    }};
+    const first=classroom(readonly,false,{lesson,contract,allowReadOnlyCopy:true});
+    const second=classroom(readonly,false,{lesson,contract,allowReadOnlyCopy:true});
+    first.settings.submissionHttpStatus=403;
+    const logs=[];
+    const source=withClassroomHomeworkFallback(first.source,second.source,e=>logs.push(e));
+    const classroomDocs=classroomHomeworkDocs({read:async()=>{throw denied;}},readonly);
+    const claims=new Map();
+    const native=createClassroomHomework({db,source,metadata:lesson,verifyGoogle:async credential=>claims.get(credential)});
+    const owner={verify:native.verify,resolve:(_scope,target)=>native.verify(target)};
+    let postWriteReadFailed=false, pendingReadFailure=false, primaryReads=0;
+    const accounts={
+      primary:{role:'primary',ensureIdentity:async()=>{},canEdit:async()=>false,
+        read:async()=>{primaryReads++;throw Object.assign(new Error('DOC_HTTP_403'),{status:403,reason:'insufficientFilePermissions'});},
+        write:async()=>assert.fail('Primary has no write grant')},
+      fallback:{role:'fallback',ensureIdentity:async()=>{},canEdit:async()=>true,
+        async read(id){
+          if(pendingReadFailure){
+            pendingReadFailure=false;postWriteReadFailed=true;
+            throw Object.assign(new Error('DOC_TRANSPORT_UNAVAILABLE'),{code:'DOC_TRANSPORT_UNAVAILABLE'});
+          }
+          return docs.read(id);
+        },
+        async write(id,patch,count){
+          count('write');
+          try {await docs.write(id,patch);}
+          catch(error){pendingReadFailure=true;throw Object.assign(error,{uncertain:true});}
+        }},
+    };
+    const writer=createHomeworkSharedStatusWriter({db,product:listening?'listening-homework':'reading-homework',accounts,
+      withDocumentLock:async(id,write)=>{assert.equal(id,ids.doc);return write();},log:e=>logs.push(e)});
+    const homework=createReading67Homework({db,metadata:lesson,owner,
+      docs:{read:async()=>assert.fail('Legacy Docs reader used'),write:async()=>assert.fail('Legacy Docs writer used')},
+      classroomDocs,classroomHomework:native,selectClassroomWriter:()=>writer,planWrite,pageBase:'https://pages.example.test/homework/'});
+    assert.equal((await native.registerAssignment(first.initial)).created,true);
+    second.settings.owner='another@example.test';
+    await assert.rejects(native.bindCopy(first.first,()=>assert.fail('Wrong owner was registered')),rejected('DOCUMENT_OWNER_MISMATCH'));
+    second.settings.owner=email;
+    first.settings.submissionHttpStatus=503;
+    await assert.rejects(source.attest(first.first),rejected('DOC_TRANSPORT_UNAVAILABLE'));
+    first.settings.submissionHttpStatus=403;
+    const {scope,target}=await native.bindCopy(first.first,homework.register);
+    const prewrite=structuredClone(docs.get(ids.doc).chars);
+    docs.get(ids.doc).ctaEnd.underline=true;
+    docs.loseNextAck();
+    assert.equal(await homework.once(),true);
+    assert.equal(postWriteReadFailed,true);
+    const pending=(await db.query('SELECT shared_docs_attempt,status FROM reading_listening67.web_homework_job')).rows[0];
+    assert.equal(pending.status,'pending');
+    assert.equal(pending.shared_docs_attempt.accountRole,'fallback');
+    assert.equal(pending.shared_docs_attempt.terminators[0].style.underline,true);
+    assert.equal(await native.entry(ids.doc),null);
+    await db.query('UPDATE reading_listening67.web_homework_job SET available_at=now()');
+    assert.equal(await homework.once(),true);
+    assert.equal(primaryReads,1);
+    assert.equal(docs.calls.write,1);
+    assert.deepEqual(docs.get(ids.doc).chars,prewrite);
+    assert.deepEqual(docs.get(ids.doc).ctaEnd,{underline:true});
+    const receipt=await waitForReading67Cta({scope,event:first.first,tabId:target.tabId,homework,
+      metadata:lesson,docs:classroomDocs,planWrite,waitMs:0});
+    assert.equal(receipt.status,'verified');
+    const linked=new URL(receipt.entryUrl);
+    assert.equal(linked.searchParams.get('assignmentCode'),lesson.code);
+    assert.equal(linked.searchParams.get('documentId'),ids.doc);
+    const challenge=await native.challenge(ids.doc);
+    claims.set('google-fixture',{sub:ids.subject,email,email_verified:true,nonce:challenge.nonce});
+    const login=await native.login(ids.doc,'google-fixture');
+    assert.equal(login.identity.courseId,scope.courseId);
+    assert.equal(await native.authenticate({headers:{authorization:'Bearer '+login.token}},ids.second),null);
+    assert.ok(logs.some(row=>row.operation==='verify'&&row.courseWorkId===ids.work));
+    assert.equal(await homework.once(),false);
+  });
+}

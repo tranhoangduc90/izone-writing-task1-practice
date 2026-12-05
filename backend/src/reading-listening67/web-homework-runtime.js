@@ -7,21 +7,31 @@ import fs from 'node:fs/promises';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {OAuth2Client} from 'google-auth-library';
+import {createGoogleDocsAccount,createGoogleDocsTokenProvider} from '../google-docs-write/google.js';
 import {WebGradingError} from './web-grader.js';
 import {createReading67GoogleDocs,locateReading67Homework,planReading67HomeworkWrite} from './web-homework-docs.js';
 import {createReading67HomeworkOwner} from './web-homework-owner.js';
 import {createReading67Homework} from './web-homework.js';
 import {createHomeworkSharedStatusWriter} from './web-homework-shared-writer.js';
+import {loadHomeworkSharedDocs} from './web-homework-shared-config.js';
 import {createReading67CtaRegistrar,waitForReading67Cta} from './web-homework-cta.js';
 import {createReading67OwnerEntry} from './web-owner-entry.js';
 import {createClassroomHomework} from './web-classroom-homework.js';
-import {createClassroomHomeworkSource} from './web-classroom-homework-source.js';
+import {classroomHomeworkDocs,createClassroomHomeworkSource,withClassroomHomeworkFallback} from './web-classroom-homework-source.js';
 import {createClassroomMappingAuthority} from './classroom-mapping-authority.js';
 import {guardReading67HomeworkDocs} from './web-homework-code-guard.js';
 import {createReading67Postgres} from './web-postgres.js';
 import {publisherFromEnv,verifyClassroomCopy} from './cta-confirmation-client.js';
 const run=promisify(execFile);
 const fail=code=>{throw new WebGradingError(code,403);};
+
+async function classroomAuth(path,role){
+ const credentials=JSON.parse(await fs.readFile(path,'utf8'));
+ const getToken=createGoogleDocsTokenProvider({credentials});
+ const account=createGoogleDocsAccount({role,getToken});
+ return {async getAccessToken(){await account.ensureIdentity(()=>{});return getToken();}};
+}
+
 export async function createReading67HomeworkRuntime({config,db,content,identity,ownerSource,verifyGoogle,contract,resultSummary,progressText,completionText,managedCodes=[],sharedDocs}){
  const locate=(d,b)=>locateReading67Homework(d,b,contract),planWrite=(d,b,j)=>planReading67HomeworkWrite(d,b,j,contract);
  const metadata={code:content.code,version:content.version,homeworkLesson:config.homeworkLesson,...(content.practice?{practiceRequired:true}:{})};
@@ -57,7 +67,8 @@ export async function createReading67HomeworkRuntime({config,db,content,identity
   }};
  }else if(config.owner.kind==='http')owner=createReading67HomeworkOwner({url:config.owner.url,key:(await fs.readFile(config.owner.keyFile,'utf8')).trim(),auth,docs,metadata,ownerSource,locate});
  else throw Error('DOC_OWNER_CONFIG_REQUIRED');
- let classroomHomework, mappingDb;
+ let classroomHomework,mappingDb,classroomSharedDocs;
+ let classroomDocs=docs;
  if(config.classroomHomework?.enabled===true){
   if(typeof verifyGoogle!=='function'||!config.classroomHomework.mappingConnectionFile)
    throw Error('CLASSROOM_HOMEWORK_AUTH_REQUIRED');
@@ -70,9 +81,25 @@ export async function createReading67HomeworkRuntime({config,db,content,identity
    connectionString:(await fs.readFile(config.classroomHomework.mappingConnectionFile,'utf8')).trim(),max:2,
   });
   const authority=createClassroomMappingAuthority({pool:mappingDb});
-  try { await authority.ready(); }
-  catch(error){await mappingDb.close();throw error;}
-  const source=createClassroomHomeworkSource({auth,docs:guardReading67HomeworkDocs(docs,managedCodes),locate,metadata,authority});
+  let source;
+  try {
+   await authority.ready();
+   const {sourceCredentialsFile,fallbackSourceCredentialsFile,sharedDocsConfigFile}=config.classroomHomework;
+   if(fallbackSourceCredentialsFile&&(!sourceCredentialsFile||fallbackSourceCredentialsFile===sourceCredentialsFile))
+    throw Error('CLASSROOM_HOMEWORK_READ_ACCOUNTS_INVALID');
+   classroomSharedDocs=await loadHomeworkSharedDocs(sharedDocsConfigFile,db);
+   const primary=sourceCredentialsFile?await classroomAuth(sourceCredentialsFile,'primary'):auth;
+   const fallback=fallbackSourceCredentialsFile?await classroomAuth(fallbackSourceCredentialsFile,'fallback'):null;
+   const primaryDocs=createReading67GoogleDocs(primary);
+   const fallbackDocs=fallback?createReading67GoogleDocs(fallback):null;
+   classroomDocs=classroomHomeworkDocs(primaryDocs,fallbackDocs);
+   const reader=(sourceAuth,sourceDocs)=>createClassroomHomeworkSource({
+    auth:sourceAuth,docs:guardReading67HomeworkDocs(sourceDocs,managedCodes),locate,metadata,authority,
+    allowReadOnlyCopy:Boolean(classroomSharedDocs),
+   });
+   source=withClassroomHomeworkFallback(reader(primary,primaryDocs),
+    fallback?reader(fallback,fallbackDocs):null,event=>console.log(JSON.stringify({...event,assignmentCode:metadata.code})));
+  }catch(error){await classroomSharedDocs?.close();await mappingDb.close();throw error;}
   classroomHomework=createClassroomHomework({db,source,metadata,verifyGoogle,
    log:event=>console.log(JSON.stringify(event)),
   });
@@ -86,7 +113,9 @@ export async function createReading67HomeworkRuntime({config,db,content,identity
  const ownerEntry=createReading67OwnerEntry({db,identity,ownerSource,metadata,policy:config.ownerEntry});
  const product=content.code.startsWith('67-listening-')?'listening-homework':'reading-homework';
  const sharedWriter=sharedDocs&&createHomeworkSharedStatusWriter({db,product,managedCodes,...sharedDocs});
- const homework=createReading67Homework({db,metadata,pageBase:config.pageBase,owner,docs,planWrite,resultSummary,progressText,completionText,managedCodes,ownerEntry,classroomHomework,
+ const classroomWriter=classroomSharedDocs&&createHomeworkSharedStatusWriter({db,product,managedCodes,...classroomSharedDocs});
+ const homework=createReading67Homework({db,metadata,pageBase:config.pageBase,owner,docs,planWrite,resultSummary,progressText,completionText,managedCodes,ownerEntry,classroomHomework,classroomDocs,
+  selectClassroomWriter:classroomWriter?s=>classroomSharedDocs.applies(s.courseId.split('-')[1])?classroomWriter:null:undefined,
   selectSharedStatusWriter:sharedWriter?s=>!classroomHomework?.isScope(s.courseId)&&sharedDocs.applies(s.courseId)?sharedWriter:null:undefined});
  const publishPending=config.owner.kind==='http'&&ownerEntry?publisherFromEnv(process.env,{product,docs,planWrite}):null;
  let stopped=false,running=null,timer;
@@ -94,9 +123,9 @@ export async function createReading67HomeworkRuntime({config,db,content,identity
  const registerClassroomCopy=classroomHomework&&async function registerClassroomCopy(event){
   const {target,scope}=await classroomHomework.bindCopy(event,homework.register);
   if(event.check_only)return {documentId:target.documentId,assignmentCode:metadata.code,version:metadata.version,status:'eligible'};
-  const receipt=await waitForReading67Cta({scope,event,tabId:target.tabId,homework,metadata,docs,planWrite});
+  const receipt=await waitForReading67Cta({scope,event,tabId:target.tabId,homework,metadata,docs:classroomDocs,planWrite});
   return {...receipt,version:metadata.version};
  };
  return {homework,docs,owner,ownerEntry,classroomHomework,registerClassroomCopy,adminKey,registerCta:createReading67CtaRegistrar({homework,owner,docs,identity,metadata,locate,planWrite,ownerEntry,publishPending,
-  verifyClassroomCopy:verifyClassroomCopy(auth)}),start(){tick();},async close(){stopped=true;clearTimeout(timer);await running;await mappingDb?.close();},mode:config.owner.kind};
+  verifyClassroomCopy:verifyClassroomCopy(auth)}),start(){tick();},async close(){stopped=true;clearTimeout(timer);await running;await Promise.all([mappingDb?.close(),classroomSharedDocs?.close()]);},mode:config.owner.kind};
 }

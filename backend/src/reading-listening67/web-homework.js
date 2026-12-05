@@ -13,8 +13,9 @@ const clause='owner_id=$1 AND course_id=$2 AND assignment_code=$3 AND content_ve
 const fail=(code,status=409)=>{throw new WebGradingError(code,status);};
 const scopeFor=b=>({ownerId:b.owner_id,courseId:b.course_id,code:b.assignment_code,version:b.content_version});
 
-export function createReading67Homework({db,metadata,pageBase,owner,docs,managedCodes=[],clock=Date.now,planWrite=planReading67HomeworkWrite,resultSummary=reading67ResultSummary,progressText=reading67ProgressText,completionText,ownerEntry,classroomHomework,selectSharedStatusWriter}){
+export function createReading67Homework({db,metadata,pageBase,owner,docs,managedCodes=[],clock=Date.now,planWrite=planReading67HomeworkWrite,resultSummary=reading67ResultSummary,progressText=reading67ProgressText,completionText,ownerEntry,classroomHomework,classroomDocs=docs,selectClassroomWriter,selectSharedStatusWriter}){
  docs=guardReading67HomeworkDocs(docs,managedCodes);
+ classroomDocs=guardReading67HomeworkDocs(classroomDocs,managedCodes);
  const page=new URL(pageBase);if(page.protocol!=='https:')throw Error('HTTPS_PAGE_BASE_REQUIRED');
  page.searchParams.set('server','1');page.searchParams.set('assignmentCode',metadata.code);
  const entryUrl=page.href;
@@ -77,7 +78,8 @@ export function createReading67Homework({db,metadata,pageBase,owner,docs,managed
   await ownerEntry?.refresh?.();
   if(target.classId!==s.courseId||target.studentRef!==s.ownerId||target.code!==s.code||target.version!==s.version)fail('DOC_IDENTITY_MISMATCH');
   const verified=await owner.verify(target);
-  const document=await docs.read(verified.documentId);documentGuard?.(document);
+  const reader=verified.sourceMode==='classroom_homework'?classroomDocs:docs;
+  const document=await reader.read(verified.documentId);documentGuard?.(document);
   const ctaPlan=planWrite(document,{document_id:verified.documentId,tab_id:verified.tabId,code:s.code,sourceMode:verified.sourceMode},{kind:'cta',payload:{url:entryFor(s,verified)}});
   await db.transaction(async tx=>{
    const b=await ensure(tx,s);
@@ -112,7 +114,8 @@ export function createReading67Homework({db,metadata,pageBase,owner,docs,managed
   if(!job)return false;
   try{
    const b=(await db.query('SELECT * FROM reading_listening67.web_homework_binding WHERE id=$1',[job.binding_id])).rows[0],s=scopeFor(b);
-   const shared=job.kind==='status'&&selectSharedStatusWriter?.(s);
+   const classroom=classroomHomework?.isScope(s.courseId);
+   const shared=classroom?selectClassroomWriter?.(s):job.kind==='status'&&selectSharedStatusWriter?.(s);
    if(job.shared_docs_attempt&&!shared)fail('DOC_NEEDS_RECONCILIATION',503);
    const target=await owner.resolve(s,b.target,shared?{deferDocumentCheck:true}:undefined);
    await ownerEntry?.refresh?.();

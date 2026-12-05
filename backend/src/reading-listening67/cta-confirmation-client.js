@@ -17,6 +17,8 @@ export function verifyClassroomCopy(auth,{fetcher=fetch}={}) {
     async function get(url) {
       const response=await fetcher(url,{redirect:'error',signal:AbortSignal.timeout(5000),
         headers:{authorization:'Bearer '+token}});
+      if(nativeHomework&&[403,404].includes(response.status))
+        throw Object.assign(new Error('CLASSROOM_SOURCE_FORBIDDEN'),{code:'CLASSROOM_SOURCE_FORBIDDEN'});
       if(!response.ok) throw Object.assign(new Error('CLASSROOM_SOURCE_UNAVAILABLE'), {code:'CLASSROOM_SOURCE_UNAVAILABLE'});
       return response.json();
     }

@@ -1,0 +1,97 @@
+import assert from 'node:assert/strict';
+import {test} from 'node:test';
+import {createAutomaticClassroomCtaScan} from '../src/reading-listening67/classroom-cta-automatic.js';
+import {createWritingHomeworkCtaAdapter} from '../src/reading-listening67/classroom-cta-writing-homework.js';
+
+const courseId='100', courseWorkId='200', template='writing_homework_template_fixture';
+const copy='writing_homework_personal_copy';
+const lesson4='hw-writing-67-idea-mua-sam-khong-can-thiet';
+const lesson9='hw-writing-67-handout-lesson-9';
+const updated='2026-12-05T06:00:00Z';
+
+function fixture(code=lesson4) {
+  let published=false, hasCopy=false, marker=code, staleCopyReceipt=false, registered=false;
+  const calls=[];
+  const work={id:courseWorkId,courseId,state:'PUBLISHED',workType:'ASSIGNMENT',updateTime:updated,
+    materials:[{driveFile:{shareMode:'STUDENT_COPY',driveFile:{id:template}}}]};
+  const get=async path=>{
+    if(path==='courses')return {courses:[{id:courseId,name:'DEV Writing',courseState:'ACTIVE'}]};
+    if(path==='courses/100/courseWork')return {courseWork:published?[work]:[]};
+    if(path==='courses/100/courseWork/200')return work;
+    assert.equal(path,'courses/100/courseWork/200/studentSubmissions');
+    return {studentSubmissions:[{id:'401',userId:'501',courseId,courseWorkId,assignmentSubmission:{
+      attachments:[template,...(hasCopy?[copy]:[])].map(id=>({driveFile:{id,alternateLink:'https://docs.google.com/document/d/'+id+'/edit'}})),
+    }}]};
+  };
+  const docs={read:async id=>({documentId:id,revisionId:'fixture-template',body:{content:[
+    {paragraph:{elements:[{textRun:{content:marker+'\n'}}]}},
+  ]}})};
+  const submit=async event=>{
+    calls.push(event);
+    if(event.operation==='register_writing'){
+      const created=!event.readOnly&&!registered;
+      if(created)registered=true;
+      return {ok:true,assignmentId:'fixture-writing-delivery',contentVersion:code===lesson9?2:1,
+        className:'DEV Writing',status:registered?'registered':'eligible',created};
+    }
+    assert.equal(event.operation,'register_writing_copy');
+    return {ok:true,documentId:copy,status:'verified',registrations:[
+      {status:'verified',assignmentCode:staleCopyReceipt?lesson9:lesson4},
+    ]};
+  };
+  return {get,docs,submit,calls,publish:()=>{published=true;},makeCopy:()=>{hasCopy=true;},
+    setMarker:value=>{marker=value;},staleReceipt:()=>{staleCopyReceipt=true;}};
+}
+
+test('new Writing scan registers once and takes only the later personal copy through the exact assignment/version',async()=>{
+  const f=fixture(), logs=[];
+  const scan=createAutomaticClassroomCtaScan({...f,log:event=>logs.push(event),adapters:[
+    createWritingHomeworkCtaAdapter({submit:f.submit,readOnly:false,scopes:[{courseId,courseWorkId}]}),
+  ]});
+  assert.equal((await scan({runId:'draft'})).assignments,0);
+  f.publish();
+  const head=await scan({runId:'published'});
+  assert.equal(head.created,1);
+  assert.equal(head.verified,0);
+  assert.deepEqual(f.calls[0],{operation:'register_writing',courseId,courseWorkId,assignmentCode:lesson4,
+    templateDocumentId:template,sourceVersion:updated,readOnly:false});
+  f.makeCopy();
+  const result=await scan({runId:'personal-copy'});
+  assert.equal(result.created,0);
+  assert.equal(result.verified,1);
+  assert.deepEqual(f.calls.at(-1),{operation:'register_writing_copy',assignmentId:'fixture-writing-delivery',
+    assignmentCode:lesson4,contentVersion:1,event:{doc_id:copy,classroom_course_id:courseId,coursework_id:courseWorkId,
+      submission_id:'401',student_id:'501',class_name:'DEV Writing'}});
+  f.staleReceipt();
+  const wrong=await scan({runId:'wrong-receipt'});
+  assert.equal(wrong.verified,0);
+  assert.equal(wrong.status,'partial');
+  assert.ok(logs.some(e=>e.runId==='wrong-receipt'&&e.errorCode==='CTA_WRITING_COPY_RECEIPT_MISMATCH'));
+});
+
+test('read-only Writing can resolve Lesson 9 v2 without provisioning any Docs',async()=>{
+  const f=fixture(lesson9);
+  f.publish();
+  f.makeCopy();
+  const scan=createAutomaticClassroomCtaScan({...f,adapters:[createWritingHomeworkCtaAdapter({submit:f.submit})]});
+  const result=await scan({runId:'version-2'});
+  assert.equal(result.assignments,1);
+  assert.equal(result.created,0);
+  assert.deepEqual(f.calls.map(event=>[event.operation,event.assignmentCode,event.readOnly]),
+    [['register_writing',lesson9,true]]);
+});
+
+test('keeps ambiguous Writing markers for review and leaves writing parts behind the write control',async()=>{
+  const f=fixture();
+  f.publish();
+  f.setMarker(lesson4+' '+lesson9);
+  const logs=[];
+  const scan=createAutomaticClassroomCtaScan({...f,log:event=>logs.push(event),adapters:[
+    createWritingHomeworkCtaAdapter({submit:f.submit}),
+  ]});
+  assert.equal((await scan({runId:'ambiguous'})).status,'partial');
+  assert.ok(logs.some(row=>row.errorCode==='WRITING_HOMEWORK_CTA_CODE_AMBIGUOUS'));
+  assert.equal(f.calls.length,0);
+  assert.throws(()=>createWritingHomeworkCtaAdapter({submit:f.submit,readOnly:false}));
+  assert.throws(()=>createWritingHomeworkCtaAdapter({submit:f.submit,readOnly:false,writeAllScopes:true,assignmentCodes:[lesson9]}));
+});

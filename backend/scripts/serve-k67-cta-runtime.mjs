@@ -6,6 +6,7 @@ import { createK67InternalClient, createK67MappingReader, createK67PortalClient,
 import { createK67CtaStack } from '../src/reading-listening67/classroom-cta-stack.js';
 import { createAutomaticClassroomCtaScan } from '../src/reading-listening67/classroom-cta-automatic.js';
 import { createFastFoodCtaAdapter } from '../src/reading-listening67/classroom-cta-fast-food.js';
+import { createWritingHomeworkCtaAdapter } from '../src/reading-listening67/classroom-cta-writing-homework.js';
 import { createSpeakingCtaInventoryAdapter } from '../src/reading-listening67/classroom-cta-speaking-inventory.js';
 import { createNativeHomeworkCtaAdapter } from '../src/reading-listening67/classroom-cta-native-homework.js';
 import { createClassroomReleaseObservation } from '../src/reading-listening67/classroom-cta-release-observation.js';
@@ -103,8 +104,10 @@ if (autoFastFood && (!writingSubmit || !Array.isArray(autoFastFood.scopes) ||
     (!autoFastFood.scopes.length && autoFastFood.writeAllScopes !== true)))) {
   throw Error('CTA_FAST_FOOD_CONFIGURATION_INVALID');
 }
+const autoWritingHomework = config.writing?.autoHomework;
 const autoAdapters=[];
 if (autoFastFood) autoAdapters.push(createFastFoodCtaAdapter({...autoFastFood,submit:writingSubmit}));
+if (autoWritingHomework) autoAdapters.push(createWritingHomeworkCtaAdapter({...autoWritingHomework,submit:writingSubmit}));
 const speakingInventory = config.speaking.autoClassroom;
 if (speakingInventory?.enabled === true) autoAdapters.push(createSpeakingCtaInventoryAdapter({
   ...speakingInventory, request:client(speakingInventory, 'x-speaking-worker-secret'),

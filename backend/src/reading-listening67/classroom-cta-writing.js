@@ -21,6 +21,7 @@ export function createK67WritingRegistry({ pool, useReadonlyView = false, classC
       SELECT id::text,definition->'classroom'->>'courseWorkId' AS "courseWorkId",
         definition->'classroom'->>'ctaCode' AS "assignmentCode",definition->>'contentVersion' AS version
       FROM ${registry} WHERE definition->'classroom'->>'courseId'=$1 AND definition->>'authorityClassId'=$2
+        AND definition->'classroom'->'autoRegistration' IS DISTINCT FROM 'true'::jsonb
         AND NOT COALESCE(definition->'classroom'->>'ctaCode'=ANY($3::text[]) AND definition->'classroom'->'courseWorkId'='null'::jsonb,false)
       ORDER BY id LIMIT 11`, [scope.courseId, scope.erpClassId, pendingCourseworkCodes]);
     requireWriting(rows.length <= 10, 'CTA_WRITING_REGISTRY_OVER_LIMIT');

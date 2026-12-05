@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createAutomaticClassroomCtaScan } from '../src/reading-listening67/classroom-cta-automatic.js';
+import { createSpeakingCtaInventoryAdapter } from '../src/reading-listening67/classroom-cta-speaking-inventory.js';
 import { createNativeHomeworkCtaAdapter } from '../src/reading-listening67/classroom-cta-native-homework.js';
 import { createClassroomFastFoodScan,createFastFoodCtaAdapter } from '../src/reading-listening67/classroom-cta-fast-food.js';
 
@@ -203,4 +204,68 @@ test('automatic scan shares Classroom discovery while keeping product flags and 
   const rejected=await createAutomaticClassroomCtaScan({get,docs,adapters:[wrongAdapter]})({runId:'rejected-release'});
   assert.equal(rejected.status,'partial');
   assert.equal(rejected.verified,0);
+});
+
+test('Speaking preview checks the late personal copy without registering or writing', async () => {
+  const f=fixture(),calls=[];
+  const assignmentCode='67-speaking-ly_do_hanh_vi',version='a'.repeat(64);
+  let wrongCopy=false;
+  const request=async(path,input)=>{
+    calls.push({path,input});
+    if(path.endsWith('/assignment')){
+      assert.deepEqual(input,{courseId,courseWorkId,assignmentCode,templateDocumentId:template,sourceVersion,checkOnly:true});
+      return {ok:true,result:{courseId,courseWorkId,assignmentCode,templateDocumentId:template,
+        sourceVersion,version,className,created:false,status:'eligible'}};
+    }
+    assert.match(path,/\/copy\/check$/);
+    assert.deepEqual(input,{courseId,courseWorkId,assignmentCode,documentId:copy,submissionId:'submission',
+      googleUserId:'300',checkOnly:true,version,templateDocumentId:template,sourceVersion});
+    return {ok:true,result:{documentId:wrongCopy?template:copy,assignmentCode,version,tabId:'t.0',revisionId:'rev-copy',status:'eligible'}};
+  };
+  const adapter=createSpeakingCtaInventoryAdapter({request});
+  const docs={read:async id=>{
+    const document=await f.docs.read(id);
+    document.body.content[0].paragraph.elements[0].textRun.content=assignmentCode+'\n';
+    return document;
+  }};
+  const scan=createAutomaticClassroomCtaScan({get:f.get,docs,adapters:[adapter]});
+  const first=await scan({runId:'speaking-without-copy'});
+  assert.equal(first.created,0);
+  assert.equal(first.eligible,undefined);
+  assert.equal(calls.length,1);
+  f.makeCopy();
+  const second=await scan({runId:'speaking-copy-appears'});
+  assert.equal(second.eligible,1);
+  assert.equal(second.created,0);
+  assert.equal(second.verified,0);
+  wrongCopy=true;
+  const third=await scan({runId:'speaking-copy-mismatch'});
+  assert.equal(third.status,'partial');
+  assert.equal(third.eligible,undefined);
+  assert.throws(()=>createSpeakingCtaInventoryAdapter({request,readOnly:false}),{code:'SPEAKING_CLASSROOM_WRITE_SCOPE_REQUIRED'});
+});
+
+test('Speaking canary writes only after registration and requires the matching native Pages URL', async () => {
+  const version='a'.repeat(64), assignmentCode='67-speaking-ly_do_hanh_vi';
+  const scope={courseId:'130',courseWorkId:'301'},templateDocumentId='template-speaking-ca';
+  const sourceVersion='2026-12-05T10:00:00.000Z', doc='speaking-canary-copy';
+  const calls=[];
+  let destination=doc;
+  const request=async (path,body)=>{
+    calls.push({path,body});
+    if(path.endsWith('/assignment'))return {ok:true,result:{...scope,assignmentCode,templateDocumentId,
+      sourceVersion,version,status:'registered',created:true}};
+    const url=new URL('https://tranhoangduc90.github.io/izone-ai-team-pages/speaking-homework/lesson-6.html');
+    url.search=new URLSearchParams({documentId:destination,assignmentCode,contentVersion:version,classroomHomework:'1'});
+    return {ok:true,result:{status:'verified',url:url.href,documentId:doc,revisionId:'rev-2',version,assignmentCode,wrote:true}};
+  };
+  const adapter=createSpeakingCtaInventoryAdapter({request,readOnly:false,scopes:[scope]});
+  const registered=await adapter.registerAssignment({...scope,sourceVersion,templateDocumentId,assignmentCode});
+  const event={doc_id:doc,classroom_course_id:scope.courseId,coursework_id:scope.courseWorkId,submission_id:'fixture',student_id:'555'};
+  assert.equal((await adapter.registerCopy(event,assignmentCode,registered)).wrote,true);
+  assert.equal(calls[0].body.checkOnly,false);
+  assert.ok(calls[1].path.endsWith('/copy/write'));
+  assert.deepEqual(calls[1].body,{...scope,assignmentCode,version,documentId:doc,submissionId:'fixture',googleUserId:'555'});
+  destination='wrong-copy';
+  await assert.rejects(adapter.registerCopy(event,assignmentCode,registered),{code:'SPEAKING_CLASSROOM_COPY_RECEIPT_INVALID'});
 });

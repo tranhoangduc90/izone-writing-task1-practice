@@ -32,4 +32,23 @@ CREATE TABLE IF NOT EXISTS reading_listening67.web_classroom_homework_session (
 CREATE INDEX IF NOT EXISTS web_classroom_homework_session_expiry
   ON reading_listening67.web_classroom_homework_session(expires_at);
 
+REVOKE ALL ON reading_listening67.web_classroom_homework_assignment,
+  reading_listening67.web_classroom_homework_challenge,
+  reading_listening67.web_classroom_homework_session FROM PUBLIC;
+
+-- These services run under app roles, not the owner that applies the migration.
+-- Keep the same database and role pairing as each product's startup guard.
+DO $$
+DECLARE app_role text := CASE current_database()
+  WHEN 'reading67_materials_ic2304' THEN 'reading67_materials_app'
+  WHEN 'listening_homework67' THEN 'listening_homework67_app'
+END;
+BEGIN
+  IF app_role IS NOT NULL THEN
+    EXECUTE format('GRANT SELECT, INSERT ON reading_listening67.web_classroom_homework_assignment TO %I', app_role);
+    EXECUTE format('GRANT SELECT, INSERT, DELETE ON reading_listening67.web_classroom_homework_challenge,
+      reading_listening67.web_classroom_homework_session TO %I', app_role);
+  END IF;
+END $$;
+
 COMMIT;

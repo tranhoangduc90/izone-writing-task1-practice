@@ -85,14 +85,14 @@ async function coursework(get,courseId,courseWorkId) {
 }
 
 export function createPracticeCtaInventoryAdapter({name,request,docs,fallbackDocs,readOnly=true,scopes=[],excludedCourseIds=[],releaseObservations,
-  writeAllScopes=false,lockDocument,authorizeSource,pageBase}) {
+  writeAllScopes=false,lockDocument,authorizeSource,pageBase,sharedWriter}) {
   const contract=contracts[name];
   if(!contract||typeof request!=='function'||!docs?.read||!docs?.file||
     (fallbackDocs&&(!fallbackDocs.read||!fallbackDocs.file)))
     fail('CTA_PRACTICE_PREVIEW_CONFIG_INVALID');
   let page;
   if(!readOnly){
-    if((!scopes.length&&!writeAllScopes)||typeof lockDocument!=='function'||typeof authorizeSource!=='function'||typeof docs.write!=='function')
+    if((!scopes.length&&!writeAllScopes)||typeof lockDocument!=='function'||typeof authorizeSource!=='function'||(!sharedWriter&&typeof docs.write!=='function'))
       fail('CTA_PRACTICE_WRITE_CONFIG_INVALID');
     try{page=new URL(pageBase);}catch{fail('CTA_PRACTICE_WRITE_CONFIG_INVALID');}
     if(page.protocol!=='https:'||page.username||page.password||page.search||page.hash||
@@ -172,9 +172,11 @@ export function createPracticeCtaInventoryAdapter({name,request,docs,fallbackDoc
   }
 
   async function writeCopy(event,code,assignment,readClassroom,accountIndex){
-    const {document,tabId,heading}=await attest(event,code,assignment,readClassroom,{accountIndex,forWrite:true});
+    const previous=await sharedWriter?.current(event.doc_id);
+    if(previous&&previous.product!==name)return {documentId:event.doc_id,status:'pending'};
+    const {document,tabId,heading}=await attest(event,code,assignment,readClassroom,{accountIndex,forWrite:!sharedWriter});
     const {documentId,revisionId}=document;
-    if(typeof revisionId!=='string'||!revisionId.trim())fail('DOC_WRITE_UNAVAILABLE');
+    if(!sharedWriter&&(typeof revisionId!=='string'||!revisionId.trim()))fail('DOC_WRITE_UNAVAILABLE');
     const input={documentId,tabId,code,courseId:event.classroom_course_id,courseWorkId:event.coursework_id,
       version:assignment.version,templateDocumentId:assignment.templateDocumentId,
       googleUserId:event.student_id,submissionId:event.submission_id};
@@ -194,34 +196,52 @@ export function createPracticeCtaInventoryAdapter({name,request,docs,fallbackDoc
     const expectedUrl=receipt.entryUrl,binding={document_id:documentId,tab_id:tabId,code,sourceMode:'classroom_homework'};
     const layout={cta:contract.cta,status:heading};
     const job={kind:'cta',payload:{url:expectedUrl}};
-    const cta=locateReading67Homework(document,binding,layout).cta;
-    const urls=cta.fragments.flatMap(fragment=>fragment.chars.map(character=>character.style.link?.url)).filter(Boolean);
-    if(urls.some(url=>url!==expectedUrl))fail('CTA_PRACTICE_EXISTING_LINK_REVIEW');
-    const plan=planReading67HomeworkWrite(document,binding,job,layout);
+    function inspect(current,terminators){
+      const {cta}=locateReading67Homework(current,binding,layout);
+      const urls=cta.fragments.flatMap(fragment=>fragment.chars.map(character=>character.style.link?.url)).filter(Boolean);
+      if(urls.some(url=>url!==expectedUrl))fail('CTA_PRACTICE_EXISTING_LINK_REVIEW');
+      const plan=planReading67HomeworkWrite(current,{...binding,ctaTerminators:terminators},job,layout);
+      return {...plan,boundary:practiceBoundaryDigest(current,tabId,cta.fragments)};
+    }
+    async function reserve(boundary,revision){
+      const armed=checked(await request(route,{...input,boundary,revision}));
+      if(armed.status!=='reserved'||armed.boundary!==boundary||armed.revision!==revision)
+        fail('CTA_PRACTICE_COPY_RECEIPT_INVALID');
+      return armed;
+    }
+    async function complete(boundary,revision){
+      const verified=checked(await request(route,{...input,boundary,revision,observedUrl:expectedUrl}));
+      if(verified.status!=='verified'||verified.boundary!==boundary||verified.revision!==revision)
+        fail('CTA_PRACTICE_COPY_RECEIPT_INVALID');
+      return verified;
+    }
+    if(sharedWriter){
+      const revalidate=async()=>{
+        const fresh=await attest(event,code,assignment,readClassroom,{accountIndex});
+        if(fresh.tabId!==tabId||fresh.heading!==heading)fail('CTA_PRACTICE_SOURCE_CHANGED');
+      };
+      return sharedWriter.write({product:name,input,receipt,previous,inspect,reserve,complete,revalidate});
+    }
+    const plan=inspect(document);
     if(receipt.status==='verified'){
       if(!plan.verified)fail('CTA_PRACTICE_CONFIRMED_LINK_CHANGED');
       return receipt;
     }
-    const boundary=practiceBoundaryDigest(document,tabId,cta.fragments);
-    const armed=checked(await request(route,{...input,boundary,revision:revisionId}));
-    if(armed.status!=='reserved'||armed.boundary!==boundary||armed.revision!==revisionId)
-      fail('CTA_PRACTICE_COPY_RECEIPT_INVALID');
+    const {boundary}=plan;
+    await reserve(boundary,revisionId);
     let current=document;
     if(!plan.verified){
       let writeError;
       try{await docs.write(documentId,plan);}catch(error){writeError=error;}
       current=await docs.read(documentId);
-      const readback=planReading67HomeworkWrite(current,{...binding,ctaTerminators:plan.terminators},job,layout);
+      const readback=inspect(current,plan.terminators);
       if(!readback.verified){
         if(writeError)throw writeError;
         fail('CTA_PRACTICE_READBACK_MISMATCH');
       }
     }
-    if(practiceBoundaryDigest(current,tabId,cta.fragments)!==boundary)fail('CTA_PRACTICE_BOUNDARY_CHANGED');
-    const complete=checked(await request(route,{...input,boundary,revision:current.revisionId,observedUrl:expectedUrl}));
-    if(complete.status!=='verified'||complete.boundary!==boundary||complete.revision!==current.revisionId)
-      fail('CTA_PRACTICE_COPY_RECEIPT_INVALID');
-    return complete;
+    if(inspect(current,plan.terminators).boundary!==boundary)fail('CTA_PRACTICE_BOUNDARY_CHANGED');
+    return complete(boundary,current.revisionId);
   }
   return {
     name,readOnly,scopes,excludedCourseIds,observesSchedules:true,

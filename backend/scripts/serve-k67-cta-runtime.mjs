@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { isAbsolute } from 'node:path';
 import { OAuth2Client } from 'google-auth-library';
 import { Pool } from 'pg';
 import { createClassroomReadOnlyClient } from '../src/reading-listening67/classroom-cta-google.js';
@@ -13,6 +14,8 @@ import { createClassroomReleaseObservation } from '../src/reading-listening67/cl
 import { createPracticeCtaInventoryAdapter } from '../src/reading-listening67/classroom-cta-native-practice.js';
 import { createClassroomCtaDocumentLock } from '../src/reading-listening67/classroom-cta-pipeline.js';
 import { createPracticeMappingAuthority } from '../src/reading-listening67/classroom-practice-mapping.js';
+import { createPracticeWriter } from '../src/reading-listening67/classroom-practice-writer.js';
+import { createGoogleDocsAccount, createGoogleDocsTokenProvider } from '../src/google-docs-write/google.js';
 import { createPracticeVerifier } from '../src/reading-listening67/classroom-practice-verifier.js';
 import { createReading67GoogleDocs } from '../src/reading-listening67/web-homework-docs.js';
 import { verifyClassroomCopy } from '../src/reading-listening67/cta-confirmation-client.js';
@@ -161,6 +164,19 @@ const practiceReleaseObservation=config.practiceClassroomScheduleObservation===t
 const practiceProducts={};
 const authorizePracticeSource=createPracticeMappingAuthority({pool:mappingPool});
 const lockPracticeDoc=createClassroomCtaDocumentLock({pool});
+let practiceWriter;
+if(config.practiceClassroomWriter!==undefined){
+  const {primaryCredentialsFile,fallbackCredentialsFile}=config.practiceClassroomWriter??{};
+  if(![primaryCredentialsFile,fallbackCredentialsFile].every(path=>typeof path==='string'&&isAbsolute(path))||
+     primaryCredentialsFile===fallbackCredentialsFile)throw Error('CTA_PRACTICE_WRITE_CONFIG_INVALID');
+  const accounts=Object.fromEntries([['primary',primaryCredentialsFile],['fallback',fallbackCredentialsFile]]
+    .map(([role,file])=>{
+      const getToken=createGoogleDocsTokenProvider({credentials:JSON.parse(secret(file))});
+      return [role,createGoogleDocsAccount({role,getToken,fetcher:traceGoogle,publishedOnly:true})];
+    }));
+  await pool.query('SELECT document_id,product,binding_id,attempt FROM reading_listening67.cta_classroom_practice_attempt LIMIT 0');
+  practiceWriter=createPracticeWriter({pool,accounts,log});
+}
 for(const [name,settings,request] of [
   ['reading_practice',config.readingPractice.autoClassroom,readingPractice],
   ['listening_practice',config.listeningPractice.autoClassroom,listeningPractice],
@@ -168,7 +184,7 @@ for(const [name,settings,request] of [
   const canVerify=Boolean(settings?.verifyKeyFile);
   if(settings?.enabled!==true&&!canVerify)continue;
   if(settings?.enabled===true&&settings.readOnly===false&&!canVerify)throw Error('CTA_PRACTICE_VERIFY_CONFIG_INVALID');
-  const adapter=createPracticeCtaInventoryAdapter({...settings,name,request,docs:templateDocs,fallbackDocs:fallbackTemplateDocs,
+  const adapter=createPracticeCtaInventoryAdapter({...settings,name,request,docs:templateDocs,fallbackDocs:fallbackTemplateDocs,sharedWriter:practiceWriter,
     authorizeSource:canVerify?authorizePracticeSource:undefined,lockDocument:lockPracticeDoc,releaseObservations:practiceReleaseObservation});
   if(settings.enabled===true)autoAdapters.push(adapter);
   if(canVerify)practiceProducts[name]={key:secret(settings.verifyKeyFile),adapter};

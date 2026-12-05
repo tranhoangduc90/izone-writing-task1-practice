@@ -45,6 +45,15 @@ const shareEnabled = lesson => lesson4ShareEnabled(lesson) || lesson6ShareEnable
 const homeworkAssignment = (value, activity) => typeof value === 'string' &&
   /^hw-k67-writing-lesson[46789]-\d+$/.test(value) && value.startsWith('hw-k67-writing-'+activity+'-');
 
+// Private ideas sessions are issued only after Homework binds a personal Classroom Docs.
+const classroomIdeasActivity = /^lesson[468]$/;
+function classroomIdeasEntry(input,activity) {
+  if (!classroomIdeasActivity.test(activity)) return false;
+  const match = /^hw-classroom-writing-(lesson[468])-([1-9][0-9]{0,19})-([1-9][0-9]{0,19})$/.exec(input.assignmentId||'');
+  return match?.[1]===activity && input.classRef==='classroom-'+match[2] &&
+    uuid.test(input.studentRef||'') && Number.isSafeInteger(input.contentVersion) && input.contentVersion===1;
+}
+
 export function withBodies(session,value){
   if(!isMulti(session))return value;
   if(isBodyOutline(session)){
@@ -107,7 +116,7 @@ export function createService({store, roster, secret, clock=Date.now, leaseMs=30
     ['queued', 'leased'].includes(job.status) && (now >= (job.deadlineAt ?? job.createdAt + maxJobMs) ||
       (job.status === 'leased' && job.leaseUntil <= now)));
   const signed = content => `${content}.${sign(content)}`;
-  const issue = s => signed(`${s.fashionIdeaSource?'writing9-':isFashionIdeas(s)?'writing8-':isTwoQuestionOutline(s)?'writing4-':isLesson6Outline(s)?'writing6-':s.lesson5IdeaSource?'writing5-':s.activity==='lesson7'&&s.lesson7IdeaSource?'writing7-':''}${s.ref}.${clock()+sessionMs}`);
+  const issue = s => signed(`${s.fashionIdeaSource?'writing9-':isFashionIdeas(s)?'writing8-':isTwoQuestionOutline(s)?'writing4-':isLesson6Outline(s)?(s.classRef.startsWith('classroom-')?'writing6-classroom-':'writing6-'):s.lesson5IdeaSource?'writing5-':s.activity==='lesson7'&&s.lesson7IdeaSource?'writing7-':''}${s.ref}.${clock()+sessionMs}`);
   function signatureMatches(content,sig){
     const expected=sign(content);
     return typeof sig==='string'&&Buffer.byteLength(sig)===Buffer.byteLength(expected)&&timingSafeEqual(Buffer.from(sig),Buffer.from(expected));
@@ -115,7 +124,7 @@ export function createService({store, roster, secret, clock=Date.now, leaseMs=30
   const authorize = (ref,token) => {
     if (typeof token!=='string') fail('SESSION_UNAUTHORIZED',401);
     const [owner,expiry,sig,...extra] = token.split('.');
-    if(extra.length||![ref,'writing4-'+ref,'writing5-'+ref,'writing6-'+ref,'writing7-'+ref,'writing8-'+ref,'writing9-'+ref].includes(owner)||!/^\d+$/.test(expiry||'')||Number(expiry)<=clock()||!signatureMatches(`${owner}.${expiry}`,sig))fail('SESSION_UNAUTHORIZED',401);
+    if(extra.length||![ref,'writing4-'+ref,'writing5-'+ref,'writing6-'+ref,'writing6-classroom-'+ref,'writing7-'+ref,'writing8-'+ref,'writing9-'+ref].includes(owner)||!/^\d+$/.test(expiry||'')||Number(expiry)<=clock()||!signatureMatches(`${owner}.${expiry}`,sig))fail('SESSION_UNAUTHORIZED',401);
     return owner;
   };
   function authorizeHomework(ref,token){
@@ -373,8 +382,22 @@ export function createService({store, roster, secret, clock=Date.now, leaseMs=30
       const rows=await api.roster(activity);
       return activity==='lesson9'&&legacyFashionClasses?rows.filter(row=>legacyFashionClasses.includes(row.classRef)):rows;
     },
-    async open(input,token,{verifiedLesson5=false,lesson4Entry=null}={}) {
+    async open(input,token,{verifiedLesson5=false,lesson4Entry=null,verifiedClassroomIdeas=false}={}) {
       if (!object(input) || !id(input.activity) || !id(input.classRef) || !id(input.studentRef)) fail('IDENTITY_INVALID');
+      if (input.classRef.startsWith('classroom-')) {
+        const {activity,classRef,studentRef,writingEntry}=input;
+        if(!verifiedClassroomIdeas || Object.keys(input).length!==4 || !object(writingEntry) ||
+          Object.keys(writingEntry).length!==2 || !classroomIdeasEntry({classRef,studentRef,...writingEntry},activity))
+          fail('WRITING_ENTRY_REQUIRED',403);
+        const lesson=lessonFor(activity);
+        if(!usesShare(lesson))fail('WRITING_ENTRY_MISMATCH',409);
+        const key=JSON.stringify([activity,classRef,studentRef,writingEntry.assignmentId,writingEntry.contentVersion]);
+        const session=await store.open(key,makeSession({activity,classRef,studentRef},lesson,writingEntry));
+        if(session.activity!==activity||session.classRef!==classRef||session.studentRef!==studentRef||
+          session.writingEntry?.assignmentId!==writingEntry.assignmentId||session.writingEntry.contentVersion!==writingEntry.contentVersion)
+          fail('WRITING_ENTRY_MISMATCH',409);
+        return opened(session);
+      }
       if(input.activity==='lesson9'&&legacyFashionClasses&&!legacyFashionClasses.includes(input.classRef))
         fail('LESSON9_HOMEWORK_AUTH_REQUIRED',403);
       const rows=await api.roster(input.activity);
@@ -574,7 +597,7 @@ export function createService({store, roster, secret, clock=Date.now, leaseMs=30
       });
     },
     async readFashionIdeasProgress(input){
-      const scope=await fashionScope(input,'lesson8');
+      const scope=object(input)&&classroomIdeasEntry(input,'lesson8') ? input : await fashionScope(input,'lesson8');
       const session=await store.readIdentity(JSON.stringify(['lesson8',scope.classRef,scope.studentRef,input.assignmentId,input.contentVersion]));
       if(!session)return null;
       if(!isFashionIdeas(session)||session.classRef!==scope.classRef||session.studentRef!==scope.studentRef||
@@ -591,9 +614,9 @@ export function createService({store, roster, secret, clock=Date.now, leaseMs=30
       return projectGuidedWritingOutline(s,'lesson5',input.classRef,input.studentRef);
     },
     async readLesson4Progress(input) {
-      if (!object(input) || !/^IC[0-9]+$/.test(input.classRef || '') || !id(input.studentRef) ||
-          !/^hw-k67-writing-lesson4-[0-9]+$/.test(input.assignmentId || '') ||
-          !Number.isSafeInteger(input.contentVersion) || input.contentVersion < 1) fail('WRITING_ENTRY_REQUIRED',403);
+      if (!object(input) || (!classroomIdeasEntry(input,'lesson4') && (!/^IC[0-9]+$/.test(input.classRef || '') ||
+          !id(input.studentRef) || !homeworkAssignment(input.assignmentId,'lesson4') ||
+          !Number.isSafeInteger(input.contentVersion) || input.contentVersion < 1))) fail('WRITING_ENTRY_REQUIRED',403);
       const session = await store.readIdentity(JSON.stringify(['lesson4',input.classRef,input.studentRef,input.assignmentId,input.contentVersion]));
       if (!session) return null;
       if (session.activity !== 'lesson4' || session.classRef !== input.classRef || session.studentRef !== input.studentRef ||
@@ -604,11 +627,14 @@ export function createService({store, roster, secret, clock=Date.now, leaseMs=30
       return {ref:session.ref,version:session.version,accepted,bodies};
     },
     async readLesson6Progress(input) {
-      if(!object(input)||!/^IC[0-9]+$/.test(input.classRef||'')||!id(input.studentRef)||
-        !homeworkAssignment(input.assignmentId,'lesson6')||!Number.isSafeInteger(input.contentVersion)||input.contentVersion<1)
-        fail('WRITING_ENTRY_REQUIRED',403);
-      const room=(await api.roster('lesson6')).find(row=>row.classRef===input.classRef);
-      if(!room?.students.some(student=>student.studentRef===input.studentRef))fail('IDENTITY_NOT_ALLOWED',403);
+      if(!object(input))fail('WRITING_ENTRY_REQUIRED',403);
+      if(!classroomIdeasEntry(input,'lesson6')){
+        if(!/^IC[0-9]+$/.test(input.classRef||'')||!id(input.studentRef)||
+          !homeworkAssignment(input.assignmentId,'lesson6')||!Number.isSafeInteger(input.contentVersion)||input.contentVersion<1)
+          fail('WRITING_ENTRY_REQUIRED',403);
+        const room=(await api.roster('lesson6')).find(row=>row.classRef===input.classRef);
+        if(!room?.students.some(student=>student.studentRef===input.studentRef))fail('IDENTITY_NOT_ALLOWED',403);
+      }
       const session=await store.readIdentity(JSON.stringify(['lesson6',input.classRef,input.studentRef,input.assignmentId,input.contentVersion]));
       if(!session)return null;
       if(!isLesson6Outline(session)||session.classRef!==input.classRef||session.studentRef!==input.studentRef||

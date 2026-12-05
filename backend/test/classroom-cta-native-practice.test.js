@@ -70,14 +70,28 @@ test('Scheduled practice inventory reads both native editions and the personal D
   f.state.work.state='DRAFT';
   assert.equal((await f.scan({runId:'draft'})).assignments,0);
   f.state.work.state='PUBLISHED';
-  f.state.hasCopy=false;
-  assert.equal((await f.scan({runId:'published-before-copy'})).eligible,undefined);
+  const [personalFile]=f.state.copy.assignmentSubmission.attachments;
+  f.state.copy.assignmentSubmission.attachments=[];
+  const waiting=await f.scan({runId:'published-before-copy'});
+  assert.equal(waiting.eligible,undefined);
+  assert.equal(waiting.waitingForDocs,2);
   assert.equal(f.requests.length,2);
   assert.equal(f.requests.every(row=>row.input.classroomReleaseAt===release),true);
-  f.state.hasCopy=true;
+  assert.ok(f.logs.filter(row=>row.stage==='automatic_classroom_assignment'&&row.runId==='published-before-copy')
+    .every(row=>row.submissions===1&&row.waitingForDocs===1&&row.attemptedCopies===0));
+  f.state.copy.assignmentSubmission.attachments=[
+    {driveFile:{id:templateId,alternateLink:'https://docs.google.com/document/d/'+templateId+'/edit'}},
+  ];
+  const sharedTemplate=await f.scan({runId:'shared-template-only'});
+  assert.equal(sharedTemplate.eligible,undefined);
+  assert.equal(sharedTemplate.waitingForDocs,0);
+  assert.equal(sharedTemplate.attachedTemplateOnly,2);
+  f.state.copy.assignmentSubmission.attachments=[personalFile];
   const actual=await f.scan({runId:'published-copy'});
   assert.equal(actual.status,'done');
   assert.equal(actual.eligible,2);
+  assert.equal(actual.waitingForDocs,0);
+  assert.equal(actual.attachedTemplateOnly,0);
   assert.equal(actual.verified,0);
   assert.equal(actual.created,0);
   assert.deepEqual(f.logs.filter(row=>row.stage==='automatic_classroom_copy'&&row.runId==='published-copy').map(row=>row.product),

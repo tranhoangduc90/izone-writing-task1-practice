@@ -176,9 +176,12 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, adapte
               throw Object.assign(Error('CTA_ASSIGNMENT_REGISTRATION_UNVERIFIED'), {code:'CTA_ASSIGNMENT_REGISTRATION_UNVERIFIED'});
             }
             if (receipt.created) result.created++;
-            native ||= await discover({ ...scope, shared: true, classroomName: course.classroomName, classCode: course.classroomName });
-            const copies = native.sources.filter(source => !templateIds.includes(source.documentId))
-              .sort((left, right) => classroomSourceKey(left).localeCompare(classroomSourceKey(right)));
+            native ||= await discover({ ...scope, shared: true, classroomName: course.classroomName,
+              classCode: course.classroomName, templateIds });
+            const { submissions, waitingForDocs, attachedTemplateOnly } = native.copyInventory;
+            result.waitingForDocs = (result.waitingForDocs ?? 0) + waitingForDocs;
+            result.attachedTemplateOnly = (result.attachedTemplateOnly ?? 0) + attachedTemplateOnly;
+            const copies = native.sources.sort((left, right) => classroomSourceKey(left).localeCompare(classroomSourceKey(right)));
             const key = JSON.stringify([courseId, courseworkId, product.name, match.code]);
             const cursor = (copyOffsets.get(key) ?? 0) % Math.max(1, copies.length);
             const copyAction = readOnly ? product.inspectCopy : product.registerCopy;
@@ -211,7 +214,7 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, adapte
               }
             }
             emit('automatic_classroom_assignment', runId, { ...logScope, status: receipt.status, created: receipt.created,
-              copyCount: copies.length, attemptedCopies: batch.length, readOnly });
+              submissions, waitingForDocs, attachedTemplateOnly, copyCount: copies.length, attemptedCopies: batch.length, readOnly });
           } catch (error) {
             const errorId = errorCode(error);
             result.status = 'partial';

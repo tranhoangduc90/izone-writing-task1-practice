@@ -36,6 +36,8 @@ Lượt lịch nhận danh sách lớp `ACTIVE` của tài khoản có quyền g
 
 Tra `automatic_classroom_scan`, `automatic_classroom_assignment` và `automatic_classroom_copy` theo `runId`. Log tóm tắt số lớp, bài, bản hoãn, thời gian và trạng thái. Mã băm nguồn là 24 ký tự đầu của SHA-256 trên JSON array [ID Docs, ID lớp Classroom, ID Coursework, ID bản nộp]. Nối mã này với biên nhận Writer để tìm đúng nút mà không đưa dữ liệu học viên vào log.
 
+Mỗi log bài giao có số bản nộp đã đọc (`submissions`), số bản nộp chưa có Docs cá nhân (`waitingForDocs`), số bản nộp chỉ đính kèm Docs mẫu (`attachedTemplateOnly`) và số bản sao được kiểm trong nhịp (`attemptedCopies`). Các tổng ở log lượt quét tính theo CTA nên một bản nộp có hai CTA đóng góp vào hai kết quả. Ca chỉ đính kèm mẫu cần đối soát. Bản nộp chưa có Docs được đọc lại theo vòng quét. Muốn kết luận một nút đã gắn đúng hoặc còn thiếu link, dùng biên nhận đọc lại của đúng sản phẩm.
+
 Để quay lui, gỡ cấu hình tự nhận Fast Food ở scheduler rồi chờ lượt lịch đang chạy và việc đã phát sang Writing kết thúc. Với việc chưa rõ kết quả ghi, đọc lại Docs và biên nhận trước khi quyết định thử lại. Quyền mở bài và các đăng ký hiện hành còn trong kho Writing. Chỉ phục hồi một link đã ghi sai sau khi đối chiếu revision, tab và nội dung nút theo chính biên nhận.
 
 ## Lịch và đường chạy tay

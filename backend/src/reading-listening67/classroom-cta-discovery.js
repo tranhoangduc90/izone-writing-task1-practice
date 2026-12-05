@@ -122,7 +122,7 @@ export function createClassroomCtaDiscovery({ get, maxPages = 100 }) {
   requireSource(typeof get === 'function' && Number.isSafeInteger(maxPages) && maxPages > 0,
     'CLASSROOM_READER_CONFIGURATION_INVALID');
 
-  return async ({ courseId, classCode, classroomName, shared, speaking = [], courseWorkId }) => {
+  return async ({ courseId, classCode, classroomName, shared, speaking = [], courseWorkId, templateIds }) => {
     requireSource(numericId(courseId) && typeof shared === 'boolean'
       && typeof classCode === 'string' && classCode.length > 0
       && (!courseWorkId || numericId(courseWorkId)), 'CLASSROOM_SCOPE_INVALID');
@@ -132,6 +132,11 @@ export function createClassroomCtaDiscovery({ get, maxPages = 100 }) {
     const scopes = new Map();
     const sources = new Map();
     const speakingResults = [];
+    const copyInventory = templateIds
+      ? { submissions: 0, waitingForDocs: 0, attachedTemplateOnly: 0 }
+      : undefined;
+    const templates = new Set(templateIds);
+    const seenSubmissions = new Set();
     const counts = { courseworkPages: 0, courseworkReads: 0, submissionPages: 0 };
 
     for (const scope of speaking) {
@@ -189,10 +194,17 @@ export function createClassroomCtaDiscovery({ get, maxPages = 100 }) {
         'CLASSROOM_SUBMISSION_IDENTITY');
         const files = (row.assignmentSubmission?.attachments || []).map(value => value.driveFile).filter(Boolean);
         if (collectShared) {
+          let personalDocs = 0;
+          let attachedTemplate = false;
           for (const file of files) {
             const documentId = String(file.alternateLink || '').match(documentUrl)?.[1];
             if (!documentId) continue;
             requireSource(!file.id || file.id === documentId, 'CLASSROOM_ATTACHMENT_IDENTITY');
+            if (templates.has(documentId)) {
+              attachedTemplate = true;
+              continue;
+            }
+            personalDocs++;
             const source = { documentId, classroom: {
               courseId, courseworkId: id, submissionId: row.id, studentId: row.userId, classCode, classroomName,
               homeworkTitle: String(assignment.title || '').slice(0, 300),
@@ -202,6 +214,15 @@ export function createClassroomCtaDiscovery({ get, maxPages = 100 }) {
             const prior = sources.get(key);
             requireSource(!prior || prior.classroom.studentId === row.userId, 'CLASSROOM_SOURCE_OWNER_CONFLICT');
             sources.set(key, source);
+          }
+          if (copyInventory) {
+            requireSource(!seenSubmissions.has(row.id), 'CLASSROOM_SUBMISSION_DUPLICATE');
+            seenSubmissions.add(row.id);
+            copyInventory.submissions++;
+            if (!personalDocs) {
+              if (attachedTemplate) copyInventory.attachedTemplateOnly++;
+              else copyInventory.waitingForDocs++;
+            }
           }
         }
         if (collectSpeaking && !speakingError) {
@@ -223,6 +244,6 @@ export function createClassroomCtaDiscovery({ get, maxPages = 100 }) {
         else result.submissions = [...speakingSubmissions.values()];
       }
     }
-    return { courseId, sources: [...sources.values()], speaking: speakingResults, counts };
+    return { courseId, sources: [...sources.values()], speaking: speakingResults, counts, ...(copyInventory ? { copyInventory } : {}) };
   };
 }

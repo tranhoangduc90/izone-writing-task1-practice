@@ -4,6 +4,7 @@ import { Pool } from 'pg';
 import { createClassroomReadOnlyClient } from '../src/reading-listening67/classroom-cta-google.js';
 import { createK67InternalClient, createK67MappingReader, createK67PortalClient, createK67SpeakingClient, createK67WritingSocketClient } from '../src/reading-listening67/classroom-cta-clients.js';
 import { createK67CtaStack } from '../src/reading-listening67/classroom-cta-stack.js';
+import { createClassroomFastFoodScan } from '../src/reading-listening67/classroom-cta-fast-food.js';
 import { createReading67GoogleDocs } from '../src/reading-listening67/web-homework-docs.js';
 import { verifyClassroomCopy } from '../src/reading-listening67/cta-confirmation-client.js';
 import { createK67CtaHttp, createK67CtaWorkSignal, startK67CtaLoops } from '../src/reading-listening67/classroom-cta-http.js';
@@ -88,11 +89,21 @@ function createWritingSubmit() {
   return event => send('/api/internal/classroom/register-cta', event);
 }
 const writingSubmit = writingPool && createWritingSubmit();
+const autoFastFood = config.writing?.autoFastFood;
+if (autoFastFood && (!writingSubmit || !Array.isArray(autoFastFood.scopes) ||
+  autoFastFood.readOnly !== true && (autoFastFood.readOnly !== false ||
+    (!autoFastFood.scopes.length && autoFastFood.writeAllScopes !== true)))) {
+  throw Error('CTA_FAST_FOOD_CONFIGURATION_INVALID');
+}
+const scanAutomatic = autoFastFood ? createClassroomFastFoodScan({
+  get: classroomGet, fallbackGet: classroomFallbackGet, docs, submit: writingSubmit,
+  readOnly: autoFastFood.readOnly, scopes: autoFastFood.scopes, excludedCourseIds: autoFastFood.excludedCourseIds, log,
+}) : undefined;
 const workSignal = createK67CtaWorkSignal();
 
 const { runtime, manualDocuments, ready } = createK67CtaStack({
   pool, getPortal, getMappings, classroomGet, classroomFallbackGet, docs, verifyCopy, speakingApi, log,
-  autoEnroll: config.autoEnroll === true,
+  autoEnroll: config.autoEnroll === true, scanAutomatic,
   onWorkAvailable: workSignal.notify,
   writingConfiguration: writingPool ? {
     readRegistry: createK67WritingRegistry({ pool: writingPool, useReadonlyView: config.writing.useReadonlyView === true,

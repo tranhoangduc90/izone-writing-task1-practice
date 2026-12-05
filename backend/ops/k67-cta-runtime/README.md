@@ -26,6 +26,18 @@ Với role đọc riêng, đặt `writing.useReadonlyView=true` để dùng `cta
 
 Registry Writing bỏ đúng bản ghi Lesson 5 đang chờ ghép Coursework theo cách registrar native biểu diễn bằng `courseWorkId: null`. Khi Coursework được gắn, lượt quét tiếp theo đọc bản ghi thông thường. Các bản ghi sai định danh khác vẫn báo lỗi `CTA_WRITING_REGISTRY_INVALID`.
 
+### Fast Food tự nhận theo Classroom
+
+Cấu hình thêm `writing.autoFastFood` khi đã có đường nội bộ Writing và kho quyền riêng của Writing được kiểm. Bắt đầu bằng `readOnly: true` và danh sách `scopes` gồm đúng cặp `courseId` và `courseWorkId` dạng chuỗi. Lượt chỉ đọc xác minh mẫu và đếm bản sao, không tạo đăng ký hay gửi việc ghi Docs. Đối chiếu kết quả với registry, hyperlink và biên nhận hiện hành.
+
+Khi thử ghi một bài, giữ đúng một cặp trong `scopes` và đặt `readOnly: false`. Bỏ trống `scopes` chỉ bật ghi diện rộng khi `writeAllScopes: true`. Đặt các ID Classroom QA trong `excludedCourseIds` của cấu hình production để dùng kho QA riêng. Một ID bị loại không thể đồng thời nằm trong danh sách thử ghi.
+
+Lượt lịch nhận danh sách lớp `ACTIVE` của tài khoản có quyền giáo viên, đọc Coursework đã giao và mẫu đặt ở chế độ tạo bản sao. Tài khoản đọc thứ hai chỉ dùng trong quyền đã xác minh. Một phạm vi phân trang đọc trọn dưới cùng tài khoản. Bài Fast Food cần mã đứng riêng và nút Writing hợp lệ. Khóa đăng ký gồm lớp Classroom, bài giao và mã. Mẫu dùng chung, đích mơ hồ, tài khoản sai hoặc mapping đã duyệt nhưng xung đột được giữ để đối soát.
+
+Tra `automatic_classroom_scan`, `automatic_classroom_assignment` và `automatic_classroom_copy` theo `runId`. Log tóm tắt số lớp, bài, bản hoãn, thời gian và trạng thái. Mã băm nguồn là 24 ký tự đầu của SHA-256 trên JSON array [ID Docs, ID lớp Classroom, ID Coursework, ID bản nộp]. Nối mã này với biên nhận Writer để tìm đúng nút mà không đưa dữ liệu học viên vào log.
+
+Để quay lui, gỡ cấu hình tự nhận Fast Food ở scheduler rồi chờ lượt lịch đang chạy và việc đã phát sang Writing kết thúc. Với việc chưa rõ kết quả ghi, đọc lại Docs và biên nhận trước khi quyết định thử lại. Quyền mở bài và các đăng ký hiện hành còn trong kho Writing. Chỉ phục hồi một link đã ghi sai sau khi đối chiếu revision, tab và nội dung nút theo chính biên nhận.
+
 ## Lịch và đường chạy tay
 
 - `GET /ready` dùng Bearer nội bộ. Trả 200 khi các phụ thuộc khởi động và bảng cần thiết đọc được.

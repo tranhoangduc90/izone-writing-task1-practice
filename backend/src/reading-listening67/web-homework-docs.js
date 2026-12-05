@@ -80,6 +80,29 @@ function charsBetween(rs,start,end){
 }
 function linked(rs,start,end,url){return charsBetween(rs,start,end).every(c=>c.style.link?.url===url);}
 
+// The marker and its CTA must belong to the same body or cell text flow.
+export function pairedHomeworkCtaFragments(document, code, label) {
+ const markers=[];
+ for(const tab of allTabs(document.tabs)){
+  const paragraphs=scan(tab.documentTab?.body?.content).paragraphs.filter(p=>p.text.trim());
+  for(const [index,p] of paragraphs.entries())if(p.text.trim()===code)markers.push({tabId:tab.tabProperties?.tabId,paragraphs,index});
+ }
+ if(markers.length!==1)fail('DOC_CODE_MISMATCH');
+ const {tabId,paragraphs,index}=markers[0];
+ const parts=ctaParagraphsEndingAt(paragraphs,index-1,label);
+ if(!tabId||!parts.length||parts[0].flow!==paragraphs[index].flow)fail('DOC_CTA_PAIR_INVALID');
+ const preceding=index-parts.length-1;
+ if(paragraphs[preceding]?.flow===parts[0].flow&&ctaParagraphsEndingAt(paragraphs,preceding,label).length)
+  fail('DOC_CTA_PAIR_INVALID');
+ return parts.flatMap(p=>[...p.text.matchAll(/[^\r\n\v\u2028\u2029]+/gu)].flatMap(span=>{
+  const text=span[0].trim();
+  if(!text)return [];
+  const offset=span.index+span[0].length-span[0].trimStart().length;
+  const start=indexAt(p.runs,offset),end=start+text.length;
+  return [{tabId,start,end,chars:charsBetween(p.runs,start,end)}];
+ }));
+}
+
 // Hai bài Reading có thể cùng tab: CTA phải đứng ngay trước mã, ô trạng thái
 // lấy trong bảng gần nhất bao quanh mã. Thiếu ranh giới chắc chắn thì không đoán.
 export function locateReading67Homework(document,binding,contract={}){

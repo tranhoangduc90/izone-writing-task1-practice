@@ -12,7 +12,24 @@ const ANNOTATION_LIMIT=300;
 const makeSaveInput=(flagCount=4)=>z.object({baseRevision:z.number().int().nonnegative(),mutationId:z.uuid(),body:z.object({answers:z.record(z.string(),z.string().max(12000)),annotations:z.array(z.record(z.string(),z.unknown())).max(ANNOTATION_LIMIT),notes:z.string().max(16000),flags:z.array(z.number().int().min(1).max(flagCount)).max(flagCount)}).strict()}).strict();
 const submitInput=z.object({revision:z.number().int().positive(),requestId:z.uuid()}).strict();
 const id=z.uuid();
-export function createReading67WebRouter({store,content,grader,authenticate,identity,config={},homework,registerCta,adminKey,practice,ownerEntry}){
+const documentIdInput=z.string().regex(/^[A-Za-z0-9_-]{20,200}$/);
+const adminAuth=(q,key)=>{
+  const expected=Buffer.from(key||''),actual=Buffer.from(String(q.headers.authorization||'').replace(/^Bearer /,''));
+  if(expected.length<32||expected.length!==actual.length||!timingSafeEqual(actual,expected))
+    throw new WebGradingError('WEB_UNAUTHORIZED',401);
+};
+
+export async function authenticateReading67Homework(q,{authenticate,ownerEntry,classroomHomework}){
+  const docId=q.headers[READING_ENTRY_HEADER];
+  const native=await classroomHomework?.authenticate(q,docId,{describe:q.path==='/lesson'});
+  if(native)return native;
+  const legacy=await authenticate(q);
+  if(!legacy)throw new WebGradingError('WEB_UNAUTHORIZED',401);
+  if(docId&&classroomHomework&&await classroomHomework.entry(docId))throw new WebGradingError('WEB_UNAUTHORIZED',401);
+  if(docId&&ownerEntry)await ownerEntry.assert(docId,legacy);
+  return legacy;
+}
+export function createReading67WebRouter({store,content,grader,authenticate,identity,config={},homework,registerCta,adminKey,practice,ownerEntry,classroomHomework,registerClassroomCopy}){
   const saveInput=makeSaveInput(config.flagCount||4);
   const questionNumbers=content.questions?.map(q=>q.number)||[1,2,3,4];
   const lessonSaveInput=['tfng','green-roofs','matching_people','sentence_completion'].includes(content.type)?saveInput.extend({body:saveInput.shape.body.extend({flags:z.array(z.number().int().refine(n=>questionNumbers.includes(n))).max(questionNumbers.length)})}):saveInput;
@@ -27,20 +44,51 @@ export function createReading67WebRouter({store,content,grader,authenticate,iden
     const text=z.string().trim().min(1).max(200);
     const ctaEvent=z.object({doc_id:z.string().regex(/^[A-Za-z0-9_-]{20,200}$/),classroom_course_id:text,coursework_id:text,submission_id:text,student_id:text,class_name:text,check_only:z.literal(true).optional()});
     router.post('/admin/register-cta',route(async(q,r)=>{
-      const expected=Buffer.from(adminKey||''),actual=Buffer.from(String(q.headers.authorization||'').replace(/^Bearer /,''));
-      if(expected.length<32||expected.length!==actual.length||!timingSafeEqual(actual,expected))throw new WebGradingError('WEB_UNAUTHORIZED',401);
+      adminAuth(q,adminKey);
       r.json({ok:true,...await registerCta(parse(ctaEvent,q.body),{allowPending:config.studentsOpen!==false})});
+    }));
+  }
+  if(classroomHomework){
+    const classroomId=z.string().regex(/^[1-9][0-9]{0,19}$/);
+    const source=z.object({classroom_course_id:classroomId,coursework_id:classroomId,
+      check_only:z.literal(true).optional()}).strict();
+    const assignment=source.extend({source_version:z.string().datetime({offset:true})});
+    const copy=source.extend({doc_id:documentIdInput,submission_id:z.string().regex(/^[A-Za-z0-9_-]{1,200}$/),
+      student_id:z.string().regex(/^[1-9][0-9]{0,39}$/)});
+    router.post('/admin/classroom-assignment',route(async(q,r)=>{
+      adminAuth(q,adminKey);requireOpen();
+      r.json({ok:true,...await classroomHomework.registerAssignment(parse(assignment,q.body))});
+    }));
+    router.post('/admin/classroom-copy',route(async(q,r)=>{
+      adminAuth(q,adminKey);requireOpen();
+      r.json({ok:true,...await registerClassroomCopy(parse(copy,q.body))});
+    }));
+    router.post('/student/classroom/challenge',route(async(q,r)=>{
+      requireOpen();
+      const {documentId}=parse(z.object({documentId:documentIdInput}).strict(),q.body);
+      r.set('Cache-Control','no-store').json({ok:true,...await classroomHomework.challenge(documentId)});
+    }));
+    router.post('/student/classroom/login',route(async(q,r)=>{
+      requireOpen();
+      const {documentId,credential}=parse(z.object({documentId:documentIdInput,credential:z.string().min(10).max(10000)}).strict(),q.body);
+      r.set('Cache-Control','no-store').json(await classroomHomework.login(documentId,credential));
     }));
   }
   if(identity){
     router.get('/config',route(async(_q,r)=>{await ownerEntry?.refresh?.();r.json({ok:true,version:4,autoRole:true,title:content.title,code:content.code,lesson:content.lesson||10,type:content.type||'materials',...config,...(ownerEntry?{ownerEntry:ownerEntry.publicPolicy}:{})});}));
-    if(ownerEntry)router.get('/entry',route(async(q,r)=>{requireOpen();const documentId=parse(z.string().regex(/^[A-Za-z0-9_-]{20,200}$/),q.query.documentId);r.set('Cache-Control','no-store').json({ok:true,entry:await ownerEntry.resolve(documentId)});}));
+    if(ownerEntry||classroomHomework)router.get('/entry',route(async(q,r)=>{
+      requireOpen();
+      const documentId=parse(documentIdInput,q.query.documentId);
+      const entry=(await classroomHomework?.entry(documentId))||(await ownerEntry?.resolve(documentId));
+      if(!entry)throw new WebGradingError('HOMEWORK_ENTRY_NOT_FOUND',404);
+      r.set('Cache-Control','no-store').json({ok:true,entry});
+    }));
     router.get('/classes',route(async(_q,r)=>r.json({ok:true,classes:await identity.classes()})));
     router.get('/classes/:classId/students',route(async(q,r)=>r.json({ok:true,students:await identity.roster(q.params.classId)})));
     const identityInput=z.object({studentRef:z.uuid().optional(),identity:z.object({authority:z.literal('erp-contact'),id:z.string().regex(/^[1-9]\d{0,18}$/)}).strict().optional(),classCode:z.string().regex(/^[A-Z0-9._-]{2,32}$/).optional()}).strict().refine(v=>!!v.studentRef!==!!v.identity);
     router.post('/identity/resolve',route(async(q,r)=>r.json(await identity.resolve(parse(identityInput,q.body)))));
     router.post('/student/login',route(async(q,r)=>{requireOpen();const selected=parse(ref,q.body);if(ownerEntry&&q.headers[READING_ENTRY_HEADER])await ownerEntry.assert(q.headers[READING_ENTRY_HEADER],{ownerId:selected.studentRef,courseId:selected.classId});r.json(await identity.loginStudent(selected));}));
-    router.post('/student/logout',route(async(q,r)=>{await identity.logoutStudent(q);r.json({ok:true});}));
+    router.post('/student/logout',route(async(q,r)=>{await classroomHomework?.logout(q);await identity.logoutStudent(q);r.json({ok:true});}));
     router.post('/teacher/login',route(async(q,r)=>r.json(await identity.loginTeacher(q,r,parse(z.object({credential:z.string().min(10).max(10000),remember:z.boolean().default(true)}).strict(),q.body)))));
     router.post('/teacher/logout',route(async(q,r)=>{if(q.headers['x-izone-csrf']!=='1')throw new WebGradingError('CSRF_REJECTED',403);await identity.logoutTeacher(q,r);r.json({ok:true});}));
     router.get('/teacher/classes',route(async(q,r)=>r.json({ok:true,classes:await identity.teacherClasses(q)})));
@@ -50,7 +98,7 @@ export function createReading67WebRouter({store,content,grader,authenticate,iden
     router.get('/teacher/work/:classId/:studentRef/attempts/:id',route(async(q,r)=>{const p=await teacherScope(q,r);r.json({ok:true,...await store.attempt(p.scope,parse(id,q.params.id))});}));
     if(practice)router.get('/teacher/work/:classId/:studentRef/practice',route(async(q,r)=>{const p=await teacherScope(q,r);r.json(await practice.status(p.scope,q.query.attemptId?parse(id,q.query.attemptId):undefined));}));
   }
-  router.use(async(q,r,next)=>{try{requireOpen();q.webIdentity=await authenticate(q);if(!q.webIdentity)throw new WebGradingError('WEB_UNAUTHORIZED',401);if(ownerEntry&&q.headers[READING_ENTRY_HEADER])await ownerEntry.assert(q.headers[READING_ENTRY_HEADER],q.webIdentity);next();}catch(error){next(error);}});
+  router.use(async(q,r,next)=>{try{requireOpen();q.webIdentity=await authenticateReading67Homework(q,{authenticate,ownerEntry,classroomHomework});next();}catch(error){next(error);}});
   router.get('/lesson',route(async(q,r)=>r.json({ok:true,content,identity:q.webIdentity,grader:{hash:grader.pins.sha256,version:grader.pins.workflowVersion},mode:'local_test_real_grading'})));
   router.get('/draft',route(async(q,r)=>r.json({ok:true,...await store.draft(scope(q))})));
   if(practice){

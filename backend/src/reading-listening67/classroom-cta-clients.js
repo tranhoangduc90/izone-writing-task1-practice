@@ -37,7 +37,7 @@ export function createK67InternalClient({ origin, token, credentialHeader = 'aut
     try { payload = await response.json(); }
     catch { if (response.ok) requireClient(false, 'CTA_NATIVE_HTTP_RESPONSE_INVALID'); }
     if (!response.ok || payload?.ok === false) {
-      const reason = payload?.code ?? payload?.error;
+      const reason = payload?.error?.code ?? payload?.code ?? payload?.error;
       const code = /^[A-Z0-9_]{1,100}$/.test(reason || '') ? reason : 'CTA_NATIVE_HTTP_' + response.status;
       throw Object.assign(new Error(code), { code, status: response.status });
     }

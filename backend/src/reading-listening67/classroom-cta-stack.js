@@ -85,7 +85,7 @@ export function verifyK67FinalProof(docs) {
 
 export function createK67CtaStack({ pool, getPortal, getMappings, classroomGet, classroomFallbackGet, resolveSpeakingCourse,
   docs, verifyCopy, speakingApi, readingHomework, listeningHomework, readingPractice, listeningPractice,
-  writingConfiguration, autoEnroll = false, onWorkAvailable = () => {}, log = () => {} }) {
+  writingConfiguration, scanAutomatic, autoEnroll = false, onWorkAvailable = () => {}, log = () => {} }) {
   const store = createReadingListening67Store({ pool });
   const nativeStore = createK67NativeStore({ pool });
   const writing = writingConfiguration
@@ -182,7 +182,7 @@ export function createK67CtaStack({ pool, getPortal, getMappings, classroomGet, 
     },
   });
   const runtime = createK67CtaRuntime({ nativeStore, listScope, resolveSpeakingCourse, readSpeakingScopes: speakingApi.scopes,
-    autoEnroll, onWorkAvailable,
+    autoEnroll, scanAutomatic, onWorkAvailable,
     produce, reconcileSpeaking: speaking.reconcile, processJob: async job => {
       if (await nativeStore.ownsScope({ ...job.source.classroom, epoch: job.epoch }) !== true) return { state: 'held' };
       return process(job);

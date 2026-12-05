@@ -8,7 +8,7 @@ function requireRuntime(condition, code) {
 const codeOf = (error, fallback) => /^[A-Z0-9_]{1,100}$/.test(error?.code || '') ? error.code : fallback;
 
 export function createK67CtaRuntime({ nativeStore, listScope, resolveSpeakingCourse, readSpeakingScopes, produce,
-  reconcileSpeaking, processJob, autoEnroll = false, onWorkAvailable = () => {}, log = () => {}, clock = Date.now }) {
+  reconcileSpeaking, processJob, scanAutomatic, autoEnroll = false, onWorkAvailable = () => {}, log = () => {}, clock = Date.now }) {
   async function run({ request = {}, runId, trigger }) {
     const main = await listScope({ classCode: request.classCode });
     const scopes = parseK67SpeakingScopes(await readSpeakingScopes())
@@ -85,7 +85,18 @@ export function createK67CtaRuntime({ nativeStore, listScope, resolveSpeakingCou
   return {
     async tick() {
       const slot = new Date(Math.floor(clock() / period) * period);
-      return nativeStore.withSlot(slot, async runId => run({ runId, trigger: 'schedule' }));
+      return nativeStore.withSlot(slot, async runId => {
+        let automatic;
+        if (scanAutomatic) {
+          try { automatic = await scanAutomatic({ runId }); }
+          catch (error) {
+            automatic = { status: 'failure', errorCode: codeOf(error, 'CTA_AUTOMATIC_SCAN_FAILED') };
+            log({ stage: 'automatic_classroom_scan', runId, ...automatic });
+          }
+        }
+        const current = await run({ runId, trigger: 'schedule' });
+        return automatic ? { ...current, status: automatic.status === 'done' ? current.status : 'partial', automatic } : current;
+      });
     },
     async manual(request) {
       requireRuntime(request && /^IC[0-9]+$/.test(request.classCode)

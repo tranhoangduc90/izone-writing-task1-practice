@@ -130,3 +130,26 @@ test('Khối nhiều dòng bị sửa tay ở đoạn tiếp theo được giữ
  const current=document('Chữ tay phải giữ\n'+PREFIX+formatted.replace('xem kết quả','xem ghi chú'));
  assert.throws(()=>plan(current,{...binding,last_doc_text:completed.payload.text},completed),e=>e.code==='DOC_MANUAL_CONFLICT');
 });
+
+test('Classroom CTA restores the exact paragraph terminator and rejects a changed readback',()=>{
+ const doc=document(),native={...binding,sourceMode:'classroom_homework'};
+ const job={kind:'cta',payload:{url:'https://page.test/native-homework/'}};
+ const style={color:{rgbColor:{red:0.3,green:0.2,blue:0.1}}};
+ const button=doc.tabs[0].childTabs[0].documentTab.body.content[1].table.tableRows[0].tableCells[0].content[0].paragraph;
+ const start=button.elements[0].startIndex,end=start+CTA.length;
+ button.elements=[
+  {startIndex:start,textRun:{content:CTA,textStyle:{}}},
+  {startIndex:end,textRun:{content:'\n',textStyle:{foregroundColor:style,underline:true}}},
+ ];
+ const initial=plan(doc,native,job);
+ assert.equal(initial.requests.length,2);
+ assert.deepEqual(initial.requests[1],{updateTextStyle:{
+  range:{startIndex:end,endIndex:end+1,tabId:binding.tab_id},
+  fields:'foregroundColor,underline',textStyle:{foregroundColor:style,underline:true},
+ }});
+ button.elements[0].textRun.textStyle=initial.requests[0].updateTextStyle.textStyle;
+ const readback={...native,ctaTerminators:initial.terminators};
+ assert.equal(plan(doc,readback,job).verified,true);
+ button.elements[1].textRun.textStyle=button.elements[0].textRun.textStyle;
+ assert.throws(()=>plan(doc,readback,job),{code:'DOC_CTA_BOUNDARY_CHANGED'});
+});

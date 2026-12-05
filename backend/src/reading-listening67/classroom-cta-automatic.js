@@ -215,13 +215,20 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
               copyOffsets.set(key, cursor + index + 1);
               try {
                 const proof = await copyAction.call(product, { doc_id: documentId, classroom_course_id: courseId, coursework_id: courseworkId,
-                  submission_id: classroom.submissionId, student_id: classroom.studentId, class_name: receipt.className },match.code,receipt,{readClassroom});
+                  submission_id: classroom.submissionId, student_id: classroom.studentId, class_name: receipt.className },match.code,receipt,{readClassroom,templateDocumentId:match.id});
                 const permitted = readOnly ? ['eligible'] : ['pending', 'verified'];
                 if (proof?.documentId !== documentId || !permitted.includes(proof.status)) {
                   throw Object.assign(Error('CTA_DOC_RECEIPT_UNVERIFIED'), { code: 'CTA_DOC_RECEIPT_UNVERIFIED' });
                 }
                 result[proof.status] = (result[proof.status] ?? 0) + 1;
-                emit('automatic_classroom_copy', runId, { ...logScope, sourceTag, status: proof.status });
+                const linkStatus = readOnly && proof.linkStatus;
+                if (['current','missing','conflict'].includes(linkStatus)) {
+                  result.writingLinks ??= {current:0,missing:0,conflict:0};
+                  result.writingLinks[linkStatus]++;
+                  if (linkStatus === 'conflict') result.status = 'partial';
+                }
+                emit('automatic_classroom_copy', runId, { ...logScope, sourceTag, status: proof.status,
+                  ...(linkStatus ? {linkStatus} : {}) });
               } catch (error) {
                 const errorId = errorCode(error);
                 if (errorId === 'CTA_PENDING') result.pending++;

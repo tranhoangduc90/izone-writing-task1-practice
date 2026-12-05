@@ -34,6 +34,12 @@ function fixture(code=lesson4) {
       return {ok:true,assignmentId:'fixture-writing-delivery',contentVersion:code===lesson9?2:1,
         className:'DEV Writing',status:registered?'registered':'eligible',created};
     }
+    if(event.operation==='inspect_writing_copy'){
+      assert.equal(event.templateDocumentId,template);
+      assert.equal(event.event.doc_id,copy);
+      return {ok:true,assignmentId:event.assignmentId,documentId:copy,status:'eligible',
+        assignmentCode:code,contentVersion:event.contentVersion,linkStatus:staleCopyReceipt?'conflict':'missing'};
+    }
     assert.equal(event.operation,'register_writing_copy');
     return {ok:true,documentId:copy,status:'verified',registrations:[
       {status:'verified',assignmentCode:staleCopyReceipt?lesson9:lesson4},
@@ -78,7 +84,12 @@ test('read-only Writing can resolve Lesson 9 v2 without provisioning any Docs',a
   assert.equal(result.assignments,1);
   assert.equal(result.created,0);
   assert.deepEqual(f.calls.map(event=>[event.operation,event.assignmentCode,event.readOnly]),
-    [['register_writing',lesson9,true]]);
+    [['register_writing',lesson9,true],['inspect_writing_copy',lesson9,undefined]]);
+  assert.deepEqual(result.writingLinks,{current:0,missing:1,conflict:0});
+  f.staleReceipt();
+  const conflict=await scan({runId:'conflicting-button'});
+  assert.equal(conflict.status,'partial');
+  assert.deepEqual(conflict.writingLinks,{current:0,missing:0,conflict:1});
 });
 
 test('keeps ambiguous Writing markers for review and only adds guided Writing by explicit configuration',async()=>{

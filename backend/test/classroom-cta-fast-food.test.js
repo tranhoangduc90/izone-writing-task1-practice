@@ -39,9 +39,16 @@ function fixture() {
   };
   const submit = async event => {
     calls.push(event);
+    if (event.operation === 'inspect_writing_copy') {
+      assert.deepEqual(event, {operation:'inspect_writing_copy',assignmentId:'assignment',assignmentCode:code,
+        contentVersion:1,templateDocumentId:template,event:{doc_id:copy,classroom_course_id:courseId,
+          coursework_id:courseWorkId,submission_id:'submission',student_id:'300',class_name:className}});
+      return {ok:true,status:'eligible',assignmentId:'assignment',assignmentCode:code,contentVersion:1,
+        documentId:copy,linkStatus:'current'};
+    }
     if (event.operation) {
       assert.deepEqual(event, { operation: 'register_fast_food', courseId, courseWorkId, sourceVersion, readOnly: event.readOnly });
-      return { ok: true, status: 'registered', assignmentId: 'assignment', created: calls.length === 1 && !event.readOnly, className };
+      return { ok: true, status: 'registered', assignmentId: 'assignment', contentVersion:1, created: calls.length === 1 && !event.readOnly, className };
     }
     assert.equal(event.doc_id, copy);
     assert.equal(event.student_id, '300');
@@ -66,14 +73,15 @@ test('registers the exact Classroom assignment before its late personal copy and
     submission_id: 'submission', student_id: '300', class_name: className });
 });
 
-test('read-only scan resolves the assignment without invoking the document registrar', async () => {
+test('read-only Fast Food checks the personal hyperlink without invoking the document writer', async () => {
   const f = fixture();
   f.makeCopy();
   const result = await createClassroomFastFoodScan(f)({ runId: 'fixture-readonly' });
   assert.equal(result.created, 0);
   assert.equal(result.assignments, 1);
   assert.equal(result.verified, 0);
-  assert.equal(f.calls.length, 1);
+  assert.deepEqual(result.writingLinks,{current:1,missing:0,conflict:0});
+  assert.equal(f.calls.length, 2);
   assert.equal(f.calls[0].readOnly, true);
 });
 
@@ -270,7 +278,7 @@ test('automatic scan shares Classroom discovery while keeping product flags and 
   assert.equal(classrooms,1);
   assert.equal(submissions,1);
   assert.equal(requests.length,2);
-  assert.equal(f.calls.length,1);
+  assert.equal(f.calls.length,2);
   assert.equal(f.calls[0].readOnly,true);
   assert.deepEqual(requests[0],{
     path:'/api/reading-skills67/lesson12/admin/classroom-assignment',search:undefined,

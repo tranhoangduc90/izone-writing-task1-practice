@@ -2,6 +2,19 @@ import { classroomWritingCodes, findWritingHomeworkCode, writingIdeasCodes } fro
 
 const invalid = code => { throw Object.assign(Error(code), { code }); };
 
+export function createWritingCopyInspector(submit) {
+  return async (event, assignmentCode, {assignmentId,contentVersion}, {templateDocumentId}) => {
+    const receipt = await submit({operation:'inspect_writing_copy',event,assignmentId,assignmentCode,
+      contentVersion,templateDocumentId});
+    if(receipt?.ok!==true || receipt.status!=='eligible' || receipt.documentId!==event.doc_id ||
+      receipt.assignmentId!==assignmentId || receipt.assignmentCode!==assignmentCode ||
+      receipt.contentVersion!==contentVersion || !['current','missing','conflict'].includes(receipt.linkStatus)) {
+      invalid('CTA_WRITING_COPY_RECEIPT_MISMATCH');
+    }
+    return receipt;
+  };
+}
+
 export function createWritingHomeworkCtaAdapter({
   submit, readOnly = true, scopes = [], excludedCourseIds, writeAllScopes,
   assignmentCodes = readOnly ? classroomWritingCodes : writingIdeasCodes,
@@ -26,6 +39,7 @@ export function createWritingHomeworkCtaAdapter({
       }
       return receipt;
     },
+    inspectCopy:createWritingCopyInspector(submit),
     async registerCopy(event,assignmentCode,receipt) {
       if(readOnly || receipt.status!=='registered') invalid('CTA_WRITING_REGISTRATION_UNVERIFIED');
       const {assignmentId,contentVersion}=receipt;

@@ -35,9 +35,9 @@ Registry Writing bỏ đúng bản ghi Lesson 5 đang chờ ghép Coursework the
 
 ## Nhiều nút Speaking trong một Docs
 
-Mỗi nút Speaking phải đứng ngay trước một mã bài duy nhất trong cùng ô bảng hoặc cùng vùng văn bản. Có thể xuống dòng trong nhãn. Khi Docs chứa nhiều mã Speaking, worker xác minh bản sao và chủ Classroom, rồi kiểm từng mã đang mở cho đúng lớp và gắn link vào bài tương ứng qua màn chọn tên của Speaking. Docs một mã tiếp tục dùng lối liên kết bản sao cá nhân hiện hành.
+Mỗi nút Speaking phải đứng ngay trước một mã bài duy nhất trong cùng ô bảng hoặc cùng vùng văn bản. Có thể xuống dòng trong nhãn. Nút có thể nằm trong bảng con một ô ngay trước mã của thẻ. Khi Docs chứa nhiều mã Speaking, worker xác minh bản sao và chủ Classroom, rồi kiểm từng mã đang mở cho đúng lớp và gắn link vào bài tương ứng qua màn chọn tên của Speaking. Docs một mã tiếp tục dùng lối liên kết bản sao cá nhân hiện hành.
 
-Các bước Reading và Listening ghi và đọc lại trước bước ghi nhiều CTA Speaking. Nếu một vùng Speaking bị thiếu, mơ hồ, bài đóng hoặc đã có URL khác, giữ vùng đó và ghi lỗi riêng trong log \`speaking_multi\`. Các CTA Speaking hợp lệ khác vẫn được kiểm và ghi. Biên nhận tổng chỉ đạt khi tất cả vùng bắt buộc đã đọc lại đúng. Thử lại sau mất phản hồi sẽ đọc đúng revision và các link đã ghi trước khi quyết định có cần ghi tiếp.
+Các bước Reading và Listening ghi và đọc lại trước bước ghi nhiều CTA Speaking. Nếu một vùng Speaking bị thiếu, mơ hồ, bài đóng hoặc đã có URL khác, giữ vùng đó và ghi lỗi riêng trong log `speaking_multi`. Các CTA Speaking hợp lệ khác vẫn được kiểm và ghi. Biên nhận tổng chỉ đạt khi tất cả vùng bắt buộc đã đọc lại đúng. Thử lại sau mất phản hồi sẽ đọc đúng revision và các link đã ghi trước khi quyết định có cần ghi tiếp.
 
 ## Chuyển và quay lui
 

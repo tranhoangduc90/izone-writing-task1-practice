@@ -19,7 +19,7 @@ function scan(content,parents=[],found={paragraphs:[],statuses:[]},statusLabel=H
  for(const e of content||[]){
   if(e.paragraph){
    const rs=runs([e]),textOnly=(e.paragraph.elements||[]).every(part=>part.textRun);
-   found.paragraphs.push({text:rs.map(r=>r.text).join(''),runs:rs,parents,flow:textOnly?flow:null});
+   found.paragraphs.push({text:rs.map(r=>r.text).join(''),runs:rs,parents,flow:textOnly?flow:null,series:content,item:e});
    if(!textOnly)flow={};
    continue;
   }
@@ -88,12 +88,26 @@ export function pairedHomeworkCtaFragments(document, code, label) {
   for(const [index,p] of paragraphs.entries())if(p.text.trim()===code)markers.push({tabId:tab.tabProperties?.tabId,paragraphs,index});
  }
  if(markers.length!==1)fail('DOC_CODE_MISMATCH');
- const {tabId,paragraphs,index}=markers[0];
- const parts=ctaParagraphsEndingAt(paragraphs,index-1,label);
- if(!tabId||!parts.length||parts[0].flow!==paragraphs[index].flow)fail('DOC_CTA_PAIR_INVALID');
- const preceding=index-parts.length-1;
- if(paragraphs[preceding]?.flow===parts[0].flow&&ctaParagraphsEndingAt(paragraphs,preceding,label).length)
-  fail('DOC_CTA_PAIR_INVALID');
+ const {tabId,paragraphs,index}=markers[0],marker=paragraphs[index];
+ let parts=ctaParagraphsEndingAt(paragraphs,index-1,label);
+ if(!tabId||!marker.flow)fail('DOC_CTA_PAIR_INVALID');
+ if(parts.length&&parts[0].flow===marker.flow){
+  const preceding=index-parts.length-1;
+  if(paragraphs[preceding]?.flow===marker.flow&&ctaParagraphsEndingAt(paragraphs,preceding,label).length)
+   fail('DOC_CTA_PAIR_INVALID');
+ }else{
+  // Classroom's card template places the button inside a single-cell table
+  // directly before the marker in the enclosing cell. Never cross to a sibling.
+  const previous=marker.series.slice(0,marker.series.indexOf(marker.item)).findLast(e=>
+   !e.paragraph?.elements?.every(part=>part.textRun&&!part.textRun.content.trim()));
+  const rows=previous?.table?.tableRows;
+  if(rows?.length!==1||rows[0].tableCells?.length!==1)fail('DOC_CTA_PAIR_INVALID');
+  const content=rows[0].tableCells[0].content;
+  if(!content?.every(e=>e.paragraph?.elements?.every(part=>part.textRun)))fail('DOC_CTA_PAIR_INVALID');
+  const candidates=scan(content).paragraphs.filter(p=>p.text.trim());
+  parts=ctaParagraphsEndingAt(candidates,candidates.length-1,label);
+  if(!parts.length||parts.length!==candidates.length)fail('DOC_CTA_PAIR_INVALID');
+ }
  return parts.flatMap(p=>[...p.text.matchAll(/[^\r\n\v\u2028\u2029]+/gu)].flatMap(span=>{
   const text=span[0].trim();
   if(!text)return [];

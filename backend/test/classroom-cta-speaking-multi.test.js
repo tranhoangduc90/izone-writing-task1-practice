@@ -12,15 +12,17 @@ const classroom = { courseId: '123', courseworkId: '456', classCode: 'QA225-DOCS
 const available = { [code1]: 13, [code2]: 14 };
 const makeUrl = (code, lesson = available[code]) => 'https://tranhoangduc90.github.io/izone-ai-team-pages/speaking-homework/lesson-'
   + lesson + '.html?assignmentCode=' + code + '&class=QA225-DOCS-K67';
-function fixture({ invalid = false, conflict = false } = {}) {
+function fixture({ invalid = false, conflict = false, nested = false } = {}) {
   let start = 1;
   const para = (text, url) => {
     const run = { startIndex: start, textRun: { content: text + '\n', textStyle: url ? { link: { url } } : {} } };
     start += run.textRun.content.length;
     return { paragraph: { elements: [run] } };
   };
+  const box = (...content) => ({ table: { tableRows: [{ tableCells: [{ content }] }] } });
+  const readyAnchor = para(anchor);
   const cell = { content: [
-    para(anchor), para(''), para(code1), para('TÌNH TRẠNG NỘP BÀI SPEAKING'),
+    nested ? box(readyAnchor) : readyAnchor, para(''), para(code1), para('TÌNH TRẠNG NỘP BÀI SPEAKING'),
     para('NHẤN VÀO ĐÂY ĐỂ'), para('LUYỆN TẬP SPEAKING', conflict ? makeUrl(code1) : undefined),
     ...(invalid ? [para('Một nội dung khác')] : []), para(code2),
     para('NHẤN VÀO ĐÂY ĐỂ LUYỆN TẬP LISTENING', 'https://example.test/listening'),
@@ -31,8 +33,11 @@ function fixture({ invalid = false, conflict = false } = {}) {
 function harness(initial, { roster = input => ({ ...input, lesson: available[input.assignmentCode], assignmentStatus: 'open' }) } = {}) {
   let doc = initial;
   const received = [];
-  const links = () => doc.tabs[0].documentTab.body.content[0].table.tableRows[0].tableCells[0].content
-    .map(p => p.paragraph.elements[0].textRun.textStyle.link?.url);
+  function runs(value) {
+    if (value?.paragraph) return value.paragraph.elements;
+    return value && typeof value === 'object' ? Object.values(value).flatMap(runs) : [];
+  }
+  const links = () => runs(doc.tabs).map(run => run.textRun.textStyle.link?.url);
   const docs = {
     async read() { return structuredClone(doc); },
     async write(docId, plan) {
@@ -40,9 +45,8 @@ function harness(initial, { roster = input => ({ ...input, lesson: available[inp
       assert.equal(plan.revisionId, doc.revisionId);
       doc = structuredClone(doc);
       doc.revisionId += 'a';
-      const cell = doc.tabs[0].documentTab.body.content[0].table.tableRows[0].tableCells[0];
       for (const { updateTextStyle: u } of plan.requests) {
-        const run = cell.content.flatMap(p => p.paragraph.elements).find(x => x.startIndex === u.range.startIndex);
+        const run = runs(doc.tabs).find(x => x.startIndex === u.range.startIndex);
         assert(run);
         assert(run.textRun.content.trim().length === u.range.endIndex-u.range.startIndex);
         run.textRun.textStyle = u.textStyle;
@@ -64,7 +68,7 @@ function harness(initial, { roster = input => ({ ...input, lesson: available[inp
   return { docs, links, received, calls, run: () => run({ source: { documentId: id, classroom }, dispatchToken: 'token' }) };
 }
 test('two Speaking links use their own codes; Listening still runs; replay makes no write', async () => {
-  const start = fixture();
+  const start = fixture({ nested: true });
   assert.deepEqual(findK67SpeakingCodes(start), [code1, code2]);
   const h = harness(start);
   assert.equal((await h.run()).state, 'ready');

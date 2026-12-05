@@ -8,6 +8,7 @@ import { createAutomaticClassroomCtaScan } from '../src/reading-listening67/clas
 import { createFastFoodCtaAdapter } from '../src/reading-listening67/classroom-cta-fast-food.js';
 import { createSpeakingCtaInventoryAdapter } from '../src/reading-listening67/classroom-cta-speaking-inventory.js';
 import { createNativeHomeworkCtaAdapter } from '../src/reading-listening67/classroom-cta-native-homework.js';
+import { createPracticeCtaInventoryAdapter } from '../src/reading-listening67/classroom-cta-native-practice.js';
 import { createReading67GoogleDocs } from '../src/reading-listening67/web-homework-docs.js';
 import { verifyClassroomCopy } from '../src/reading-listening67/cta-confirmation-client.js';
 import { createK67CtaHttp, createK67CtaWorkSignal, startK67CtaLoops } from '../src/reading-listening67/classroom-cta-http.js';
@@ -111,9 +112,10 @@ for (const [name,settings,request] of [
   if (settings?.enabled===true) autoAdapters.push(createNativeHomeworkCtaAdapter({name,request,settings}));
 }
 
-const templateDocs={async read(id){
+const templateDocs={async file(id){
+  if(!/^[A-Za-z0-9_-]{20,200}$/.test(id))throw Error('CTA_TEMPLATE_ID_INVALID');
   const credential=await auth.getAccessToken();
-  const uri='https://www.googleapis.com/drive/v3/files/'+encodeURIComponent(id)+'?fields=id,mimeType,trashed&supportsAllDrives=true';
+  const uri='https://www.googleapis.com/drive/v3/files/'+encodeURIComponent(id)+'?fields=id,mimeType,trashed,owners(emailAddress)&supportsAllDrives=true';
   const response=await traceGoogle(uri,{
     headers:{authorization:'Bearer '+credential.token},signal:AbortSignal.timeout(5000),
   });
@@ -124,8 +126,17 @@ const templateDocs={async read(id){
   const file=await response.json();
   if(file.id!==id || file.trashed===true)
     throw Object.assign(Error('CTA_DOC_IDENTITY_MISMATCH'),{code:'CTA_DOC_IDENTITY_MISMATCH'});
-  return file.mimeType==='application/vnd.google-apps.document' ? docs.read(id) : null;
+  return file;
+},async read(id){
+  const file=await templateDocs.file(id);
+  return file.mimeType==='application/vnd.google-apps.document'?docs.read(id):null;
 }};
+for(const [name,settings,request] of [
+  ['reading_practice',config.readingPractice.autoClassroom,readingPractice],
+  ['listening_practice',config.listeningPractice.autoClassroom,listeningPractice],
+]) {
+  if(settings?.enabled===true)autoAdapters.push(createPracticeCtaInventoryAdapter({...settings,name,request,docs:templateDocs}));
+}
 const scanAutomatic = autoAdapters.length ? createAutomaticClassroomCtaScan({
   get:classroomGet,fallbackGet:classroomFallbackGet,docs:templateDocs,adapters:autoAdapters,log,
 }) : undefined;

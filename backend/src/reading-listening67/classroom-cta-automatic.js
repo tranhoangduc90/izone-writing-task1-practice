@@ -36,7 +36,7 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, adapte
   const products = adapters.map(productScope);
   const readOnly = products.every(product => product.readOnly);
   const readers = [get, fallbackGet].filter(Boolean).map((accountGet, accountIndex) => ({
-    accountIndex,
+    accountIndex,readClassroom:accountGet,
     inventory: createClassroomCtaInventory({ get: accountGet }),
     discover: createClassroomCtaDiscovery({ get: accountGet }),
   }));
@@ -120,7 +120,7 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, adapte
     scan: for (const course of selectedCourses) {
       if (!newCourses.delete(course.courseId) || !priority.includes(course)) lastCourseId = course.courseId;
       result.courses++;
-      let discover, work;
+      let discover,readClassroom,work;
       for (const [index, reader] of course.readers.entries()) {
         try {
           const all = [];
@@ -131,6 +131,7 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, adapte
           work = all.slice(cursor).concat(all.slice(0, cursor)).slice(0, maxAssignments);
           offset.set(course.courseId, cursor + work.length);
           discover = reader.discover;
+          readClassroom=reader.readClassroom;
           break;
         } catch (error) {
           const errorId = errorCode(error);
@@ -157,7 +158,7 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, adapte
             logScope.assignmentCode=match.code;
             result.assignments++;
             const receipt = await product.registerAssignment({...scope,sourceVersion,readOnly,
-              assignmentCode:match.code,templateDocumentId:match.id,course});
+              assignmentCode:match.code,templateDocumentId:match.id,course,readClassroom});
             if (receipt?.ok !== true || !['registered', 'eligible'].includes(receipt.status)
               || typeof receipt.className !== 'string' || !receipt.className || (readOnly && receipt.created)) {
               throw Object.assign(Error('CTA_ASSIGNMENT_REGISTRATION_UNVERIFIED'), {code:'CTA_ASSIGNMENT_REGISTRATION_UNVERIFIED'});
@@ -180,7 +181,7 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, adapte
               copyOffsets.set(key, cursor + index + 1);
               try {
                 const proof = await copyAction.call(product, { doc_id: documentId, classroom_course_id: courseId, coursework_id: courseworkId,
-                  submission_id: classroom.submissionId, student_id: classroom.studentId, class_name: receipt.className },match.code,receipt);
+                  submission_id: classroom.submissionId, student_id: classroom.studentId, class_name: receipt.className },match.code,receipt,{readClassroom});
                 const permitted = readOnly ? ['eligible'] : ['pending', 'verified'];
                 if (proof?.documentId !== documentId || !permitted.includes(proof.status)) {
                   throw Object.assign(Error('CTA_DOC_RECEIPT_UNVERIFIED'), { code: 'CTA_DOC_RECEIPT_UNVERIFIED' });

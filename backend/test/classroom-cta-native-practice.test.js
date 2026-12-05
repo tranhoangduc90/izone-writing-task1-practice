@@ -1,0 +1,95 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createPracticeCtaInventoryAdapter } from '../src/reading-listening67/classroom-cta-native-practice.js';
+import { createAutomaticClassroomCtaScan } from '../src/reading-listening67/classroom-cta-automatic.js';
+
+const codes={
+  reading_practice:'67-practice-reading_c19_t4_p2_deep_sea_mining',
+  listening_practice:'67-practice-listening_c20_t3_p4_inclusive_design',
+};
+const courseId='892026875384',courseWorkId='894050000001',googleUserId='1100000000000000001';
+const templateId='fixture-practice-template-100',docId='fixture-practice-personal-100';
+const sourceVersion='2026-12-05T12:01:00Z',submissionId='fixture-submission-PRACTICE';
+const coursePath='courses/'+courseId+'/courseWork', workPath=coursePath+'/'+courseWorkId;
+const release='2026-12-05T12:24:32.000Z';
+const person={courseId,userId:googleUserId,profile:{id:googleUserId,emailAddress:'learner@example.test'}};
+const className='DEV outside K67';
+
+function doc(id,definitions=codes) {
+  let offset=1;
+  const lines=text=>text.split('\n').map(value=>{
+    const content=value+'\n',startIndex=offset;offset+=content.length;
+    return {paragraph:{elements:[{startIndex,endIndex:offset,textRun:{content}}]}};
+  });
+  function table(label,code,status){
+    return {table:{tableRows:[label+'\n'+code,status,'Visible fixture text'].map(text=>({tableCells:[{content:lines(text)}]}))}};
+  }
+  const content=[];
+  if(definitions.reading_practice)content.push(table('NHẤN VÀO ĐÂY ĐỂ LUYỆN TẬP READING',definitions.reading_practice,'TÌNH TRẠNG NỘP BÀI READING'));
+  if(definitions.listening_practice)content.push(table('NHẤN VÀO ĐÂY ĐỂ LUYỆN TẬP LISTENING',definitions.listening_practice,'TÌNH TRẠNG NỘP BÀI THỰC CHIẾN'));
+  return {documentId:id,revisionId:'fixture-revision',tabs:[{tabProperties:{tabId:'t.0'},documentTab:{body:{content}}}]};
+}
+
+function fixture(){
+  const state={person:{...person},work:{courseId,id:courseWorkId,state:'PUBLISHED',workType:'ASSIGNMENT',title:'Any title',
+    scheduledTime:'2026-12-05T19:24:32+07:00',updateTime:sourceVersion,assigneeMode:'INDIVIDUAL_STUDENTS',
+    individualStudentsOptions:{studentIds:[googleUserId]},materials:[{driveFile:{shareMode:'STUDENT_COPY',driveFile:{id:templateId}}}]},
+    copy:{courseId,courseWorkId,id:submissionId,userId:googleUserId,assignmentSubmission:{
+      attachments:[{driveFile:{id:docId,alternateLink:'https://docs.google.com/document/d/'+docId+'/edit'}}],
+    }},hasCopy:true,fileOwner:'learner@example.test',docs:new Map([[templateId,doc(templateId)],[docId,doc(docId)]])};
+  const get=async path=>{
+    if(path==='courses')return {courses:[{id:courseId,name:className,courseState:'ACTIVE'}]};
+    if(path===coursePath)return {courseWork:state.work.state==='PUBLISHED'?[state.work]:[]};
+    if(path===workPath)return state.work;
+    if(path===workPath+'/studentSubmissions')return {studentSubmissions:state.hasCopy?[state.copy]:[]};
+    if(path===workPath+'/studentSubmissions/'+submissionId)return state.copy;
+    if(path==='courses/'+courseId+'/students/'+googleUserId)return state.person;
+    assert.fail('Unexpected source read');
+  };
+  const docs={read:async id=>state.docs.get(id)??null,
+    file:async id=>({id,mimeType:'application/vnd.google-apps.document',owners:[{emailAddress:state.fileOwner}]})};
+  const requests=[];
+  const adapters=Object.entries(codes).map(([name,code])=>createPracticeCtaInventoryAdapter({name,docs,
+    request:async(path,input)=>{
+      assert.equal(input.code,code);
+      assert.equal(path,'/api/admin/classroom-practice/assignment');
+      assert.equal(input.checkOnly,true);
+      requests.push({name,input});
+      return {...input,ok:true,status:'eligible',created:false,version:name+'-approved-v1',digest:'a'.repeat(64)};
+    },
+  }));
+  const logs=[];
+  return {state,get,docs,requests,adapters,logs, scan:createAutomaticClassroomCtaScan({get,docs,adapters,log:event=>logs.push(event)})};
+}
+
+test('Scheduled practice inventory reads both native editions and the personal Docs from the selected teacher account',async()=>{
+  const f=fixture();
+  f.state.work.state='DRAFT';
+  assert.equal((await f.scan({runId:'draft'})).assignments,0);
+  f.state.work.state='PUBLISHED';
+  f.state.hasCopy=false;
+  assert.equal((await f.scan({runId:'published-before-copy'})).eligible,undefined);
+  assert.equal(f.requests.length,2);
+  assert.equal(f.requests.every(row=>row.input.classroomReleaseAt===release),true);
+  f.state.hasCopy=true;
+  const actual=await f.scan({runId:'published-copy'});
+  assert.equal(actual.status,'done');
+  assert.equal(actual.eligible,2);
+  assert.equal(actual.verified,0);
+  assert.equal(actual.created,0);
+  assert.deepEqual(f.logs.filter(row=>row.stage==='automatic_classroom_copy'&&row.runId==='published-copy').map(row=>row.product),
+    ['reading_practice','listening_practice']);
+});
+
+test('Practice checks the real owner and rejects two matching personal copies',async()=>{
+  const f=fixture();
+  f.state.fileOwner='unrelated@example.test';
+  assert.equal((await f.scan({runId:'wrong-owner'})).status,'partial');
+  assert.equal(f.logs.filter(row=>row.errorCode==='CTA_PRACTICE_COPY_OWNER_CHANGED').length,2);
+  f.state.fileOwner=person.profile.emailAddress;
+  const another='alternative-practice-copy-200';
+  f.state.docs.set(another,doc(another));
+  f.state.copy.assignmentSubmission.attachments.push({driveFile:{id:another,alternateLink:'https://docs.google.com/document/d/'+another+'/edit'}});
+  assert.equal((await f.scan({runId:'ambiguous-copy'})).status,'partial');
+  assert.ok(f.logs.some(row=>row.errorCode==='CTA_PRACTICE_COPY_AMBIGUOUS'));
+});

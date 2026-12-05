@@ -11,7 +11,7 @@ import {createHomeworkSharedStatusWriter} from '../src/reading-listening67/web-h
 import {locateReading67Homework, planReading67HomeworkWrite} from '../src/reading-listening67/web-homework-docs.js';
 import {waitForReading67Cta} from '../src/reading-listening67/web-homework-cta.js';
 import {createReading67WebRouter} from '../src/reading-listening67/web-routes.js';
-import {createListeningHomeworkApp} from '../src/listening-homework67/app.js';
+import {createListeningHomeworkApp, DOC_CONTRACT} from '../src/listening-homework67/app.js';
 import {memoryDocs} from '../test-support/reading67-memory-docs.js';
 
 const code = '67-reading-materials-beyond-concrete-matching-information-nen-cap-1';
@@ -251,7 +251,7 @@ test('Listening audio uses the same native Classroom session and exact Docs scop
 
 for (const listening of [false,true]) {
   test((listening?'Listening':'Reading')+' Classroom uses verified fallback reads and reconciles an uncertain write on its chosen account',async t=>{
-    const contract=listening?{cta:'NHẤN VÀO ĐÂY ĐỂ LUYỆN TẬP LISTENING',status:'TÌNH TRẠNG NỘP BÀI THỰC CHIẾN'}:undefined;
+    const contract=listening?DOC_CONTRACT:undefined;
     const lesson=listening?{...metadata,code:'67-listening-horton-castle'}:metadata;
     const planWrite=(doc,binding,job)=>planReading67HomeworkWrite(doc,binding,job,contract);
     const docs=memoryDocs(lesson.code,contract);

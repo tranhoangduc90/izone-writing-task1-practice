@@ -6,9 +6,10 @@ const errorCode = error => /^[A-Z0-9_]{1,100}$/.test(error?.code || '') ? error.
 const throttled = code => /(?:RATE_LIMITED|_429)$/.test(code);
 
 function productScope(adapter) {
-  const {name, findCode, registerAssignment, registerCopy, readOnly = true, scopes = [], excludedCourseIds = []} = adapter;
+  const {name, findCode, registerAssignment, registerCopy, inspectCopy, readOnly = true, scopes = [], excludedCourseIds = []} = adapter;
   const invalid = adapter.invalidScope || 'CTA_AUTOMATIC_SCOPE_INVALID';
-  if (!name || ![findCode, registerAssignment, registerCopy].every(fn => typeof fn === 'function') ||
+  if (!name || ![findCode, registerAssignment].every(fn => typeof fn === 'function') ||
+      (!readOnly && typeof registerCopy !== 'function') || (inspectCopy !== undefined && typeof inspectCopy !== 'function') ||
       typeof readOnly !== 'boolean' || !Array.isArray(scopes) || !Array.isArray(excludedCourseIds) ||
       !excludedCourseIds.every(id) || new Set(excludedCourseIds).size !== excludedCourseIds.length ||
       !scopes.every(scope => id(scope?.courseId) && id(scope.courseWorkId) && !excludedCourseIds.includes(scope.courseId)))
@@ -167,8 +168,9 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, adapte
               .sort((left, right) => classroomSourceKey(left).localeCompare(classroomSourceKey(right)));
             const key = JSON.stringify([courseId, courseworkId, product.name, match.code]);
             const cursor = (copyOffsets.get(key) ?? 0) % Math.max(1, copies.length);
-            const batch = readOnly ? [] : copies.slice(cursor).concat(copies.slice(0, cursor)).slice(0, maxCopies);
-            if (!readOnly) result.deferred += copies.length - batch.length;
+            const copyAction = readOnly ? product.inspectCopy : product.registerCopy;
+            const batch = copyAction ? copies.slice(cursor).concat(copies.slice(0, cursor)).slice(0, maxCopies) : [];
+            if (copyAction) result.deferred += copies.length - batch.length;
             for (const [index, source] of batch.entries()) {
               const { documentId, classroom } = source;
               const sourceTag = createHash('sha256').update(classroomSourceKey(source)).digest('hex').slice(0, 24);
@@ -177,12 +179,13 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, adapte
               if (copyOffsets.size >= 2048) copyOffsets.delete(copyOffsets.keys().next().value);
               copyOffsets.set(key, cursor + index + 1);
               try {
-                const proof = await product.registerCopy({ doc_id: documentId, classroom_course_id: courseId, coursework_id: courseworkId,
+                const proof = await copyAction.call(product, { doc_id: documentId, classroom_course_id: courseId, coursework_id: courseworkId,
                   submission_id: classroom.submissionId, student_id: classroom.studentId, class_name: receipt.className },match.code,receipt);
-                if (proof?.documentId !== documentId || !['pending', 'verified'].includes(proof.status)) {
+                const permitted = readOnly ? ['eligible'] : ['pending', 'verified'];
+                if (proof?.documentId !== documentId || !permitted.includes(proof.status)) {
                   throw Object.assign(Error('CTA_DOC_RECEIPT_UNVERIFIED'), { code: 'CTA_DOC_RECEIPT_UNVERIFIED' });
                 }
-                result[proof.status]++;
+                result[proof.status] = (result[proof.status] ?? 0) + 1;
                 emit('automatic_classroom_copy', runId, { ...logScope, sourceTag, status: proof.status });
               } catch (error) {
                 const errorId = errorCode(error);

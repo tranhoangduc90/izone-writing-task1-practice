@@ -6,7 +6,7 @@ export function createWritingCopyInspector(submit) {
   return async (event, assignmentCode, {assignmentId,contentVersion}, {templateDocumentId}) => {
     const receipt = await submit({operation:'inspect_writing_copy',event,assignmentId,assignmentCode,
       contentVersion,templateDocumentId});
-    if(receipt?.ok!==true || receipt.status!=='eligible' || receipt.documentId!==event.doc_id ||
+    if(receipt?.ok!==true || !['eligible','review'].includes(receipt.status) || receipt.documentId!==event.doc_id ||
       receipt.assignmentId!==assignmentId || receipt.assignmentCode!==assignmentCode ||
       receipt.contentVersion!==contentVersion || !['current','missing','conflict'].includes(receipt.linkStatus)) {
       invalid('CTA_WRITING_COPY_RECEIPT_MISMATCH');

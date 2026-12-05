@@ -37,7 +37,7 @@ function fixture(code=lesson4) {
     if(event.operation==='inspect_writing_copy'){
       assert.equal(event.templateDocumentId,template);
       assert.equal(event.event.doc_id,copy);
-      return {ok:true,assignmentId:event.assignmentId,documentId:copy,status:'eligible',
+      return {ok:true,assignmentId:event.assignmentId,documentId:copy,status:staleCopyReceipt?'review':'eligible',
         assignmentCode:code,contentVersion:event.contentVersion,linkStatus:staleCopyReceipt?'conflict':'missing'};
     }
     assert.equal(event.operation,'register_writing_copy');
@@ -89,6 +89,7 @@ test('read-only Writing can resolve Lesson 9 v2 without provisioning any Docs',a
   f.staleReceipt();
   const conflict=await scan({runId:'conflicting-button'});
   assert.equal(conflict.status,'partial');
+  assert.equal(conflict.review,1);
   assert.deepEqual(conflict.writingLinks,{current:0,missing:0,conflict:1});
 });
 

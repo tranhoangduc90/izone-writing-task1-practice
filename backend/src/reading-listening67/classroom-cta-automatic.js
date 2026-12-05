@@ -216,11 +216,12 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
               try {
                 const proof = await copyAction.call(product, { doc_id: documentId, classroom_course_id: courseId, coursework_id: courseworkId,
                   submission_id: classroom.submissionId, student_id: classroom.studentId, class_name: receipt.className },match.code,receipt,{readClassroom,templateDocumentId:match.id});
-                const permitted = readOnly ? ['eligible'] : ['pending', 'verified'];
+                const permitted = readOnly ? ['eligible', 'review'] : ['pending', 'verified'];
                 if (proof?.documentId !== documentId || !permitted.includes(proof.status)) {
                   throw Object.assign(Error('CTA_DOC_RECEIPT_UNVERIFIED'), { code: 'CTA_DOC_RECEIPT_UNVERIFIED' });
                 }
                 result[proof.status] = (result[proof.status] ?? 0) + 1;
+                if (proof.status === 'review') result.status = 'partial';
                 const linkStatus = readOnly && proof.linkStatus;
                 if (['current','missing','conflict'].includes(linkStatus)) {
                   result.writingLinks ??= {current:0,missing:0,conflict:0};

@@ -209,7 +209,8 @@ export function createReading67GoogleDocs(auth,{fetcher=fetch}={}){
   if(!response.ok){const code=[401,403,404,429].includes(response.status)||response.status>=500?'DOC_HTTP_'+response.status:'DOC_RETRY';throw new WebGradingError(code,503);}
   return response.json();
  }
- return {read:(id,{timeoutMs}={})=>call(id,'?includeTabsContent=true',undefined,timeoutMs),write:(id,plan)=>{
+ return {read:(id,{timeoutMs,publishedOnly=false}={})=>call(id,'?includeTabsContent=true'
+  +(publishedOnly?'&suggestionsViewMode=PREVIEW_WITHOUT_SUGGESTIONS':''),undefined,timeoutMs),write:(id,plan)=>{
   requireReading67DocsRevision(plan);
   return call(id,':batchUpdate',{requests:plan.requests,writeControl:{requiredRevisionId:plan.revisionId}});
  }};

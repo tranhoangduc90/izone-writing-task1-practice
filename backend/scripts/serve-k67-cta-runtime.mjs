@@ -149,7 +149,7 @@ function createTemplateReader(authorization, documentClient) {
     file,
     async read(id) {
       const metadata = await file(id);
-      return metadata.mimeType === 'application/vnd.google-apps.document' ? documentClient.read(id) : null;
+      return metadata.mimeType === 'application/vnd.google-apps.document' ? documentClient.read(id,{publishedOnly:true}) : null;
     },
   };
 }

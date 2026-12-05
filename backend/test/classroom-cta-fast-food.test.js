@@ -110,7 +110,12 @@ test('reads the alternate-only Classroom template with its corresponding Docs re
     },
     docs: {read() { assert.fail('Primary Docs reader cannot read an alternate-only template'); }},
     fallbackGet: f.get,
-    fallbackDocs: {read(documentId) { reads.push(documentId); return f.docs.read(documentId); }},
+    fallbackDocs: {async read(documentId) {
+      reads.push(documentId);
+      const document = await f.docs.read(documentId);
+      delete document.revisionId; // Google omits it for viewers of the classroom template.
+      return document;
+    }},
     log: row => logs.push(row),
   });
   const result = await scan({runId:'alternate-doc-account'});

@@ -4,15 +4,15 @@ import { classroomSourceKey, createClassroomCtaDiscovery, createClassroomCtaInve
 const id = value => typeof value === 'string' && /^[1-9][0-9]{0,19}$/.test(value);
 const errorCode = error => /^[A-Z0-9_]{1,100}$/.test(error?.code || '') ? error.code : 'CTA_AUTOMATIC_UNKNOWN';
 const throttled = code => /(?:RATE_LIMITED|_429)$/.test(code);
-const templateAccessError = code => /^(?:CTA_TEMPLATE|DOC)_HTTP_(403|404)$/.test(code) || code === 'CTA_TEMPLATE_REVISION_UNAVAILABLE';
+const templateAccessError = code => /^(?:CTA_TEMPLATE|DOC)_HTTP_(403|404)$/.test(code);
 
 async function readTemplate(docs, id) {
   const document = await docs.read(id);
   if (document === null) return null;
   if (document?.documentId !== id)
     throw Object.assign(Error('CTA_DOC_IDENTITY_MISMATCH'), {code:'CTA_DOC_IDENTITY_MISMATCH'});
-  if (!document.revisionId)
-    throw Object.assign(Error('CTA_TEMPLATE_REVISION_UNAVAILABLE'), {code:'CTA_TEMPLATE_REVISION_UNAVAILABLE'});
+  if (!(Array.isArray(document.tabs) && document.tabs.length) && !Array.isArray(document.body?.content))
+    throw Object.assign(Error('CTA_TEMPLATE_CONTENT_UNAVAILABLE'), {code:'CTA_TEMPLATE_CONTENT_UNAVAILABLE'});
   return document;
 }
 

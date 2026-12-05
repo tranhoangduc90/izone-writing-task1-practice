@@ -205,6 +205,34 @@ test('excludes sandbox courses before reading any coursework and refuses a confl
   }), /CTA_FAST_FOOD_SCOPE_INVALID/);
 });
 
+test('native Reading read-only scans verify the exact personal copy without invoking product writes', async () => {
+  const f=fixture(), calls=[];
+  f.makeCopy();
+  const code='67-reading-homework-butterflies-britain-tfng', version='fixture-reading-v1';
+  const reading=createNativeHomeworkCtaAdapter({name:'reading_homework',
+    settings:{lessons:[{code,route:'/lesson12'}]}, async request(path,body) {
+      assert.equal(body.check_only,true);
+      calls.push({path,body});
+      if(path.endsWith('/classroom-assignment'))
+        return {ok:true,className,courseId,courseWorkId,code,version,templateDocumentId:template,status:'eligible',created:false};
+      return {ok:true,documentId:copy,assignmentCode:code,version,status:'eligible'};
+    }
+  });
+  const docs={async read(id) {
+    const doc=await f.docs.read(id);
+    doc.body.content[0].paragraph.elements[0].textRun.content=code+'\n';
+    return doc;
+  }};
+  const scan=createAutomaticClassroomCtaScan({...f,docs,adapters:[reading]});
+  const result=await scan({runId:'readonly-reading'});
+  assert.equal(result.eligible,1);
+  assert.equal(result.created,0);
+  assert.equal(result.verified,0);
+  assert.deepEqual(calls[1],{path:'/api/reading-skills67/lesson12/admin/classroom-copy',body:{
+    doc_id:copy,classroom_course_id:courseId,coursework_id:courseWorkId,submission_id:'submission',student_id:'300',check_only:true,
+  }});
+});
+
 test('automatic scan shares Classroom discovery while keeping product flags and receipts distinct', async () => {
   const f=fixture(), requests=[], events=[];
   f.makeCopy();

@@ -28,6 +28,24 @@ export function createNativeHomeworkCtaAdapter({name, request, settings}) {
     return {path:base+mount+'/admin/classroom-'+action,search:reading ? undefined : {assignmentCode:code}};
   };
 
+  async function requestCopy(event, assignmentCode, assignment, checking = false) {
+    const {path,search}=endpoint(assignmentCode,'copy');
+    const {class_name: _className,...body}=event;
+    const receipt=await request(path,checking ? {...body,check_only:true} : body,search);
+    requireReceipt(receipt?.ok===true && receipt.documentId===event.doc_id && receipt.assignmentCode===assignmentCode &&
+      receipt.version===assignment.version, 'CTA_NATIVE_HOMEWORK_COPY_RECEIPT_INVALID');
+    if (checking) {
+      requireReceipt(receipt.status==='eligible' && receipt.entryUrl===undefined, 'CTA_NATIVE_HOMEWORK_COPY_RECEIPT_INVALID');
+      return receipt;
+    }
+    const entry = URL.canParse(receipt.entryUrl) ? new URL(receipt.entryUrl) : null;
+    requireReceipt(receipt.status==='verified' && entry?.protocol==='https:' &&
+      entry.searchParams.get('documentId')===event.doc_id && entry.searchParams.get('assignmentCode')===assignmentCode &&
+      entry.searchParams.get('contentVersion')===assignment.version && entry.searchParams.get('classroomHomework')==='1',
+    'CTA_NATIVE_HOMEWORK_COPY_RECEIPT_INVALID');
+    return receipt;
+  }
+
   return {
     name, findCode, readOnly, scopes, excludedCourseIds,
     accepts(code) { return lessonByCode.has(code); },
@@ -44,17 +62,7 @@ export function createNativeHomeworkCtaAdapter({name, request, settings}) {
       'CTA_NATIVE_HOMEWORK_ASSIGNMENT_RECEIPT_INVALID');
       return result;
     },
-    async registerCopy(event, assignmentCode, assignment) {
-      const {path,search}=endpoint(assignmentCode,'copy');
-      const {class_name: _className,...body}=event;
-      const receipt=await request(path,body,search);
-      const entry = URL.canParse(receipt?.entryUrl) ? new URL(receipt.entryUrl) : null;
-      requireReceipt(receipt?.ok===true && receipt.documentId===event.doc_id && receipt.assignmentCode===assignmentCode &&
-        receipt.version===assignment.version && receipt.status==='verified' && entry?.protocol==='https:' &&
-        entry.searchParams.get('documentId')===event.doc_id && entry.searchParams.get('assignmentCode')===assignmentCode &&
-        entry.searchParams.get('contentVersion')===assignment.version && entry.searchParams.get('classroomHomework')==='1',
-      'CTA_NATIVE_HOMEWORK_COPY_RECEIPT_INVALID');
-      return receipt;
-    },
+    registerCopy: (event, assignmentCode, assignment) => requestCopy(event, assignmentCode, assignment),
+    inspectCopy: (event, assignmentCode, assignment) => requestCopy(event, assignmentCode, assignment, true),
   };
 }

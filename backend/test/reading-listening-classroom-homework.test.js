@@ -57,8 +57,18 @@ function classroom(docs) {
 const rejected = code => ({code});
 
 test('Classroom source pins the exact personal copy and eligibility to the live assignment', async () => {
-  const f=classroom(memoryDocs(code));
+  const docs=memoryDocs(code);
+  let personalRevision=true;
+  const f=classroom({...docs, async read(id,options){
+    const document=await docs.read(id);
+    if (id===ids.template) assert.equal(options?.publishedOnly,true);
+    if (id===ids.template || !personalRevision) delete document.revisionId;
+    return document;
+  }});
   assert.equal((await f.source.inspectAssignment(f.initial)).templateDocumentId,ids.template);
+  personalRevision=false;
+  await assert.rejects(f.source.attest(f.first),rejected('DOC_IDENTITY_MISMATCH'));
+  personalRevision=true;
   const {target,scope}=await f.source.attest(f.first);
   assert.equal(target.tabId,'child');
   assert.equal(scope.version,metadata.version);

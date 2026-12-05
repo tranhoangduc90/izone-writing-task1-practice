@@ -52,8 +52,9 @@ export function createClassroomHomeworkSource({auth, docs, locate, metadata, ass
     return file;
   }
 
-  function readMarker(document, documentId) {
-    if (document.documentId !== documentId || !document.revisionId) fail('DOC_IDENTITY_MISMATCH');
+  function readMarker(document, documentId, {template = false} = {}) {
+    if (document?.documentId !== documentId || !Array.isArray(document.tabs) || !document.tabs.length ||
+        (!template && !document.revisionId)) fail('DOC_IDENTITY_MISMATCH');
     const tabs = homeworkMarkerTabs(document, metadata.code);
     if (tabs.length > 1) fail('DOC_CODE_MISMATCH');
     if (tabs.length) locate(document, {document_id: documentId, tab_id: tabs[0], code: metadata.code});
@@ -65,7 +66,8 @@ export function createClassroomHomeworkSource({auth, docs, locate, metadata, ass
       fail('DOC_CODE_MISMATCH');
     const candidates = [];
     for (const id of ids) {
-      if ((await readFile(id)).mimeType === docsMime && readMarker(await docs.read(id), id)) candidates.push(id);
+      if ((await readFile(id)).mimeType === docsMime &&
+          readMarker(await docs.read(id, {publishedOnly: true}), id, {template: true})) candidates.push(id);
     }
     if (candidates.length !== 1) fail('DOC_CODE_MISMATCH');
     return candidates[0];

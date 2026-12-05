@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { automaticCtaPeriod, legacyCtaPeriod } from './classroom-cta-runtime.js';
 
 const terminal = new Set(['ready', 'review', 'error', 'skipped', 'held']);
 function required(condition, code) {
@@ -31,6 +32,44 @@ export function createK67NativeStore({ pool }) {
     const { rows } = await pool.query("SELECT epoch FROM reading_listening67.cta_native_owner"
       + " WHERE course_id=$1 AND class_code=$2 AND owner='backend'", [courseId, classCode]);
     return rows.length === 1 && (epoch === undefined || rows[0].epoch === epoch) ? rows[0].epoch : null;
+  }
+
+  async function runSlot(time, handler, { period, table }) {
+    required(time instanceof Date && Number.isFinite(time.getTime()) && time.getTime() % period === 0,
+      'CTA_NATIVE_SLOT_INVALID');
+    const client = await pool.connect();
+    const lock = 'rl67:cta-native-scheduler';
+    let held = false, releaseError;
+    try {
+      held = (await client.query('SELECT pg_try_advisory_lock(hashtextextended($1,0)) AS held', [lock])).rows[0]?.held === true;
+      if (!held) return { status: 'busy' };
+      const runId = randomUUID();
+      const claimed = await client.query(`
+        INSERT INTO reading_listening67.${table} AS slot(slot_at,run_id,status)
+        VALUES ($1,$2,'running') ON CONFLICT(slot_at) DO UPDATE SET
+        run_id=EXCLUDED.run_id,status='running',started_at=now(),finished_at=NULL
+        WHERE slot.status='running' RETURNING run_id`, [time, runId]);
+      if (!claimed.rows.length) return { status: 'already_run' };
+      let status = 'failure';
+      try {
+        const result = await handler(runId);
+        required(['done', 'partial'].includes(result.status), 'CTA_NATIVE_SLOT_RESULT_INVALID');
+        status = result.status;
+        return result;
+      } finally {
+        await client.query(`UPDATE reading_listening67.${table} SET status=$3,finished_at=now() WHERE slot_at=$1 AND run_id=$2`,
+          [time, runId, status]);
+      }
+    } finally {
+      if (held) {
+        try {
+          const result = await client.query('SELECT pg_advisory_unlock(hashtextextended($1,0)) AS released', [lock]);
+          required(result.rows[0]?.released === true, 'CTA_NATIVE_SLOT_UNLOCK_FAILED');
+        } catch (error) { releaseError = error; }
+      }
+      client.release(releaseError);
+      if (releaseError) throw releaseError;
+    }
   }
 
   return {
@@ -158,42 +197,11 @@ export function createK67NativeStore({ pool }) {
       [job.dispatchToken, job.leaseToken]);
       return rows.length === 1;
     },
-    async withSlot(time, handler) {
-      required(time instanceof Date && Number.isFinite(time.getTime()) && time.getTime() % (15 * 60_000) === 0,
-        'CTA_NATIVE_SLOT_INVALID');
-      const client = await pool.connect();
-      const lock = 'rl67:cta-native-scheduler';
-      let held = false, releaseError;
-      try {
-        held = (await client.query('SELECT pg_try_advisory_lock(hashtextextended($1,0)) AS held', [lock])).rows[0]?.held === true;
-        if (!held) return { status: 'busy' };
-        const runId = randomUUID();
-        const claimed = await client.query(`
-          INSERT INTO reading_listening67.cta_native_slot AS slot(slot_at,run_id,status)
-          VALUES ($1,$2,'running') ON CONFLICT(slot_at) DO UPDATE SET
-          run_id=EXCLUDED.run_id,status='running',started_at=now(),finished_at=NULL
-          WHERE slot.status='running' RETURNING run_id`, [time, runId]);
-        if (!claimed.rows.length) return { status: 'already_run' };
-        let status = 'failure';
-        try {
-          const result = await handler(runId);
-          required(['done', 'partial'].includes(result.status), 'CTA_NATIVE_SLOT_RESULT_INVALID');
-          status = result.status;
-          return result;
-        } finally {
-          await client.query('UPDATE reading_listening67.cta_native_slot SET status=$3,finished_at=now() WHERE slot_at=$1 AND run_id=$2',
-            [time, runId, status]);
-        }
-      } finally {
-        if (held) {
-          try {
-            const result = await client.query('SELECT pg_advisory_unlock(hashtextextended($1,0)) AS released', [lock]);
-            required(result.rows[0]?.released === true, 'CTA_NATIVE_SLOT_UNLOCK_FAILED');
-          } catch (error) { releaseError = error; }
-        }
-        client.release(releaseError);
-        if (releaseError) throw releaseError;
-      }
-    },
+    withSlot: (time, handler) => runSlot(time, handler, {
+      period: legacyCtaPeriod, table: 'cta_native_slot',
+    }),
+    withAutomaticSlot: (time, handler) => runSlot(time, handler, {
+      period: automaticCtaPeriod, table: 'cta_automatic_slot',
+    }),
   };
 }

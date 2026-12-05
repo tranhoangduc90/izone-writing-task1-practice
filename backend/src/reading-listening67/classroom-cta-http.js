@@ -2,7 +2,7 @@ import { timingSafeEqual } from 'node:crypto';
 import { createServer } from 'node:http';
 import { setTimeout as delay } from 'node:timers/promises';
 
-const slotMs = 15 * 60_000;
+import { automaticCtaPeriod, legacyCtaPeriod } from './classroom-cta-runtime.js';
 const codeOf = error => /^[A-Z0-9_]{1,100}$/.test(error?.code || '') ? error.code : 'CTA_RUNTIME_FAILED';
 
 export function createK67CtaHttp({ runtime, manualDocuments, manualPage, practiceVerifier, token, ready, log = () => {} }) {
@@ -117,11 +117,13 @@ export function startK67CtaLoops({ runtime, workSignal = createK67CtaWorkSignal(
   const sleep = (ms, until = signal) => delay(ms, undefined, { signal: until }).catch(error => {
     if (error.name !== 'AbortError') throw error;
   });
-  async function ticker() {
+  async function ticker(tick, period, stage) {
     while (!signal.aborted) {
-      try { await runtime.tick(); }
-      catch (error) { log({ stage: 'schedule', errorCode: codeOf(error) }); }
-      await sleep(slotMs - clock() % slotMs);
+      let outcome;
+      try { outcome = await tick(); }
+      catch (error) { log({ stage, errorCode: codeOf(error) }); }
+      const waitToNextSlot = period - clock() % period;
+      await sleep(outcome?.status === 'busy' ? Math.min(waitToNextSlot, 10_000) : waitToNextSlot);
     }
   }
   async function writer() {
@@ -136,7 +138,9 @@ export function startK67CtaLoops({ runtime, workSignal = createK67CtaWorkSignal(
       else if (worked === 'unknown' || worked === 'busy') await sleep(1_000);
     }
   }
-  const tasks = [ticker(), writer()];
+  const tasks = [ticker(() => runtime.tick(), legacyCtaPeriod, 'schedule'), writer()];
+  if (runtime.tickAutomatic)
+    tasks.push(ticker(() => runtime.tickAutomatic(), automaticCtaPeriod, 'automatic_classroom_schedule'));
   return async () => {
     controller.abort();
     await Promise.all(tasks);

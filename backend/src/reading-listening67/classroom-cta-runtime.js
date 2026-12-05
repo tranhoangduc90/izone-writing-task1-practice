@@ -1,7 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { parseK67SpeakingScopes } from './classroom-cta-speaking.js';
 
-const period = 15 * 60_000;
+export const legacyCtaPeriod = 15 * 60_000;
+export const automaticCtaPeriod = 60_000;
+const googleCooldownMs = 3 * automaticCtaPeriod;
+const slotAt = (clock, period) => new Date(Math.floor(clock() / period) * period);
 function requireRuntime(condition, code) {
   if (!condition) throw Object.assign(new Error(code), { code });
 }
@@ -82,22 +85,24 @@ export function createK67CtaRuntime({ nativeStore, listScope, resolveSpeakingCou
     return { runId, trigger, status, portalClasses: main.portalClasses, missing, results };
   }
 
+  let automaticPausedUntil = 0;
+  const tickAutomatic = scanAutomatic && (async () => {
+    if (clock() < automaticPausedUntil) return { status: 'cooling_down' };
+    return nativeStore.withAutomaticSlot(slotAt(clock, automaticCtaPeriod), async runId => {
+      try {
+        const result = await scanAutomatic({ runId });
+        if (result.rateLimited) automaticPausedUntil = clock() + googleCooldownMs;
+        return result;
+      } catch (error) {
+        log({ stage: 'automatic_classroom_scan', runId, status: 'failure',
+          errorCode: codeOf(error, 'CTA_AUTOMATIC_SCAN_FAILED') });
+        throw error;
+      }
+    });
+  });
   return {
-    async tick() {
-      const slot = new Date(Math.floor(clock() / period) * period);
-      return nativeStore.withSlot(slot, async runId => {
-        let automatic;
-        if (scanAutomatic) {
-          try { automatic = await scanAutomatic({ runId }); }
-          catch (error) {
-            automatic = { status: 'failure', errorCode: codeOf(error, 'CTA_AUTOMATIC_SCAN_FAILED') };
-            log({ stage: 'automatic_classroom_scan', runId, ...automatic });
-          }
-        }
-        const current = await run({ runId, trigger: 'schedule' });
-        return automatic ? { ...current, status: automatic.status === 'done' ? current.status : 'partial', automatic } : current;
-      });
-    },
+    tick: () => nativeStore.withSlot(slotAt(clock, legacyCtaPeriod), runId => run({ runId, trigger: 'schedule' })),
+    tickAutomatic,
     async manual(request) {
       requireRuntime(request && /^IC[0-9]+$/.test(request.classCode)
         && (!request.courseWorkId || /^[1-9][0-9]{0,19}$/.test(request.courseWorkId)), 'CTA_MANUAL_SCOPE_INVALID');

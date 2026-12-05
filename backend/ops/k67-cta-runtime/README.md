@@ -38,9 +38,11 @@ Tra `automatic_classroom_scan`, `automatic_classroom_assignment` và `automatic_
 
 Mỗi log bài giao có số bản nộp đã đọc (`submissions`), số bản nộp chưa có Docs cá nhân (`waitingForDocs`), số bản nộp chỉ đính kèm Docs mẫu (`attachedTemplateOnly`) và số bản sao được kiểm trong nhịp (`attemptedCopies`). Các tổng ở log lượt quét tính theo CTA nên một bản nộp có hai CTA đóng góp vào hai kết quả. Ca chỉ đính kèm mẫu cần đối soát. Bản nộp chưa có Docs được đọc lại theo vòng quét. Muốn kết luận một nút đã gắn đúng hoặc còn thiếu link, dùng biên nhận đọc lại của đúng sản phẩm.
 
-Nếu lớp được đọc qua tài khoản Classroom thứ hai, cấu hình `classroomFallbackDocsOAuthFile` cùng `classroomFallbackOAuthFile` để đọc mẫu bằng đúng tài khoản đã xác minh. Chỉ bộ đọc mẫu dùng credential Docs thứ hai. Cache tách theo tài khoản đọc Classroom. Mẫu trả 403, 404 hoặc thiếu revision được đọc lại đúng ID bằng quyền Docs còn lại nếu đã cấu hình. Log ghi riêng `accountIndex` và `templateAccountIndex`. Các bước xác minh và ghi của từng sản phẩm tiếp tục cần quyền đúng nguồn trên chính Docs cá nhân.
+Nếu lớp được đọc qua tài khoản Classroom thứ hai, cấu hình `classroomFallbackDocsOAuthFile` cùng `classroomFallbackOAuthFile` để đọc mẫu bằng đúng tài khoản đã xác minh. Chỉ bộ đọc mẫu dùng credential Docs thứ hai. Cache tách theo tài khoản đọc Classroom. Mẫu trả 403 hoặc 404 được đọc lại đúng ID bằng quyền Docs còn lại nếu đã cấu hình. Mẫu chỉ xem vẫn được nhận khi Google trả đúng nội dung đã chấp nhận. Revision bắt buộc ở tuyến ghi lên bản cá nhân. Log ghi riêng `accountIndex` và `templateAccountIndex`. Các bước xác minh và ghi của từng sản phẩm tiếp tục cần quyền đúng nguồn trên chính Docs cá nhân.
 
 Để quay lui, gỡ cấu hình tự nhận Fast Food ở scheduler rồi chờ lượt lịch đang chạy và việc đã phát sang Writing kết thúc. Với việc chưa rõ kết quả ghi, đọc lại Docs và biên nhận trước khi quyết định thử lại. Quyền mở bài và các đăng ký hiện hành còn trong kho Writing. Chỉ phục hồi một link đã ghi sai sau khi đối chiếu revision, tab và nội dung nút theo chính biên nhận.
+
+Tuyến tự nhận theo mã chạy theo nhịp một phút, tối đa 12 lớp mỗi lượt. Áp dụng migration 2026-12-06-classroom-cta-automatic-slot trước khi bật tuyến này. Hai lịch lưu biên nhận riêng và dùng chung khóa bộ lập lịch hiện hành. Lịch K67 giữ slot 15 phút và kiểm lại sau tối đa 10 giây nếu slot đang bận. Lỗi giới hạn Google dừng lượt tự nhận và lùi nhịp đó ba phút. Đo số lớp xử lý, độ trễ và lỗi Google qua log trước khi mở rộng.
 
 ## Lịch và đường chạy tay
 

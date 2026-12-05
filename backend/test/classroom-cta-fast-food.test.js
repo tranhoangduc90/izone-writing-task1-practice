@@ -168,7 +168,9 @@ test('bounded scans resume at another copy after Google rate limiting', async ()
     return { documentId: event.doc_id, status: 'verified' };
   };
   const scan = createClassroomFastFoodScan({ ...f, get, submit, maxCopies: 1, readOnly: false, log: row => logs.push(row) });
-  assert.equal((await scan({ runId: 'bounded-1' })).status, 'partial');
+  const first = await scan({ runId: 'bounded-1' });
+  assert.equal(first.status, 'partial');
+  assert.equal(first.rateLimited, true);
   const next = await scan({ runId: 'bounded-2' });
   assert.deepEqual(submitted, [firstCopy, copy]);
   assert.equal(next.verified, 1);

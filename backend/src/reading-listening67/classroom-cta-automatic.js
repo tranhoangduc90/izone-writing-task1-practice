@@ -114,7 +114,7 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
         const errorId = errorCode(error);
         result.status = 'partial';
         emit('automatic_classroom_inventory', runId, { accountIndex: reader.accountIndex, errorCode: errorId });
-        if (throttled(errorId)) break;
+        if (throttled(errorId)) { result.rateLimited = true; break; }
       }
     }
     if (result.status === 'done') {
@@ -128,7 +128,7 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
       }
       knownCourses = new Set(managed.keys());
     }
-    const courses = [...managed.values()].sort((a, b) => a.courseId.localeCompare(b.courseId));
+    const courses = [...(result.rateLimited ? [] : managed.values())].sort((a, b) => a.courseId.localeCompare(b.courseId));
     const anchor = courses.findIndex(course => course.courseId === lastCourseId) + 1;
     const rotation = courses.slice(anchor).concat(courses.slice(0, anchor));
     // Reserve part of the scan for ordinary rotation when many courses open at once.
@@ -158,7 +158,7 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
               const errorId=errorCode(error);
               result.status='partial';
               emit('automatic_classroom_release_observation',runId,{courseId:course.courseId,errorCode:errorId});
-              if(throttled(errorId))break scan;
+              if (throttled(errorId)) { result.rateLimited = true; break scan; }
             }
           }
           break;
@@ -169,7 +169,7 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
           });
           if (['CTA_CLASSROOM_GET_403', 'CTA_CLASSROOM_GET_404'].includes(errorId) && index + 1 < course.readers.length) continue;
           result.status = 'partial';
-          if (throttled(errorId)) break scan;
+          if (throttled(errorId)) { result.rateLimited = true; break scan; }
           break;
         }
       }
@@ -228,7 +228,7 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
                 else {
                   result.status = 'partial';
                   emit('automatic_classroom_copy', runId, { ...logScope, sourceTag, errorCode: errorId });
-                  if (throttled(errorId)) break scan;
+                  if (throttled(errorId)) { result.rateLimited = true; break scan; }
                 }
               }
             }
@@ -238,7 +238,7 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
             const errorId = errorCode(error);
             result.status = 'partial';
             emit('automatic_classroom_assignment', runId, { ...logScope, errorCode: errorId, readOnly });
-            if (throttled(errorId)) break scan;
+            if (throttled(errorId)) { result.rateLimited = true; break scan; }
           }
         }
       }

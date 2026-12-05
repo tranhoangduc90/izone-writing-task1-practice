@@ -65,14 +65,22 @@ const classroomFallbackGet = config.classroomFallbackOAuthFile ? createClassroom
   file: config.classroomFallbackOAuthFile, account: 'tranhoangduc90@gmail.com',
   onRequest: () => log({ stage: 'google', product: 'classroom', account: 'fallback', method: 'GET' }),
 }) : undefined;
-const docCredential = JSON.parse(secret(config.docsOAuthFile));
-const auth = new OAuth2Client(docCredential.client_id ?? docCredential.clientId, docCredential.client_secret ?? docCredential.clientSecret);
-auth.setCredentials({ refresh_token: docCredential.refresh_token ?? docCredential.refreshToken });
-const access = await auth.getAccessToken();
-const profile = await fetch('https://www.googleapis.com/drive/v3/about?fields=user(emailAddress)', {
-  headers: { authorization: 'Bearer ' + access.token }, signal: AbortSignal.timeout(10000), redirect: 'error',
-});
-if (!profile.ok || (await profile.json()).user?.emailAddress !== config.docsAccount) throw Error('CTA_DOCS_ACCOUNT_MISMATCH');
+async function verifiedDocsAuth(file, account) {
+  const credential = JSON.parse(secret(file));
+  const auth = new OAuth2Client(credential.client_id ?? credential.clientId, credential.client_secret ?? credential.clientSecret);
+  auth.setCredentials({ refresh_token: credential.refresh_token ?? credential.refreshToken });
+  const access = await auth.getAccessToken();
+  const profile = await fetch('https://www.googleapis.com/drive/v3/about?fields=user(emailAddress)', {
+    headers: { authorization: 'Bearer ' + access.token }, signal: AbortSignal.timeout(10000), redirect: 'error',
+  });
+  if (!profile.ok || (await profile.json()).user?.emailAddress !== account) throw Error('CTA_DOCS_ACCOUNT_MISMATCH');
+  return auth;
+}
+const auth = await verifiedDocsAuth(config.docsOAuthFile, config.docsAccount);
+if (config.classroomFallbackDocsOAuthFile && !classroomFallbackGet) throw Error('CTA_DOCS_FALLBACK_ACCOUNT_REQUIRED');
+const fallbackDocsAuth = config.classroomFallbackDocsOAuthFile
+  ? await verifiedDocsAuth(config.classroomFallbackDocsOAuthFile, 'tranhoangduc90@gmail.com')
+  : undefined;
 const traceGoogle = (url, options) => {
   const parsed = new URL(url);
   if (!['docs.googleapis.com', 'classroom.googleapis.com', 'www.googleapis.com'].includes(parsed.hostname)
@@ -119,25 +127,36 @@ for (const [name,settings,request] of [
   if (settings?.enabled===true) autoAdapters.push(createNativeHomeworkCtaAdapter({name,request,settings}));
 }
 
-const templateDocs={write:(id,plan)=>docs.write(id,plan),async file(id){
-  if(!/^[A-Za-z0-9_-]{20,200}$/.test(id))throw Error('CTA_TEMPLATE_ID_INVALID');
-  const credential=await auth.getAccessToken();
-  const uri='https://www.googleapis.com/drive/v3/files/'+encodeURIComponent(id)+'?fields=id,mimeType,trashed,owners(emailAddress)&supportsAllDrives=true';
-  const response=await traceGoogle(uri,{
-    headers:{authorization:'Bearer '+credential.token},signal:AbortSignal.timeout(5000),
-  });
-  if(!response.ok) {
-    const code='CTA_TEMPLATE_HTTP_'+response.status;
-    throw Object.assign(Error(code),{code});
+function createTemplateReader(authorization, documentClient) {
+  async function file(id) {
+    if (!/^[A-Za-z0-9_-]{20,200}$/.test(id)) throw Error('CTA_TEMPLATE_ID_INVALID');
+    const credential = await authorization.getAccessToken();
+    const uri = 'https://www.googleapis.com/drive/v3/files/' + encodeURIComponent(id)
+      + '?fields=id,mimeType,trashed,owners(emailAddress)&supportsAllDrives=true';
+    const response = await traceGoogle(uri, {
+      headers: { authorization: 'Bearer ' + credential.token }, signal: AbortSignal.timeout(5000),
+    });
+    if (!response.ok) {
+      const code = 'CTA_TEMPLATE_HTTP_' + response.status;
+      throw Object.assign(Error(code), { code });
+    }
+    const metadata = await response.json();
+    if (metadata.id !== id || metadata.trashed === true)
+      throw Object.assign(Error('CTA_DOC_IDENTITY_MISMATCH'), { code: 'CTA_DOC_IDENTITY_MISMATCH' });
+    return metadata;
   }
-  const file=await response.json();
-  if(file.id!==id || file.trashed===true)
-    throw Object.assign(Error('CTA_DOC_IDENTITY_MISMATCH'),{code:'CTA_DOC_IDENTITY_MISMATCH'});
-  return file;
-},async read(id){
-  const file=await templateDocs.file(id);
-  return file.mimeType==='application/vnd.google-apps.document'?docs.read(id):null;
-}};
+  return {
+    file,
+    async read(id) {
+      const metadata = await file(id);
+      return metadata.mimeType === 'application/vnd.google-apps.document' ? documentClient.read(id) : null;
+    },
+  };
+}
+const templateDocs={...createTemplateReader(auth, docs),write:(id,plan)=>docs.write(id,plan)};
+const fallbackTemplateDocs=fallbackDocsAuth
+  ? createTemplateReader(fallbackDocsAuth, createReading67GoogleDocs(fallbackDocsAuth, { fetcher: traceGoogle }))
+  : undefined;
 const practiceReleaseObservation=config.practiceClassroomScheduleObservation===true?createClassroomReleaseObservation({pool}):undefined;
 const practiceProducts={};
 const authorizePracticeSource=createPracticeMappingAuthority({pool:mappingPool});
@@ -157,7 +176,8 @@ for(const [name,settings,request] of [
 const practiceVerifier=Object.keys(practiceProducts).length?createPracticeVerifier({products:practiceProducts,
   readers:[classroomGet,classroomFallbackGet].filter(Boolean),log}):undefined;
 const scanAutomatic = autoAdapters.length ? createAutomaticClassroomCtaScan({
-  get:classroomGet,fallbackGet:classroomFallbackGet,docs:templateDocs,adapters:autoAdapters,log,classroomSchedules:practiceReleaseObservation,
+  get:classroomGet,fallbackGet:classroomFallbackGet,docs:templateDocs,fallbackDocs:fallbackTemplateDocs,
+  adapters:autoAdapters,log,classroomSchedules:practiceReleaseObservation,
 }) : undefined;
 const workSignal = createK67CtaWorkSignal();
 

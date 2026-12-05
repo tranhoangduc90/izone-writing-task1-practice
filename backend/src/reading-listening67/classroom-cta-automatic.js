@@ -27,16 +27,17 @@ function productScope(adapter) {
   };
 }
 
-export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, adapters,
+export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallbackDocs, adapters,
   maxCourses = 12, maxAssignments = 12, maxCopies = 4, log = () => {}, clock = Date.now, classroomSchedules }) {
   if ((fallbackGet !== undefined && typeof fallbackGet !== 'function') ||
+      (fallbackDocs !== undefined && (typeof fallbackGet !== 'function' || typeof fallbackDocs?.read !== 'function')) ||
       ![maxCourses, maxAssignments, maxCopies].every(limit => Number.isSafeInteger(limit) && limit > 0) ||
       !Array.isArray(adapters) || !adapters.length || new Set(adapters.map(adapter => adapter.name)).size !== adapters.length)
     throw Error('CTA_AUTOMATIC_SCOPE_INVALID');
   const products = adapters.map(productScope);
   const readOnly = products.every(product => product.readOnly);
   const readers = [get, fallbackGet].filter(Boolean).map((accountGet, accountIndex) => ({
-    accountIndex,readClassroom:accountGet,
+    accountIndex,readClassroom:accountGet,docs:accountIndex === 1 && fallbackDocs ? fallbackDocs : docs,
     inventory: createClassroomCtaInventory({ get: accountGet }),
     discover: createClassroomCtaDiscovery({ get: accountGet }),
   }));
@@ -46,12 +47,13 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, adapte
   const newCourses = new Set();
   const emit = (stage, runId, details) => log({ stage, runId, ...details });
 
-  async function templateMatches(ids, product, context) {
+  async function templateMatches(ids, product, context, reader) {
     const matches = [];
     for (const id of ids) {
-      let memo = templates.get(id);
+      const cacheKey = reader.accountIndex + ':' + id;
+      let memo = templates.get(cacheKey);
       if (!memo || memo.until <= clock()) {
-        const doc = await docs.read(id);
+        const doc = await reader.docs.read(id);
         if (doc === null) {
           memo = { markers: new Map(), until: clock() + 15 * 60_000 };
         } else {
@@ -65,7 +67,7 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, adapte
           memo = { markers, until: clock() + 15 * 60_000 };
         }
         if (templates.size >= 512) templates.delete(templates.keys().next().value);
-        templates.set(id, memo);
+        templates.set(cacheKey, memo);
       }
       const marker = memo.markers.get(product.name);
       if (marker?.errorCode) throw Object.assign(Error(marker.errorCode), {code:marker.errorCode});
@@ -120,7 +122,7 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, adapte
     scan: for (const course of selectedCourses) {
       if (!newCourses.delete(course.courseId) || !priority.includes(course)) lastCourseId = course.courseId;
       result.courses++;
-      let discover,readClassroom,work;
+      let selectedReader,work;
       for (const [index, reader] of course.readers.entries()) {
         try {
           const all = [];
@@ -130,8 +132,7 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, adapte
           const cursor = (offset.get(course.courseId) ?? 0) % Math.max(1, all.length);
           work = all.slice(cursor).concat(all.slice(0, cursor)).slice(0, maxAssignments);
           offset.set(course.courseId, cursor + work.length);
-          discover = reader.discover;
-          readClassroom=reader.readClassroom;
+          selectedReader = reader;
           if(classroomSchedules&&products.some(product=>product.observesSchedules&&product.includes(course.courseId))) {
             try {
               for await(const observed of reader.inventory.draftSchedules(course.courseId))
@@ -157,15 +158,16 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, adapte
         }
       }
       if (!work) continue;
+      const { discover, readClassroom, accountIndex } = selectedReader;
       for (const item of work) {
         const { courseId, courseworkId, sourceVersion, templateIds } = item;
         const scope = { courseId, courseWorkId: courseworkId };
         let native;
         for (const product of products.filter(adapter => adapter.includes(courseId,courseworkId))) {
-          const logScope = {...scope,product:product.name};
+          const logScope = {...scope,product:product.name,accountIndex};
           const readOnly = product.readOnly;
           try {
-            const match = await templateMatches(templateIds,product,item);
+            const match = await templateMatches(templateIds,product,item,selectedReader);
             if (!match) continue;
             logScope.assignmentCode=match.code;
             result.assignments++;

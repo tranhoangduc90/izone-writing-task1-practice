@@ -100,6 +100,28 @@ test('finds a course under the second verified account without mixing pages of a
   ]);
 });
 
+test('reads the alternate-only Classroom template with its corresponding Docs reader', async () => {
+  const f = fixture(), reads = [], logs = [];
+  const scan = createClassroomFastFoodScan({
+    ...f,
+    get: async path => {
+      assert.equal(path, 'courses');
+      return {courses: []};
+    },
+    docs: {read() { assert.fail('Primary Docs reader cannot read an alternate-only template'); }},
+    fallbackGet: f.get,
+    fallbackDocs: {read(documentId) { reads.push(documentId); return f.docs.read(documentId); }},
+    log: row => logs.push(row),
+  });
+  const result = await scan({runId:'alternate-doc-account'});
+  assert.equal(result.status,'done');
+  assert.equal(result.assignments,1);
+  assert.equal(result.created,0);
+  assert.equal(result.verified,0);
+  assert.equal(reads.length,1);
+  assert.ok(logs.some(row=>row.stage==='automatic_classroom_assignment'&&row.accountIndex===1&&row.readOnly===true));
+});
+
 test('bounded scans resume at another copy after Google rate limiting', async () => {
   const f = fixture(), submitted = [], logs = [];
   const firstCopy = 'fixture_fast_food_first_copy';

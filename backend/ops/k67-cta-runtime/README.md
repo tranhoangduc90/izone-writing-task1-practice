@@ -38,6 +38,8 @@ Tra `automatic_classroom_scan`, `automatic_classroom_assignment` và `automatic_
 
 Mỗi log bài giao có số bản nộp đã đọc (`submissions`), số bản nộp chưa có Docs cá nhân (`waitingForDocs`), số bản nộp chỉ đính kèm Docs mẫu (`attachedTemplateOnly`) và số bản sao được kiểm trong nhịp (`attemptedCopies`). Các tổng ở log lượt quét tính theo CTA nên một bản nộp có hai CTA đóng góp vào hai kết quả. Ca chỉ đính kèm mẫu cần đối soát. Bản nộp chưa có Docs được đọc lại theo vòng quét. Muốn kết luận một nút đã gắn đúng hoặc còn thiếu link, dùng biên nhận đọc lại của đúng sản phẩm.
 
+Nếu lớp được đọc qua tài khoản Classroom thứ hai, cấu hình `classroomFallbackDocsOAuthFile` cùng `classroomFallbackOAuthFile` để đọc mẫu bằng đúng tài khoản đã xác minh. Chỉ bộ đọc mẫu dùng credential Docs thứ hai. Cache tách theo tài khoản và log bài giao có `accountIndex`. Các bước xác minh và ghi của từng sản phẩm tiếp tục cần quyền đúng nguồn trên chính Docs cá nhân.
+
 Để quay lui, gỡ cấu hình tự nhận Fast Food ở scheduler rồi chờ lượt lịch đang chạy và việc đã phát sang Writing kết thúc. Với việc chưa rõ kết quả ghi, đọc lại Docs và biên nhận trước khi quyết định thử lại. Quyền mở bài và các đăng ký hiện hành còn trong kho Writing. Chỉ phục hồi một link đã ghi sai sau khi đối chiếu revision, tab và nội dung nút theo chính biên nhận.
 
 ## Lịch và đường chạy tay

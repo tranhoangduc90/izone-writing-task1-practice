@@ -71,7 +71,7 @@ export function findK67ListeningHomeworkCode(document) {
     : null;
 }
 
-export function findK67SpeakingCode(document) {
+export function findK67SpeakingCodes(document) {
   const chunks = [];
   let previousParagraph;
   function walk(value, paragraph = null) {
@@ -87,9 +87,13 @@ export function findK67SpeakingCode(document) {
     }
   }
   walk(document.tabs || document.body);
-  const codes = new Set(chunks.join('').match(/(?<![a-z0-9_-])67-speaking-[a-z0-9_-]+/gi) || []);
-  requireAdapter(codes.size <= 1, 'SPEAKING_SOURCE_CODE_AMBIGUOUS');
-  return codes.values().next().value ?? null;
+  return [...new Set(chunks.join('').match(/(?<![a-z0-9_-])67-speaking-[a-z0-9_-]+/gi) || [])];
+}
+
+export function findK67SpeakingCode(document) {
+  const codes = findK67SpeakingCodes(document);
+  requireAdapter(codes.length <= 1, 'SPEAKING_SOURCE_CODE_AMBIGUOUS');
+  return codes[0] ?? null;
 }
 
 export function buildK67CtaEvent({ source, dispatchToken }) {
@@ -106,7 +110,7 @@ export function buildK67CtaEvent({ source, dispatchToken }) {
 
 // Adapters only report a completed effect after the invoked registrar performs readback.
 export function createK67ProductAdapters({ readDocument, readingHomework, listeningHomework,
-  readingPractice, listeningPractice, speaking, legacy }) {
+  readingPractice, listeningPractice, speaking, speakingMulti, legacy }) {
   requireAdapter([readDocument, readingHomework, listeningHomework, readingPractice, listeningPractice, speaking, legacy]
     .every(handler => typeof handler === 'function'), 'CTA_ADAPTER_MISSING');
   const absent = event => ({ documentId: event.doc_id, status: 'not_applicable' });
@@ -135,7 +139,21 @@ export function createK67ProductAdapters({ readDocument, readingHomework, listen
   }
   return {
     reading_practice: context => verified(context, 'reading_practice', readingPractice, 'READING_PRACTICE_CTA_READBACK_REQUIRED'),
-    speaking: context => marked(context, 'speaking', findK67SpeakingCode, speaking, 'SPEAKING_CTA_READBACK_REQUIRED'),
+    async speaking(context) {
+      if (context.speakingCodes?.length > 1) {
+        requireAdapter(typeof speakingMulti === 'function', 'CTA_ADAPTER_MISSING');
+        const event = buildK67CtaEvent(context);
+        await context.assertOwnership();
+        const result = await speakingMulti(event, context.speakingCodes, context);
+        requireAdapter(result?.documentId === event.doc_id && result.status === 'verified'
+          && Array.isArray(result.targets) && result.targets.length === context.speakingCodes.length
+          && context.speakingCodes.every((code, index) => result.targets[index]?.code === code),
+        'SPEAKING_CTA_READBACK_REQUIRED');
+        context.nativeReceipts?.set('speaking', result);
+        return { documentId: event.doc_id, status: 'verified' };
+      }
+      return marked(context, 'speaking', findK67SpeakingCode, speaking, 'SPEAKING_CTA_READBACK_REQUIRED');
+    },
     listening_homework: context => marked(context, 'listening_homework', findK67ListeningHomeworkCode, listeningHomework, 'LISTENING_HW_CTA_READBACK_REQUIRED'),
     reading_homework: context => marked(context, 'reading_homework', findK67ReadingHomeworkCode, readingHomework, 'READING67_CTA_READBACK_REQUIRED'),
     async legacy(context) {

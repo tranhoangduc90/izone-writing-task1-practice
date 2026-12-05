@@ -1,4 +1,5 @@
 import { findK67SpeakingCode } from './classroom-cta-adapters.js';
+import { createK67MultiSpeakingCta } from './classroom-cta-speaking-multi.js';
 
 const codes = new Set([
   '67-speaking-paraphrase', '67-speaking-lam_ro', '67-speaking-diem_giua', '67-speaking-on_tap_lam_ro_diem_giua',
@@ -155,6 +156,7 @@ export function createK67SpeakingCta({ api, docs, lockDocument, ownsScope, getSn
       await sync(scope, snapshot);
       return writeLink(event.doc_id, scope, context, document);
     },
+    multi: createK67MultiSpeakingCta({ api, docs, log, isKnownCode: code => codes.has(code) }),
     async reconcile(scope, snapshot, epoch) {
       requireSpeaking(snapshot?.courseId === scope.courseId && snapshot.courseWorkId === scope.courseWorkId
         && snapshot.assignmentCode === scope.assignmentCode, 'SPEAKING_SNAPSHOT_IDENTITY_MISMATCH');

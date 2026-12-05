@@ -3,8 +3,9 @@ import { createK67ClassroomScope } from './classroom-cta-scope.js';
 import { createReadingListening67Store } from './store.js';
 import { createClassroomCtaDocumentLock, createClassroomCtaProcessor, createClassroomCtaProducer, createK67NativeScanLock } from './classroom-cta-pipeline.js';
 import { createK67NativeStore } from './classroom-cta-native-store.js';
-import { createK67ProductAdapters, findK67ListeningHomeworkCode, findK67ReadingHomeworkCode, findK67SpeakingCode } from './classroom-cta-adapters.js';
+import { createK67ProductAdapters, findK67ListeningHomeworkCode, findK67ReadingHomeworkCode, findK67SpeakingCodes } from './classroom-cta-adapters.js';
 import { createK67SpeakingCta } from './classroom-cta-speaking.js';
+import { verifyK67MultiSpeaking } from './classroom-cta-speaking-multi.js';
 import { createK67LegacyCta } from './classroom-cta-legacy.js';
 import { createK67CtaRuntime } from './classroom-cta-runtime.js';
 import { createK67ManualDocuments } from './classroom-cta-manual.js';
@@ -65,6 +66,9 @@ export function verifyK67FinalProof(docs) {
     return proof.filter(row => {
       if (row.status === 'not_applicable') return false;
       const receipt = context.nativeReceipts.get(row.product);
+      if (row.product === 'speaking' && receipt?.targets) {
+        return !verifyK67MultiSpeaking(current, receipt.targets);
+      }
       const expected = receipt?.entryUrls ?? (receipt?.entryUrl ? [receipt.entryUrl] : []);
       if (Array.isArray(expected) && expected.length && expected.every(url => urls.has(url))) return false;
       if (['reading_practice', 'listening_practice'].includes(row.product) && receipt?.code) {
@@ -138,7 +142,7 @@ export function createK67CtaStack({ pool, getPortal, getMappings, classroomGet, 
   const adapters = createK67ProductAdapters({ readDocument: docs.read,
     readingHomework: bounded('reading_homework', readingHomework),
     listeningHomework: bounded('listening_homework', listeningHomework),
-    readingPractice, listeningPractice, speaking: speaking.event, legacy });
+    readingPractice, listeningPractice, speaking: speaking.event, speakingMulti: speaking.multi, legacy });
   const sourceKey = row => JSON.stringify([row.documentId, row.courseId, row.courseworkId, row.submissionId]);
   const producerStore = { ...store, async sourceBatch({ sources }) {
     const reused = await nativeStore.checkedUnchanged(sources);
@@ -169,11 +173,12 @@ export function createK67CtaStack({ pool, getPortal, getMappings, classroomGet, 
       if (initialDocument?.documentId !== documentId || !initialDocument.revisionId) {
         throw Object.assign(new Error('CTA_DOC_IDENTITY_MISMATCH'), { code: 'CTA_DOC_IDENTITY_MISMATCH' });
       }
-      const speakingCode = findK67SpeakingCode(initialDocument);
+      const speakingCodes = findK67SpeakingCodes(initialDocument);
+      const speakingCode = speakingCodes.length === 1 ? speakingCodes[0] : undefined;
       const speakingSnapshot = await verifyCopy({ doc_id: documentId, student_id: c.studentId, submission_id: c.submissionId,
         classroom_course_id: c.courseId, coursework_id: c.courseworkId, class_name: c.classCode }, { speakingCode });
       log({ stage: 'copy_proof', runId, executionId, outcome: speakingSnapshot ? 'shared_speaking' : 'single_copy' });
-      return { initialDocument, speakingSnapshot };
+      return { initialDocument, speakingSnapshot, speakingCodes };
     },
   });
   const runtime = createK67CtaRuntime({ nativeStore, listScope, resolveSpeakingCourse, readSpeakingScopes: speakingApi.scopes,
@@ -188,7 +193,7 @@ export function createK67CtaStack({ pool, getPortal, getMappings, classroomGet, 
       if (document?.documentId !== docId || !document.revisionId) throw Error('CTA_MANUAL_DOC_READBACK_REQUIRED');
       const units = await pool.query('SELECT DISTINCT assignment_code FROM reading_listening67.document_unit WHERE document_id=$1', [docId]);
       const codes = [findK67ReadingHomeworkCode(document, record.courseId), findK67ListeningHomeworkCode(document),
-        findK67SpeakingCode(document), ...units.rows.map(x => x.assignment_code)];
+        ...findK67SpeakingCodes(document), ...units.rows.map(x => x.assignment_code)];
       return [...new Set(codes.filter(Boolean))];
     },
   });

@@ -82,7 +82,7 @@ async function coursework(get,courseId,courseWorkId) {
   return {work,path,templates};
 }
 
-export function createPracticeCtaInventoryAdapter({name,request,docs,readOnly=true,scopes=[],excludedCourseIds=[]}) {
+export function createPracticeCtaInventoryAdapter({name,request,docs,readOnly=true,scopes=[],excludedCourseIds=[],releaseObservations}) {
   const contract=contracts[name];
   if(!contract||!readOnly||typeof request!=='function'||!docs?.read||!docs?.file)
     fail('CTA_PRACTICE_PREVIEW_CONFIG_INVALID');
@@ -97,15 +97,20 @@ export function createPracticeCtaInventoryAdapter({name,request,docs,readOnly=tr
     if(found.length!==1)fail('CTA_PRACTICE_TEMPLATE_INVALID');
     return found[0];
   }
+  async function releaseOf(work,templates){
+    return readRelease(work)??(releaseObservations
+      ?await releaseObservations.lookup({courseId:work.courseId,courseWorkId:work.id,sourceVersion:work.updateTime,templateIds:templates})
+      :null);
+  }
   return {
-    name,readOnly,scopes,excludedCourseIds,
+    name,readOnly,scopes,excludedCourseIds,observesSchedules:true,
     findCode:document=>locate(document,contract)?.code??null,
     accepts:code=>contract.code.test(code),
     async registerAssignment({courseId,courseWorkId,assignmentCode,templateDocumentId,sourceVersion,course,readClassroom}) {
       const {work,templates}=await coursework(readClassroom,courseId,courseWorkId);
       if(work.updateTime!==sourceVersion||await locateTemplate(templates,assignmentCode)!==templateDocumentId)
         fail('CTA_PRACTICE_SOURCE_CHANGED');
-      const release=readRelease(work);
+      const release=await releaseOf(work,templates);
       const input={courseId,courseWorkId,code:assignmentCode,templateDocumentId,sourceVersion,
         className:course.classroomName,classroomReleaseAt:release,checkOnly:true};
       const result=await request('/api/admin/classroom-practice/assignment',input);
@@ -123,7 +128,7 @@ export function createPracticeCtaInventoryAdapter({name,request,docs,readOnly=tr
       if(!fileId.test(documentId)||!/^[A-Za-z0-9_-]{1,200}$/.test(submissionId)||
           !/^[1-9][0-9]{0,39}$/.test(googleUserId))fail('CTA_PRACTICE_COPY_INVALID');
       const {work,path,templates}=await coursework(readClassroom,courseId,courseWorkId);
-      if(work.updateTime!==assignment.observedSourceVersion||readRelease(work)!==assignment.classroomReleaseAt||
+      if(work.updateTime!==assignment.observedSourceVersion||(await releaseOf(work,templates))!==assignment.classroomReleaseAt||
         templates.includes(documentId)||!templates.includes(assignment.templateDocumentId)||
         (work.assigneeMode==='INDIVIDUAL_STUDENTS'&&!work.individualStudentsOptions?.studentIds?.includes(googleUserId)))
         fail('CTA_PRACTICE_SOURCE_CHANGED');

@@ -28,7 +28,7 @@ function productScope(adapter) {
 }
 
 export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, adapters,
-  maxCourses = 12, maxAssignments = 12, maxCopies = 4, log = () => {}, clock = Date.now }) {
+  maxCourses = 12, maxAssignments = 12, maxCopies = 4, log = () => {}, clock = Date.now, classroomSchedules }) {
   if ((fallbackGet !== undefined && typeof fallbackGet !== 'function') ||
       ![maxCourses, maxAssignments, maxCopies].every(limit => Number.isSafeInteger(limit) && limit > 0) ||
       !Array.isArray(adapters) || !adapters.length || new Set(adapters.map(adapter => adapter.name)).size !== adapters.length)
@@ -132,6 +132,18 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, adapte
           offset.set(course.courseId, cursor + work.length);
           discover = reader.discover;
           readClassroom=reader.readClassroom;
+          if(classroomSchedules&&products.some(product=>product.observesSchedules&&product.includes(course.courseId))) {
+            try {
+              for await(const observed of reader.inventory.draftSchedules(course.courseId))
+                if(products.some(product=>product.observesSchedules&&product.includes(course.courseId,observed.courseWorkId)))
+                  await classroomSchedules.capture(observed);
+            } catch(error) {
+              const errorId=errorCode(error);
+              result.status='partial';
+              emit('automatic_classroom_release_observation',runId,{courseId:course.courseId,errorCode:errorId});
+              if(throttled(errorId))break scan;
+            }
+          }
           break;
         } catch (error) {
           const errorId = errorCode(error);

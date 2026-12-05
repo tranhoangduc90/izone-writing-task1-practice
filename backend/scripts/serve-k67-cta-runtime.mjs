@@ -8,6 +8,7 @@ import { createAutomaticClassroomCtaScan } from '../src/reading-listening67/clas
 import { createFastFoodCtaAdapter } from '../src/reading-listening67/classroom-cta-fast-food.js';
 import { createSpeakingCtaInventoryAdapter } from '../src/reading-listening67/classroom-cta-speaking-inventory.js';
 import { createNativeHomeworkCtaAdapter } from '../src/reading-listening67/classroom-cta-native-homework.js';
+import { createClassroomReleaseObservation } from '../src/reading-listening67/classroom-cta-release-observation.js';
 import { createPracticeCtaInventoryAdapter } from '../src/reading-listening67/classroom-cta-native-practice.js';
 import { createReading67GoogleDocs } from '../src/reading-listening67/web-homework-docs.js';
 import { verifyClassroomCopy } from '../src/reading-listening67/cta-confirmation-client.js';
@@ -131,14 +132,15 @@ const templateDocs={async file(id){
   const file=await templateDocs.file(id);
   return file.mimeType==='application/vnd.google-apps.document'?docs.read(id):null;
 }};
+const practiceReleaseObservation=config.practiceClassroomScheduleObservation===true?createClassroomReleaseObservation({pool}):undefined;
 for(const [name,settings,request] of [
   ['reading_practice',config.readingPractice.autoClassroom,readingPractice],
   ['listening_practice',config.listeningPractice.autoClassroom,listeningPractice],
 ]) {
-  if(settings?.enabled===true)autoAdapters.push(createPracticeCtaInventoryAdapter({...settings,name,request,docs:templateDocs}));
+  if(settings?.enabled===true)autoAdapters.push(createPracticeCtaInventoryAdapter({...settings,name,request,docs:templateDocs,releaseObservations:practiceReleaseObservation}));
 }
 const scanAutomatic = autoAdapters.length ? createAutomaticClassroomCtaScan({
-  get:classroomGet,fallbackGet:classroomFallbackGet,docs:templateDocs,adapters:autoAdapters,log,
+  get:classroomGet,fallbackGet:classroomFallbackGet,docs:templateDocs,adapters:autoAdapters,log,classroomSchedules:practiceReleaseObservation,
 }) : undefined;
 const workSignal = createK67CtaWorkSignal();
 

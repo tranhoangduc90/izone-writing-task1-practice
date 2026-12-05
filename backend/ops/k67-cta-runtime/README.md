@@ -54,3 +54,9 @@ Nếu registrar từ chối xác thực, worker giữ kết quả lỗi cho tuy�
 Chốt snapshot nguyên trạng từng workflow, revision live, queue và lease theo đúng scope. Chạy QA trên VPS2 với các registrar đúng sản phẩm, kiểm cả ACK, Google readback, lỗi một phần và quyền vào bài. Khi chuyển một lớp, khóa tuyến n8n theo lớp, chờ in-flight cũ kết thúc, đọc lại queue và receipt. Sau đó mới ghi `owner=backend` cho chính khóa Classroom/lớp với epoch mới. Với lớp có bản sao đủ điều kiện, đối chiếu một lượt định kỳ và một lần chạy tay, link và quyền đúng chủ, replay giữ nguyên revision. Mở dần từ IC2353.
 
 Quay lui bằng trạng thái `draining` và epoch tăng. Kiểm writer, job lease và nguồn đang có kết quả chưa xác định, chạy đọc lại đúng Docs trước khi giải quyết. Khôi phục tuyến n8n đã ghim cho phạm vi cần trả lại, đổi quyền về n8n và kiểm một nhịp thật. Giữ biên nhận, Docs đã gắn, lịch sử làm bài và queue. Thao tác thực tế của từng đợt lấy revision/epoch từ preflight ngay lúc thực hiện.
+
+## Đối soát bài thực chiến hẹn phát
+
+Trong QA, giới hạn cùng lớp và Coursework bằng các mục autoClassroom.scopes của Reading và Listening thực chiến. Đọc đối soát sản phẩm mặc định tắt và chưa có tuyến ghi Docs từ adapter này. Cờ practiceClassroomScheduleObservation là cờ riêng. Khi bật, sau migration 2026-12-05-cta-classroom-release-observation.sql, bộ quét lưu lịch dự kiến đã quan sát ở nháp vào kho nội bộ CTA, kể cả khi đối soát sản phẩm chỉ đọc. Giữ cờ này tắt nếu lượt chạy cần chỉ đọc cả kho nội bộ.
+
+Ngày phát dự kiến chỉ được kế thừa khi khớp lớp, bài giao, bộ mẫu và thứ tự các phiên bản Classroom. Nháp được sửa bỏ lịch thay thế mốc cũ. Cùng phiên bản với dữ liệu mâu thuẫn sẽ bỏ mốc và log để đối soát. Nếu chưa quan sát được nháp phù hợp, kết quả lịch để trống. Hạn nộp, thời lượng làm bài và thời điểm cập nhật Coursework không dùng thay lịch dự kiến.

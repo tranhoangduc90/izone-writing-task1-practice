@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { PGlite } from '@electric-sql/pglite';
 import { createPracticeCtaInventoryAdapter } from '../src/reading-listening67/classroom-cta-native-practice.js';
+import { createClassroomReleaseObservation } from '../src/reading-listening67/classroom-cta-release-observation.js';
 import { createAutomaticClassroomCtaScan } from '../src/reading-listening67/classroom-cta-automatic.js';
 
 const codes={
@@ -30,16 +33,16 @@ function doc(id,definitions=codes) {
   return {documentId:id,revisionId:'fixture-revision',tabs:[{tabProperties:{tabId:'t.0'},documentTab:{body:{content}}}]};
 }
 
-function fixture(){
+function fixture(releaseObservations){
   const state={person:{...person},work:{courseId,id:courseWorkId,state:'PUBLISHED',workType:'ASSIGNMENT',title:'Any title',
     scheduledTime:'2026-12-05T19:24:32+07:00',updateTime:sourceVersion,assigneeMode:'INDIVIDUAL_STUDENTS',
     individualStudentsOptions:{studentIds:[googleUserId]},materials:[{driveFile:{shareMode:'STUDENT_COPY',driveFile:{id:templateId}}}]},
     copy:{courseId,courseWorkId,id:submissionId,userId:googleUserId,assignmentSubmission:{
       attachments:[{driveFile:{id:docId,alternateLink:'https://docs.google.com/document/d/'+docId+'/edit'}}],
     }},hasCopy:true,fileOwner:'learner@example.test',docs:new Map([[templateId,doc(templateId)],[docId,doc(docId)]])};
-  const get=async path=>{
+  const get=async (path,params)=>{
     if(path==='courses')return {courses:[{id:courseId,name:className,courseState:'ACTIVE'}]};
-    if(path===coursePath)return {courseWork:state.work.state==='PUBLISHED'?[state.work]:[]};
+    if(path===coursePath)return {courseWork:state.work.state===params.courseWorkStates?[state.work]:[]};
     if(path===workPath)return state.work;
     if(path===workPath+'/studentSubmissions')return {studentSubmissions:state.hasCopy?[state.copy]:[]};
     if(path===workPath+'/studentSubmissions/'+submissionId)return state.copy;
@@ -49,7 +52,7 @@ function fixture(){
   const docs={read:async id=>state.docs.get(id)??null,
     file:async id=>({id,mimeType:'application/vnd.google-apps.document',owners:[{emailAddress:state.fileOwner}]})};
   const requests=[];
-  const adapters=Object.entries(codes).map(([name,code])=>createPracticeCtaInventoryAdapter({name,docs,
+  const adapters=Object.entries(codes).map(([name,code])=>createPracticeCtaInventoryAdapter({name,docs,releaseObservations,
     request:async(path,input)=>{
       assert.equal(input.code,code);
       assert.equal(path,'/api/admin/classroom-practice/assignment');
@@ -59,7 +62,7 @@ function fixture(){
     },
   }));
   const logs=[];
-  return {state,get,docs,requests,adapters,logs, scan:createAutomaticClassroomCtaScan({get,docs,adapters,log:event=>logs.push(event)})};
+  return {state,get,docs,requests,adapters,logs, scan:createAutomaticClassroomCtaScan({get,docs,adapters,classroomSchedules:releaseObservations,log:event=>logs.push(event)})};
 }
 
 test('Scheduled practice inventory reads both native editions and the personal Docs from the selected teacher account',async()=>{
@@ -107,4 +110,42 @@ test('Practice stops if the published release changes between the assignment and
     {code:'CTA_PRACTICE_SOURCE_CHANGED'});
   f.state.work.scheduledTime='invalid timestamp';
   await assert.rejects(reading.registerAssignment(scope),{code:'CTA_PRACTICE_CLASSROOM_RELEASE_INVALID'});
+});
+
+test('Observed draft schedule survives publication and stops at changed scope or conflicting snapshots',async()=>{
+  const pool=new PGlite();
+  try{
+    await pool.exec('CREATE SCHEMA reading_listening67; CREATE ROLE reading_listening67_api;');
+    await pool.exec(await readFile(new URL('../../docs/migrations/2026-12-05-cta-classroom-release-observation.sql',import.meta.url),'utf8'));
+    const observed=createClassroomReleaseObservation({pool});
+    const f=fixture(observed);
+    f.state.work.state='DRAFT';
+    assert.equal((await f.scan({runId:'draft-with-release'})).assignments,0);
+    assert.equal(f.requests.length,0);
+
+    f.state.work.state='PUBLISHED';
+    f.state.work.updateTime='2026-12-05T12:26:00.000Z';
+    delete f.state.work.scheduledTime;
+    const result=await f.scan({runId:'published-without-field'});
+    assert.equal(result.eligible,2);
+    assert.equal(result.created,0);
+    assert.equal(f.requests.every(row=>row.input.classroomReleaseAt===release),true);
+
+    const sameWork={courseId,courseWorkId,sourceVersion:f.state.work.updateTime,templateIds:[templateId]};
+    const readAgain=createClassroomReleaseObservation({pool});
+    assert.equal(await readAgain.lookup(sameWork),release);
+    assert.equal(await readAgain.lookup({...sameWork,sourceVersion}),null);
+    assert.equal(await readAgain.lookup({...sameWork,templateIds:[docId]}),null);
+    assert.equal(await readAgain.lookup({...sameWork,courseWorkId:'894050000002'}),null);
+
+    await assert.rejects(observed.capture({...sameWork,sourceVersion,scheduledAt:null}),
+      {code:'CTA_PRACTICE_DRAFT_RELEASE_CONFLICT'});
+    assert.equal(await readAgain.lookup(sameWork),null);
+
+    await observed.capture({...sameWork,scheduledAt:null});
+    await observed.capture({...sameWork,sourceVersion,scheduledAt:release});
+    assert.equal(await readAgain.lookup(sameWork),null);
+  }finally{
+    await pool.close();
+  }
 });

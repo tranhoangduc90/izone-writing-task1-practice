@@ -343,6 +343,17 @@ export function createService({store, roster, secret, clock=Date.now, leaseMs=30
     return ref=>({ref,activity:input.activity,...(writingEntry?{writingEntry:{assignmentId:writingEntry.assignmentId,contentVersion:writingEntry.contentVersion}}:{}),...(isBodyOutline(lesson)?{outlineOnly:true}:{}),handoutMode:lesson.handoutMode,...(isPrepared(lesson)?{preparationMode:lesson.preparationMode,...preparationContext(lesson)}:{}),...(isMulti(lesson)?{bodyProgress:{1:{idea2Open:false},2:{idea2Open:false}}}:{}),workflowMode:lesson.workflowMode||GUIDED,workflowVersion:1,body:lesson.body,classRef:input.classRef,studentRef:input.studentRef,responses:Object.fromEntries([...Object.values(policy.fields).flat(),...(isBodyOutline(lesson)&&!isTwoQuestionOutline(lesson)?['stance']:[])].map(k=>[k,''])),version:0,idea2Open:false,steps:Object.fromEntries(policy.order.map(k=>[k,{status:'draft',history:[],error:null}])),jobs:[],vocabulary:{},saves:{}});
   }
   const opened=current=>({session:publicSession(current),token:issue(current)});
+  // The server-to-server Writing entry has already verified the Docs owner and coursework.
+  // Keep the legacy public Lesson 3 roster and the existing student session identity intact.
+  function lesson3WritingTarget(input){
+    const lesson=lessonFor('lesson3');
+    if(!object(input)||Object.keys(input).length!==4||input.classRef!=='IC2376'||
+      input.assignmentId!=='hw-k67-fast-food-intro-1370'||!uuid.test(input.studentRef||'')||
+      !Number.isSafeInteger(input.contentVersion)||input.contentVersion<1||
+      !isBodyOutline(lesson)||isTwoQuestionOutline(lesson)||!lesson.classes?.includes(input.classRef))
+      fail('WRITING_ENTRY_REQUIRED',403);
+    return {activity:'lesson3',classRef:input.classRef,studentRef:input.studentRef};
+  }
   const api = {
     authorizeSession(ref,token) {authorize(ref,token);},
     lesson(activity='lesson5'){return publicLesson(lessonFor(activity));},
@@ -396,6 +407,33 @@ export function createService({store, roster, secret, clock=Date.now, leaseMs=30
       if(s.lesson7IdeaSource)fail('LESSON7_HOMEWORK_AUTH_REQUIRED',403);
       if(s.fashionIdeaSource)fail('LESSON9_HOMEWORK_AUTH_REQUIRED',403);
       return opened(s);
+    },
+    async openLesson3Writing(input){
+      const target=lesson3WritingTarget(input);
+      const {activity,classRef,studentRef}=target;
+      const session=await store.open(JSON.stringify([activity,classRef,studentRef]),makeSession(target,lessonFor(activity)));
+      if(session.activity!==activity||session.classRef!==classRef||session.studentRef!==studentRef||!isBodyOutline(session))
+        fail('WRITING_ENTRY_MISMATCH',409);
+      return opened(session);
+    },
+    async readLesson3WritingOutline(input){
+      const {activity,classRef,studentRef}=lesson3WritingTarget(input);
+      const session=await store.readIdentity(JSON.stringify([activity,classRef,studentRef]));
+      if(!session)fail('SESSION_NOT_FOUND',404);
+      if(session.activity!==activity||session.classRef!==classRef||session.studentRef!==studentRef||
+        !isBodyOutline(session)||!Number.isSafeInteger(session.version))fail('WRITING_ENTRY_MISMATCH',409);
+      const fields=['stance',...Object.values(workflowFor(session).fields).flat()];
+      const responses=Object.fromEntries(fields.map(field=>{
+        const value=session.responses?.[field];
+        if(typeof value!=='string'||value.length>16000)fail('WRITING_ENTRY_MISMATCH',409);
+        return [field,value];
+      }));
+      const steps=Object.fromEntries([1,2].map(body=>{
+        const key='body'+body+'_topic';
+        return [key,{status:session.steps?.[key]?.status==='passed'?'passed':'draft'}];
+      }));
+      return {activity,classRef,studentRef,version:session.version,questionHash:createHash('sha256').update(lessonFor(activity).topic).digest('hex'),
+        outlineOnly:true,approved:outlineRelation(session)==='passed',workflowMode:session.workflowMode,handoutMode:session.handoutMode,responses,steps};
     },
     async openHomeworkLesson7(input){
       const target=await lesson7Context(input);

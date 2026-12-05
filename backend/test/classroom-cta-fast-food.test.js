@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { createClassroomFastFoodScan } from '../src/reading-listening67/classroom-cta-fast-food.js';
+import { createAutomaticClassroomCtaScan } from '../src/reading-listening67/classroom-cta-automatic.js';
+import { createNativeHomeworkCtaAdapter } from '../src/reading-listening67/classroom-cta-native-homework.js';
+import { createClassroomFastFoodScan,createFastFoodCtaAdapter } from '../src/reading-listening67/classroom-cta-fast-food.js';
 
 const courseId = '100', courseWorkId = '200';
 const template = 'fixture_fast_food_template_long';
@@ -147,4 +149,58 @@ test('excludes sandbox courses before reading any coursework and refuses a confl
   assert.throws(() => createClassroomFastFoodScan({ ...f,
     scopes: [{ courseId, courseWorkId }], excludedCourseIds: [courseId], readOnly: false,
   }), /CTA_FAST_FOOD_SCOPE_INVALID/);
+});
+
+test('automatic scan shares Classroom discovery while keeping product flags and receipts distinct', async () => {
+  const f=fixture(), requests=[], events=[];
+  f.makeCopy();
+  const code='67-reading-homework-butterflies-britain-tfng', version='fixture-reading-v1';
+  const request=async(path,body,search)=>{
+    requests.push({path,body,search});
+    if(path.endsWith('/classroom-assignment')){
+      return {ok:true,className,courseId,courseWorkId,code,version,templateDocumentId:template,
+        status:'registered',created:false};
+    }
+    const url=new URL('https://pages.example.test/reading/?classroomHomework=1');
+    for(const [key,value] of Object.entries({documentId:copy,assignmentCode:code,contentVersion:version}))
+      url.searchParams.set(key,value);
+    return {ok:true,status:'verified',entryUrl:url.href,documentId:copy,assignmentCode:code,version};
+  };
+  const reading=createNativeHomeworkCtaAdapter({name:'reading_homework',request,
+    settings:{readOnly:false,scopes:[{courseId,courseWorkId}],lessons:[{code,route:'/lesson12'}]}});
+  const docs={async read(id){
+    const doc=await f.docs.read(id), content=doc.tabs?.[0]?.documentTab?.body?.content||doc.body.content;
+    content.push({paragraph:{elements:[{textRun:{content:code+'\n'}}]}});
+    return doc;
+  }};
+  let classrooms=0, submissions=0;
+  const get=async(...args)=>{
+    if(args[0]==='courses')classrooms++;
+    if(args[0].endsWith('/studentSubmissions'))submissions++;
+    return f.get(...args);
+  };
+  const fastFood=createFastFoodCtaAdapter({submit:f.submit,readOnly:true});
+  const scan=createAutomaticClassroomCtaScan({get,docs,adapters:[fastFood,reading],log:row=>events.push(row)});
+  const totals=await scan({runId:'combined-homework-fixture'});
+  assert.equal(totals.status,'done', JSON.stringify(events));
+  assert.equal(totals.assignments,2);
+  assert.equal(totals.verified,1);
+  assert.equal(classrooms,1);
+  assert.equal(submissions,1);
+  assert.equal(requests.length,2);
+  assert.equal(f.calls.length,1);
+  assert.equal(f.calls[0].readOnly,true);
+  assert.deepEqual(requests[0],{
+    path:'/api/reading-skills67/lesson12/admin/classroom-assignment',search:undefined,
+    body:{classroom_course_id:courseId,coursework_id:courseWorkId,source_version:sourceVersion},
+  });
+  assert.deepEqual(requests[1].body,{doc_id:copy,classroom_course_id:courseId,coursework_id:courseWorkId,
+    submission_id:'submission',student_id:'300'});
+  assert.ok(events.some(e=>e.product==='reading_homework'&&e.assignmentCode===code&&e.status==='verified'));
+  const wrongAdapter=createNativeHomeworkCtaAdapter({name:'reading_homework',
+    request:async (...args)=>({...await request(...args),version:'other-release'}),
+    settings:{readOnly:false,scopes:[{courseId,courseWorkId}],lessons:[{code,route:'/lesson12'}]}});
+  const rejected=await createAutomaticClassroomCtaScan({get,docs,adapters:[wrongAdapter]})({runId:'rejected-release'});
+  assert.equal(rejected.status,'partial');
+  assert.equal(rejected.verified,0);
 });

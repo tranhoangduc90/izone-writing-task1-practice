@@ -55,8 +55,12 @@ export function findFastFoodHomeworkCode(document) {
   return exclusiveMarker(documentParagraphs(document), ['hw-writing-67-fast-food'], 'WRITING_FAST_FOOD_CTA_CODE_AMBIGUOUS');
 }
 
+export function findReadingHomeworkCode(document) {
+  return exclusiveMarker(documentParagraphs(document), readingCodes, 'READING67_CTA_CODE_AMBIGUOUS');
+}
+
 export function findK67ReadingHomeworkCode(document, courseId) {
-  const code = exclusiveMarker(documentParagraphs(document), readingCodes, 'READING67_CTA_CODE_AMBIGUOUS');
+  const code = findReadingHomeworkCode(document);
   return code === readingLegacyCode && courseId !== '826336470852' ? null : code;
 }
 

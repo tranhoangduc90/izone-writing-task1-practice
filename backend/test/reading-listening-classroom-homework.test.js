@@ -1,0 +1,208 @@
+import assert from 'node:assert/strict';
+import express from 'express';
+import request from 'supertest';
+import {readFile} from 'node:fs/promises';
+import test from 'node:test';
+import {PGlite} from '@electric-sql/pglite';
+import {createClassroomHomeworkSource} from '../src/reading-listening67/web-classroom-homework-source.js';
+import {createClassroomHomework} from '../src/reading-listening67/web-classroom-homework.js';
+import {createReading67Homework} from '../src/reading-listening67/web-homework.js';
+import {locateReading67Homework, planReading67HomeworkWrite} from '../src/reading-listening67/web-homework-docs.js';
+import {waitForReading67Cta} from '../src/reading-listening67/web-homework-cta.js';
+import {createReading67WebRouter} from '../src/reading-listening67/web-routes.js';
+import {createListeningHomeworkApp} from '../src/listening-homework67/app.js';
+import {memoryDocs} from '../test-support/reading67-memory-docs.js';
+
+const code = '67-reading-materials-beyond-concrete-matching-information-nen-cap-1';
+const metadata = {code, version:'fixture-v3', homeworkLesson: 10};
+const ids = {course:'123456789012', subject:'100000000000000000001', other:'100000000000000000002',
+  work:'223456789012', next:'323456789012', template:'example-template-only-123', doc:'example-first-copy-123456',
+  second:'example-second-copy-12345', submission:'submission-1', newSubmission:'submission-2'};
+const sourceVersion = '2026-12-05T02:00:00.000Z';
+const email = 'learner@example.test';
+
+function classroom(docs) {
+  const settings = {approved:false, state:'PUBLISHED', active:true, copy:true, shared:false,
+    ambiguous:false, owner:email, time:sourceVersion};
+  const initial = {classroom_course_id:ids.course, coursework_id:ids.work, source_version:sourceVersion};
+  const first = {classroom_course_id:ids.course, coursework_id:ids.work,
+    submission_id:ids.submission, doc_id:ids.doc, student_id:ids.subject};
+  const second = {...first, coursework_id:ids.next, submission_id:ids.newSubmission, doc_id:ids.second};
+  const responses = async url => {
+    const p = new URL(url).pathname.split('/');
+    const id=p.at(-1);
+    if (p.includes('files')) return Response.json({
+      id, mimeType:'application/vnd.google-apps.document', owners:[{emailAddress:settings.owner}],
+    });
+    if (p.includes('studentSubmissions')) {
+      const original = id===ids.submission ? first : second;
+      const attachment = settings.shared ? ids.template : original.doc_id;
+      return Response.json({id, courseId:ids.course, courseWorkId:original.coursework_id, userId:ids.subject,
+        assignmentSubmission:{attachments:settings.copy ? [{driveFile:{id:attachment}}] : []}});
+    }
+    if(p.includes('courseWork')) {
+      const materialIds = settings.ambiguous ? [ids.template,'another-native-template-123'] : [ids.template];
+      return Response.json({id, courseId:ids.course, state:settings.state, workType:'ASSIGNMENT',
+        updateTime:settings.time, materials:materialIds.map(id=>({driveFile:{shareMode:'STUDENT_COPY',driveFile:{id}}}))});
+    }
+    if(p.includes('students')) return Response.json({courseId:ids.course, userId:id,
+      profile:{id, name:{fullName:'Học viên thử'}, emailAddress:email}});
+    return Response.json({id:ids.course, name:'Lớp ngoài K67', courseState:settings.active?'ACTIVE':'ARCHIVED'});
+  };
+  const source=createClassroomHomeworkSource({auth:{getAccessToken:async()=> 'fixture'},docs,
+    locate:locateReading67Homework,metadata,assertUnmapped:async()=>!settings.approved,fetcher:responses});
+  return {source,settings,initial,first,second};
+}
+
+const rejected = code => ({code});
+
+test('Classroom source pins the exact personal copy and eligibility to the live assignment', async () => {
+  const f=classroom(memoryDocs(code));
+  assert.equal((await f.source.inspectAssignment(f.initial)).templateDocumentId,ids.template);
+  const {target,scope}=await f.source.attest(f.first);
+  assert.equal(target.tabId,'child');
+  assert.equal(scope.version,metadata.version);
+  assert.equal(scope.ownerId,(await f.source.attest(f.second)).scope.ownerId);
+  assert.notEqual(scope.courseId,(await f.source.attest(f.second)).scope.courseId);
+  await assert.rejects(f.source.attest({...f.first,student_id:ids.other}),rejected('DOCUMENT_OWNER_MISMATCH'));
+  await assert.rejects(f.source.attest({...f.first,doc_id:ids.second}),rejected('DOCUMENT_OWNER_MISMATCH'));
+  await assert.rejects(f.source.verify(target,{sub:ids.subject,email:'another@example.test',email_verified:true}),
+    rejected('DOCUMENT_OWNER_MISMATCH'));
+  f.settings.owner='another@example.test';
+  await assert.rejects(f.source.attest(f.first),rejected('DOCUMENT_OWNER_MISMATCH'));
+  f.settings.owner=email;
+  f.settings.copy=false;
+  await assert.rejects(f.source.attest(f.first),rejected('DOCUMENT_OWNER_MISMATCH'));
+  f.settings.copy=true;
+  assert.equal((await f.source.attest(f.first)).target.documentId,ids.doc);
+  f.settings.shared=true;
+  await assert.rejects(f.source.attest({...f.first,doc_id:ids.template}),rejected('DOCUMENT_OWNER_MISMATCH'));
+  f.settings.shared=false;
+  f.settings.ambiguous=true;
+  await assert.rejects(f.source.inspectAssignment(f.initial),rejected('DOC_CODE_MISMATCH'));
+  f.settings.ambiguous=false;
+  f.settings.time='2026-12-05T02:01:00.000Z';
+  await assert.rejects(f.source.inspectAssignment(f.initial),rejected('DOC_TARGET_CHANGED'));
+  f.settings.time=sourceVersion;
+  f.settings.state='DRAFT';
+  await assert.rejects(f.source.inspectAssignment(f.initial),rejected('DOC_TARGET_CHANGED'));
+  f.settings.state='PUBLISHED';
+  f.settings.active=false;
+  await assert.rejects(f.source.inspectAssignment(f.initial),rejected('DOC_TARGET_CHANGED'));
+  f.settings.active=true;
+  f.settings.approved=true;
+  await assert.rejects(f.source.attest(f.first),rejected('CLASSROOM_HOMEWORK_REQUIRES_ERP_REVIEW'));
+});
+
+test('Native Homework isolates repeated assignments and verifies a lost Docs acknowledgement before opening', async t => {
+  const db=new PGlite();t.after(()=>db.close());
+  for(const name of ['web','homework']){
+    const sql=await readFile(new URL('../../docs/migrations/2026-10-22-reading67-'+name+'.sql',import.meta.url),'utf8');
+    await db.exec(sql);
+  }
+  await db.exec(await readFile(new URL('../ops/reading-listening67/classroom-homework.sql',import.meta.url),'utf8'));
+  const docs=memoryDocs(code),f=classroom(docs);
+  const claims=new Map();
+  const native=createClassroomHomework({db,source:f.source,metadata,verifyGoogle:async key=>{
+    if(!claims.has(key))throw Error('invalid token');return claims.get(key);
+  }});
+  const owner={verify:native.verify,resolve:(_scope,target)=>native.verify(target)};
+  const homework=createReading67Homework({db,metadata,owner,docs,classroomHomework:native,pageBase:'https://pages.example.test/reading/'});
+  const acknowledge=async event=>{
+    const {target,scope}=await native.bindCopy(event,homework.register);
+    return waitForReading67Cta({scope,event,tabId:target.tabId,homework,metadata,docs,
+      planWrite:planReading67HomeworkWrite,waitMs:1500,sleep:()=>homework.once()});
+  };
+  const api=express();
+  const key='fixture-cta-admin-012345678901234567890123456789';
+  api.use(createReading67WebRouter({content:{...metadata,title:'Reading Homework'},homework,classroomHomework:native,
+    identity:{},adminKey:key,registerClassroomCopy:acknowledge,
+    authenticate:async()=>({ownerId:'legacy',courseId:'87',name:'Legacy'}),store:{},grader:{pins:{}}}));
+  const client=request(api);
+  const post=path=>client.post(path).set('Authorization','Bearer '+key);
+  await client.post('/admin/classroom-assignment').send(f.initial).expect(401);
+  await post('/admin/classroom-assignment').send({...f.initial,check_only:true}).expect(200)
+    .expect(r=>assert.equal(r.body.status,'eligible'));
+  const count=async table=>Number((await db.query('SELECT count(*) n FROM reading_listening67.'+table)).rows[0].n);
+  assert.equal((await native.registerAssignment({...f.initial,check_only:true})).status,'eligible');
+  assert.equal(await count('web_classroom_homework_assignment'),0);
+  await native.bindCopy({...f.first,check_only:true},()=>assert.fail('Dry run wrote'));
+  assert.equal(await count('web_homework_binding'),0);
+  const results=await Promise.all([native.registerAssignment(f.initial),native.registerAssignment(f.initial)]);
+  assert.deepEqual(results.map(row=>row.created).sort(),[false,true]);
+  await native.registerAssignment({...f.initial,coursework_id:ids.next});
+  assert.equal(await count('web_classroom_homework_assignment'),2);
+  const bound=await native.bindCopy(f.first,homework.register);
+  assert.equal(await native.entry(ids.doc),null);
+  const firstBefore=structuredClone(docs.get(ids.doc).chars);
+  docs.loseNextAck();
+  assert.equal(await homework.once(),true);
+  assert.equal(await native.entry(ids.doc),null);
+  await db.query('UPDATE reading_listening67.web_homework_job SET available_at=now()');
+  assert.equal(await homework.once(),true);
+  const receipt=await acknowledge(f.first);
+  assert.equal(receipt.status,'verified');
+  assert.equal(docs.get(ids.doc).cta.link.url,receipt.entryUrl);
+  assert.equal(new URL(receipt.entryUrl).searchParams.get('classroomHomework'),'1');
+  assert.equal(new URL(receipt.entryUrl).searchParams.get('contentVersion'),metadata.version);
+  assert.deepEqual(docs.get(ids.doc).chars,firstBefore);
+  assert.equal(docs.calls.write,1);
+  assert.deepEqual(docs.get(ids.doc).ctaEnd,{});
+  assert.equal((await acknowledge(f.second)).status,'verified');
+  assert.equal(await homework.once(),false);
+  assert.equal((await acknowledge(f.first)).status,'verified');
+  assert.equal(docs.calls.write,2);
+  assert.equal(await count('web_homework_binding'),2);
+  assert.equal(await count('web_homework_job'),2);
+  const entry=await native.entry(ids.doc);
+  assert.deepEqual(entry,{documentId:ids.doc,assignmentCode:code,version:metadata.version,classroomHomework:true});
+  const challenge=await client.post('/student/classroom/challenge').send({documentId:ids.doc}).expect(200);
+  const proof=challenge.body;
+  const simultaneous=await native.challenge(ids.doc);
+  assert.notEqual(simultaneous.nonce,proof.nonce);
+  claims.set('wrong',{nonce:proof.nonce,sub:ids.other,email,email_verified:true});
+  await assert.rejects(native.login(ids.doc,'wrong'),rejected('GOOGLE_IDENTITY_INVALID'));
+  claims.set('right-token-fixture',{nonce:proof.nonce,sub:ids.subject,email,email_verified:true});
+  const login=(await client.post('/student/classroom/login')
+    .send({documentId:ids.doc,credential:'right-token-fixture'}).expect(200)).body;
+  assert.equal(login.identity.ownerId,bound.scope.ownerId);
+  assert.equal(login.identity.name,'Học viên thử');
+  assert.equal(login.identity.erpId,null);
+  await assert.rejects(native.login(ids.doc,'right-token-fixture'),rejected('GOOGLE_IDENTITY_INVALID'));
+  await client.get('/lesson').set('X-Reading-Homework-Document',ids.doc).expect(401);
+  await client.get('/lesson').set('X-Reading-Homework-Document',ids.doc).set('Authorization','Bearer '+login.token)
+    .expect(200).expect(r=>assert.equal(r.body.identity.name,'Học viên thử'));
+  await client.get('/lesson').set('X-Reading-Homework-Document',ids.second).set('Authorization','Bearer '+login.token).expect(401);
+  const req={headers:{authorization:'Bearer '+login.token}};
+  assert.equal((await native.authenticate(req,ids.doc)).courseId,bound.scope.courseId);
+  assert.equal(await native.authenticate(req,ids.second),null);
+  f.settings.approved=true;
+  await assert.rejects(native.authenticate(req,ids.doc),rejected('CLASSROOM_HOMEWORK_REQUIRES_ERP_REVIEW'));
+  await native.logout(req);
+  assert.equal(await native.authenticate(req,ids.doc),null);
+});
+
+test('Listening audio uses the same native Classroom session and exact Docs scope', async () => {
+  const recording={id:'fixture-horton-castle',url:'https://audio.example.test/horton.mp3'};
+  const lesson={code:'67-listening-horton-castle',version:'fixture-v1',audioId:recording.id,
+    items:[{id:'D1',core:'QA',answer:'fixture',units:[{id:'u1'}]}]};
+  const token='fixture-classroom-audio-token';
+  const classroomHomework={
+    async authenticate(q,docId){
+      if(q.headers.authorization==='Bearer '+token&&docId===ids.doc)return {ownerId:'qa',classroomHomework:true};
+      return null;
+    },
+    async entry(docId){return [ids.doc,ids.second].includes(docId)?{documentId:docId}:null;},
+  };
+  const identity={authenticate:async()=>({ownerId:'legacy',courseId:'87'})};
+  const {app}=createListeningHomeworkApp({db:{},lesson,identity,homeworkRuntime:{classroomHomework},
+    audio:recording,origins:[],studentsOpen:true});
+  const client=request(app);
+  const route='/api/listening-homework67/audio';
+  await client.get(route).expect(200);
+  await client.get(route).set('X-Reading-Homework-Document',ids.doc).expect(401);
+  await client.get(route).set('Authorization','Bearer '+token)
+    .set('X-Reading-Homework-Document',ids.second).expect(401);
+  await client.get(route).set('Authorization','Bearer '+token)
+    .set('X-Reading-Homework-Document',ids.doc).expect(200).expect(r=>assert.equal(r.body.audio.id,recording.id));
+});

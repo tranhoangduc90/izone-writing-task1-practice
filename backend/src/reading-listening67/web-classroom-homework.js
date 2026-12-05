@@ -1,0 +1,161 @@
+import {randomBytes} from 'node:crypto';
+import {sha256, WebGradingError} from './web-grader.js';
+import {isClassroomHomeworkScope} from './web-classroom-homework-source.js';
+
+const fail = (code, status = 409) => { throw new WebGradingError(code, status); };
+const validDocId = value => typeof value === 'string' && /^[A-Za-z0-9_-]{20,200}$/.test(value);
+const bearer = request => /^Bearer ([\w-]{43})$/.exec(request.headers.authorization || '')?.[1];
+const nonce = () => randomBytes(32).toString('base64url');
+const scopedBinding = "b.target->>'sourceMode'='classroom_homework'";
+const verifiedJob = "j.binding_id=b.id AND j.kind='cta' AND j.sequence=0 AND j.status='verified'";
+const assignmentTable = 'reading_listening67.web_classroom_homework_assignment';
+const challengeTable = 'reading_listening67.web_classroom_homework_challenge';
+const sessionTable = 'reading_listening67.web_classroom_homework_session';
+const bindingTable = 'reading_listening67.web_homework_binding';
+const jobTable = 'reading_listening67.web_homework_job';
+
+export function createClassroomHomework({db, source, metadata, verifyGoogle, clock = Date.now, log = () => {}}) {
+  async function registration(target) {
+    const {rows} = await db.query(
+      'SELECT content_version,template_document_id FROM ' + assignmentTable +
+      ' WHERE course_id=$1 AND coursework_id=$2 AND assignment_code=$3',
+      [target.courseId, target.courseWorkId, target.code],
+    );
+    if (!rows.length) return false;
+    if (rows[0].content_version !== target.version || rows[0].template_document_id !== target.templateDocumentId)
+      fail('DOC_TARGET_CHANGED');
+    return true;
+  }
+
+  async function registerAssignment(event) {
+    const candidate = await source.inspectAssignment(event);
+    if (await registration(candidate)) return {status: 'registered', created: false, ...candidate};
+    if (event.check_only) return {status: 'eligible', created: false, ...candidate};
+    const written = await db.query(
+      'INSERT INTO ' + assignmentTable +
+      ' (course_id,coursework_id,assignment_code,content_version,template_document_id,source_version)' +
+      ' VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING RETURNING course_id',
+      [candidate.courseId, candidate.courseWorkId, candidate.code, candidate.version,
+        candidate.templateDocumentId, event.source_version],
+    );
+    // Re-read both values, including when another writer won the unique key.
+    if (!await registration(candidate)) fail('CLASSROOM_HOMEWORK_REGISTRATION_UNAVAILABLE', 503);
+    const created=written.rows.length===1;
+    if(created)log({event:'classroom_homework_assignment_registered',courseId:candidate.courseId,
+      courseworkId:candidate.courseWorkId,assignmentCode:candidate.code,version:candidate.version});
+    return {status: 'registered', created, ...candidate};
+  }
+
+  async function requireRegistration(target) {
+    if (!await registration(target)) fail('DOC_TARGET_CHANGED');
+    return target;
+  }
+
+  async function bindCopy(event, register) {
+    const {target, scope} = await source.attest(event);
+    if (!await registration(target) && !event.check_only) fail('DOC_TARGET_CHANGED');
+    const existing = await db.query(
+      'SELECT owner_id,course_id FROM ' + bindingTable +
+      " WHERE assignment_code=$1 AND content_version=$2 AND target->>'documentId'=$3",
+      [scope.code, scope.version, target.documentId],
+    );
+    if (existing.rows.some(row => row.owner_id !== scope.ownerId || row.course_id !== scope.courseId))
+      fail('DOC_TARGET_CHANGED');
+    if (!event.check_only) await register(scope, target);
+    return {target, scope};
+  }
+
+  async function binding(documentId, ready = false, tx = db) {
+    if (!validDocId(documentId)) fail('HOMEWORK_ENTRY_NOT_FOUND', 404);
+    const {rows} = await tx.query(
+      'SELECT b.id,b.target FROM ' + bindingTable + ' b WHERE ' + scopedBinding +
+      " AND b.assignment_code=$1 AND b.content_version=$2 AND b.target->>'documentId'=$3" +
+      (ready ? ' AND EXISTS(SELECT 1 FROM ' + jobTable + ' j WHERE ' + verifiedJob + ')' : ''),
+      [metadata.code, metadata.version, documentId],
+    );
+    return rows[0] || null;
+  }
+
+  async function entry(documentId) {
+    if (!await binding(documentId, true)) return null;
+    return {documentId, assignmentCode: metadata.code, version: metadata.version, classroomHomework: true};
+  }
+
+  async function challenge(documentId) {
+    const row = await binding(documentId, true);
+    if (!row) fail('HOMEWORK_ENTRY_NOT_FOUND', 404);
+    await source.assertCourseUnmapped(row.target.courseId);
+    const value = nonce(), now = clock();
+    await db.transaction(async tx => {
+      await tx.query('DELETE FROM ' + challengeTable + ' WHERE binding_id=$1 AND expires_at<=$2',
+        [row.id, new Date(now).toISOString()]);
+      await tx.query('INSERT INTO ' + challengeTable + ' (binding_id,nonce_hash,expires_at) VALUES($1,$2,$3)',
+        [row.id, sha256(value), new Date(now + 300000).toISOString()]);
+    });
+    return {nonce: value};
+  }
+
+  async function login(documentId, credential) {
+    const row = await binding(documentId, true);
+    if (!row) fail('HOMEWORK_ENTRY_NOT_FOUND', 404);
+    let account;
+    try { account = await verifyGoogle(credential); }
+    catch { fail('GOOGLE_IDENTITY_INVALID', 401); }
+    if (!account || !/^[\w-]{43}$/.test(account.nonce || '') || account.sub !== row.target.googleUserId ||
+        account.email_verified !== true) fail('GOOGLE_IDENTITY_INVALID', 401);
+    const {student} = await source.verify(row.target, account);
+    const now = clock(), token = nonce();
+    await db.transaction(async tx => {
+      const claimed = await tx.query(
+        'DELETE FROM ' + challengeTable + ' WHERE binding_id=$1 AND nonce_hash=$2 AND expires_at>$3 RETURNING binding_id',
+        [row.id, sha256(account.nonce), new Date(now).toISOString()],
+      );
+      if (!claimed.rows.length) fail('GOOGLE_IDENTITY_INVALID', 401);
+      const current = await binding(documentId, true, tx);
+      if (current?.id !== row.id || Object.entries(row.target).some(([key, value]) => current.target[key] !== value))
+        fail('DOC_TARGET_CHANGED');
+      await tx.query('DELETE FROM ' + sessionTable + ' WHERE expires_at<=$1', [new Date(now).toISOString()]);
+      await tx.query('INSERT INTO ' + sessionTable + ' VALUES($1,$2,$3)',
+        [sha256(token), row.id, new Date(now + 3600000).toISOString()]);
+    });
+    log({event:'classroom_homework_student_verified',courseId:row.target.courseId,courseworkId:row.target.courseWorkId,
+      assignmentCode:metadata.code,version:metadata.version,bindingId:row.id});
+    return {ok: true, token, identity: {...student, classroomHomework: true}};
+  }
+
+  async function authenticate(request, documentId, {describe = false} = {}) {
+    const token = bearer(request);
+    if (!token || !validDocId(documentId)) return null;
+    const {rows} = await db.query(
+      'SELECT b.target FROM ' + sessionTable + ' s JOIN ' + bindingTable + ' b ON b.id=s.binding_id' +
+      " WHERE s.token_hash=$1 AND s.expires_at>$2 AND b.target->>'documentId'=$3 AND " + scopedBinding +
+      ' AND b.assignment_code=$4 AND b.content_version=$5 AND EXISTS(SELECT 1 FROM ' + jobTable + ' j WHERE ' + verifiedJob + ')',
+      [sha256(token), new Date(clock()).toISOString(), documentId, metadata.code, metadata.version],
+    );
+    const target = rows[0]?.target;
+    if (!target) return null;
+    if (describe) return {...(await source.verify(target)).student, classroomHomework: true};
+    await source.assertCourseUnmapped(target.courseId);
+    return {ownerId: target.studentRef, courseId: target.classId, erpId: null, classroomHomework: true};
+  }
+
+  async function logout(request) {
+    const token = bearer(request);
+    if (token) await db.query('DELETE FROM ' + sessionTable + ' WHERE token_hash=$1', [sha256(token)]);
+  }
+
+  return {
+    registerAssignment, bindCopy, entry, challenge, login, authenticate, logout,
+    isScope: isClassroomHomeworkScope,
+    async verify(target) { return requireRegistration((await source.verify(target)).target); },
+    url(base, target) {
+      if (target?.sourceMode !== 'classroom_homework') return null;
+      const url = new URL(base);
+      url.searchParams.set('mode', 'student');
+      url.searchParams.set('documentId', target.documentId);
+      url.searchParams.set('classroomHomework', '1');
+      url.searchParams.set('contentVersion', target.version);
+      return url.href;
+    },
+  };
+}

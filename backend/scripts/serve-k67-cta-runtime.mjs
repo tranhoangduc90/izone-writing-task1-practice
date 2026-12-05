@@ -4,7 +4,9 @@ import { Pool } from 'pg';
 import { createClassroomReadOnlyClient } from '../src/reading-listening67/classroom-cta-google.js';
 import { createK67InternalClient, createK67MappingReader, createK67PortalClient, createK67SpeakingClient, createK67WritingSocketClient } from '../src/reading-listening67/classroom-cta-clients.js';
 import { createK67CtaStack } from '../src/reading-listening67/classroom-cta-stack.js';
-import { createClassroomFastFoodScan } from '../src/reading-listening67/classroom-cta-fast-food.js';
+import { createAutomaticClassroomCtaScan } from '../src/reading-listening67/classroom-cta-automatic.js';
+import { createFastFoodCtaAdapter } from '../src/reading-listening67/classroom-cta-fast-food.js';
+import { createNativeHomeworkCtaAdapter } from '../src/reading-listening67/classroom-cta-native-homework.js';
 import { createReading67GoogleDocs } from '../src/reading-listening67/web-homework-docs.js';
 import { verifyClassroomCopy } from '../src/reading-listening67/cta-confirmation-client.js';
 import { createK67CtaHttp, createK67CtaWorkSignal, startK67CtaLoops } from '../src/reading-listening67/classroom-cta-http.js';
@@ -95,9 +97,32 @@ if (autoFastFood && (!writingSubmit || !Array.isArray(autoFastFood.scopes) ||
     (!autoFastFood.scopes.length && autoFastFood.writeAllScopes !== true)))) {
   throw Error('CTA_FAST_FOOD_CONFIGURATION_INVALID');
 }
-const scanAutomatic = autoFastFood ? createClassroomFastFoodScan({
-  get: classroomGet, fallbackGet: classroomFallbackGet, docs, submit: writingSubmit,
-  readOnly: autoFastFood.readOnly, scopes: autoFastFood.scopes, excludedCourseIds: autoFastFood.excludedCourseIds, log,
+const autoAdapters=[];
+if (autoFastFood) autoAdapters.push(createFastFoodCtaAdapter({...autoFastFood,submit:writingSubmit}));
+for (const [name,settings,request] of [
+  ['reading_homework',config.readingHomework.autoClassroom,readingHomework],
+  ['listening_homework',config.listeningHomework.autoClassroom,listeningHomework],
+]) {
+  if (settings?.enabled===true) autoAdapters.push(createNativeHomeworkCtaAdapter({name,request,settings}));
+}
+
+const templateDocs={async read(id){
+  const credential=await auth.getAccessToken();
+  const uri='https://www.googleapis.com/drive/v3/files/'+encodeURIComponent(id)+'?fields=id,mimeType,trashed&supportsAllDrives=true';
+  const response=await traceGoogle(uri,{
+    headers:{authorization:'Bearer '+credential.token},signal:AbortSignal.timeout(5000),
+  });
+  if(!response.ok) {
+    const code='CTA_TEMPLATE_HTTP_'+response.status;
+    throw Object.assign(Error(code),{code});
+  }
+  const file=await response.json();
+  if(file.id!==id || file.trashed===true)
+    throw Object.assign(Error('CTA_DOC_IDENTITY_MISMATCH'),{code:'CTA_DOC_IDENTITY_MISMATCH'});
+  return file.mimeType==='application/vnd.google-apps.document' ? docs.read(id) : null;
+}};
+const scanAutomatic = autoAdapters.length ? createAutomaticClassroomCtaScan({
+  get:classroomGet,fallbackGet:classroomFallbackGet,docs:templateDocs,adapters:autoAdapters,log,
 }) : undefined;
 const workSignal = createK67CtaWorkSignal();
 

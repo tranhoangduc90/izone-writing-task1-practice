@@ -151,13 +151,18 @@ export function createClassroomCtaProcessor({ store, adapters, verifyProof, owns
         if (prepared) {
           context.initialDocument = prepared.initialDocument;
           context.speakingSnapshot = prepared.speakingSnapshot;
+          context.speakingCodes = prepared.speakingCodes;
         }
       } catch (error) {
         failure = errorCode(error, 'CTA_COPY_PROOF_FAILED');
         unsafeToContinue = true;
         log({ stage: 'copy_proof', runId, executionId, sourceTag, outcome: 'error', errorCode: failure });
       }
-      for (const product of failure ? [] : products) {
+      // Multi-CTA Speaking writes last. A conflict or unknown write outcome on
+      // a Speaking label cannot interrupt independent Listening writes/readback.
+      const order = context.speakingCodes?.length > 1
+        ? [...products.filter(product => product !== 'speaking'), 'speaking'] : products;
+      for (const product of failure ? [] : order) {
         const started = performance.now();
         await context.assertOwnership();
         if (product === 'legacy' && rejected.has('reading_practice')) {

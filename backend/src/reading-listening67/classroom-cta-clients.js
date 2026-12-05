@@ -16,7 +16,7 @@ export function createK67InternalClient({ origin, token, credentialHeader = 'aut
     && ['authorization', 'x-speaking-worker-secret', 'x-reading-admin', 'x-listening-admin',
       'x-homework-cta-key', 'x-api-key', 'x-metabase-session'].includes(credentialHeader),
   'CTA_NATIVE_HTTP_CONFIGURATION_INVALID');
-  return async (path, body, search) => {
+  return async (path, body, search, { sendCredential = true } = {}) => {
     requireClient(typeof path === 'string' && /^\/[A-Za-z0-9_/-]+$/.test(path) && !path.startsWith('//'), 'CTA_NATIVE_PATH_INVALID');
     const target = new URL(root.pathname.replace(/\/$/, '') + path, root.origin);
     if (search) target.search = new URLSearchParams(search);
@@ -26,7 +26,7 @@ export function createK67InternalClient({ origin, token, credentialHeader = 'aut
       onRequest({ path, method });
       response = await fetcher(target.href, {
         method, redirect: 'error', signal: AbortSignal.timeout(26_000),
-        headers: { [credentialHeader]: credentialHeader === 'authorization' ? 'Bearer ' + token : token,
+        headers: { ...(sendCredential ? { [credentialHeader]: credentialHeader === 'authorization' ? 'Bearer ' + token : token } : {}),
           ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       });
@@ -130,6 +130,12 @@ export function createK67SpeakingClient(request) {
   }
   return {
     scopes: () => request(prefix + 'assignments/scopes'),
+    async roster(input) {
+      const path = officialSpeakingPath + '-independent/assignment/roster';
+      const payload = await request(path, input, undefined, { sendCredential: false });
+      requireClient(payload?.ok === true && payload.assignment, 'SPEAKING_MULTI_ROSTER_INVALID');
+      return payload.assignment;
+    },
     register: input => result('assignments/register', input),
     sync: input => result('classroom-copies/sync', input),
     plan: input => result('classroom-copies/plan', input, 'plan'),

@@ -10,6 +10,16 @@ const listeningCodes = [
   '67-listening-scandinavian-studies', '67-listening-horton-castle', '67-listening-origami',
   '67-listening-natural-dyes', '67-listening-paper-on-public-libraries',
 ];
+export const writingIdeasCodes = Object.freeze([
+  'hw-writing-67-idea-mua-sam-khong-can-thiet',
+  'hw-writing-67-idea-truy-cap-trao-doi-thong-tin',
+  'hw-writing-67-idea-fashion',
+]);
+export const classroomWritingCodes = Object.freeze([...writingIdeasCodes,
+  'hw-writing-67-than-bai-mua-sam-khong-can-thiet',
+  'hw-writing-67-handout-lesson-7',
+  'hw-writing-67-handout-lesson-9',
+]);
 const listeningAnchor = 'NHẤN VÀO ĐÂY ĐỂ LUYỆN TẬP LISTENING';
 
 function requireAdapter(condition, code) {
@@ -53,6 +63,10 @@ function exclusiveMarker(paragraphs, codes, errorCode) {
 
 export function findFastFoodHomeworkCode(document) {
   return exclusiveMarker(documentParagraphs(document), ['hw-writing-67-fast-food'], 'WRITING_FAST_FOOD_CTA_CODE_AMBIGUOUS');
+}
+
+export function findWritingHomeworkCode(document) {
+  return exclusiveMarker(documentParagraphs(document), classroomWritingCodes, 'WRITING_HOMEWORK_CTA_CODE_AMBIGUOUS');
 }
 
 export function findReadingHomeworkCode(document) {

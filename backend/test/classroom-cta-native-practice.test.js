@@ -93,3 +93,18 @@ test('Practice checks the real owner and rejects two matching personal copies',a
   assert.equal((await f.scan({runId:'ambiguous-copy'})).status,'partial');
   assert.ok(f.logs.some(row=>row.errorCode==='CTA_PRACTICE_COPY_AMBIGUOUS'));
 });
+
+test('Practice stops if the published release changes between the assignment and personal-copy checks',async()=>{
+  const f=fixture();
+  const scope={courseId,courseWorkId,assignmentCode:codes.reading_practice,templateDocumentId:templateId,
+    sourceVersion,course:{classroomName:className},readClassroom:f.get};
+  const reading=f.adapters[0];
+  const registered=await reading.registerAssignment(scope);
+  const input={doc_id:docId,classroom_course_id:courseId,coursework_id:courseWorkId,
+    submission_id:submissionId,student_id:googleUserId};
+  f.state.work.scheduledTime='2026-12-05T20:24:32+07:00';
+  await assert.rejects(reading.inspectCopy(input,scope.assignmentCode,registered,{readClassroom:f.get}),
+    {code:'CTA_PRACTICE_SOURCE_CHANGED'});
+  f.state.work.scheduledTime='invalid timestamp';
+  await assert.rejects(reading.registerAssignment(scope),{code:'CTA_PRACTICE_CLASSROOM_RELEASE_INVALID'});
+});

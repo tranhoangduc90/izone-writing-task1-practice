@@ -10,7 +10,7 @@ export function createWritingHomeworkCtaAdapter({
       (!readOnly && !scopes.length && writeAllScopes !== true) ||
       !Array.isArray(assignmentCodes) || !assignmentCodes.length ||
       new Set(assignmentCodes).size !== assignmentCodes.length ||
-      !assignmentCodes.every(code => (readOnly ? classroomWritingCodes : writingIdeasCodes).includes(code))) {
+      !assignmentCodes.every(code => classroomWritingCodes.includes(code))) {
     invalid('CTA_WRITING_HOMEWORK_CONFIGURATION_INVALID');
   }
   const allowed = new Set(assignmentCodes);

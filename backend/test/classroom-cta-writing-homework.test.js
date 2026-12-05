@@ -81,7 +81,7 @@ test('read-only Writing can resolve Lesson 9 v2 without provisioning any Docs',a
     [['register_writing',lesson9,true]]);
 });
 
-test('keeps ambiguous Writing markers for review and leaves writing parts behind the write control',async()=>{
+test('keeps ambiguous Writing markers for review and only adds guided Writing by explicit configuration',async()=>{
   const f=fixture();
   f.publish();
   f.setMarker(lesson4+' '+lesson9);
@@ -93,5 +93,10 @@ test('keeps ambiguous Writing markers for review and leaves writing parts behind
   assert.ok(logs.some(row=>row.errorCode==='WRITING_HOMEWORK_CTA_CODE_AMBIGUOUS'));
   assert.equal(f.calls.length,0);
   assert.throws(()=>createWritingHomeworkCtaAdapter({submit:f.submit,readOnly:false}));
-  assert.throws(()=>createWritingHomeworkCtaAdapter({submit:f.submit,readOnly:false,writeAllScopes:true,assignmentCodes:[lesson9]}));
+  const defaults=createWritingHomeworkCtaAdapter({submit:f.submit,readOnly:false,writeAllScopes:true});
+  assert.equal(defaults.accepts(lesson9),false);
+  const explicit=createWritingHomeworkCtaAdapter({submit:f.submit,readOnly:false,scopes:[{courseId,courseWorkId}],assignmentCodes:[lesson9]});
+  assert.equal(explicit.accepts(lesson9),true);
+  assert.throws(()=>createWritingHomeworkCtaAdapter({submit:f.submit,readOnly:false,writeAllScopes:true,assignmentCodes:['unknown']}));
+
 });

@@ -113,4 +113,20 @@ test('Classroom guided Writing imports an approved outline once and binds reads 
     assert.equal(outline.ref,session.ref);
     assert.deepEqual(outline.writingEntry,session.writingEntry);
   }
+  const legacy={assignmentId:'hw-k67-writing-lesson4-900',contentVersion:1,classRef:'IC900'};
+  const legacyKey=JSON.stringify(['lesson4',legacy.classRef,studentRef,legacy.assignmentId,legacy.contentVersion]);
+  const approved=await store.readIdentity(JSON.stringify(['lesson4',classRef,studentRef,'hw-classroom-writing-lesson4-456-901',1]));
+  await store.open(legacyKey,ref=>({...approved,ref,classRef:legacy.classRef,
+    writingEntry:{assignmentId:legacy.assignmentId,contentVersion:legacy.contentVersion}}));
+  const mapped={activity:'lesson5',classRef,studentRef,assignmentId:'hw-classroom-writing-lesson5-456-910',contentVersion:1};
+  const reply=await post(bridge+'open',{...mapped,source:legacy});
+  assert.equal(reply.status,201);
+  const {session}=await reply.json();
+  assert.equal(session.responses.idea2,approvedWorkFields.body2_idea2);
+  assert.equal(session.lesson5IdeaSource.assignmentId,legacy.assignmentId);
+  assert.equal(session.writingEntry.assignmentId,mapped.assignmentId);
+  assert.equal((await post(bridge+'open',{...mapped,source:{...legacy,assignmentId:'hw-classroom-writing-lesson4-456-901'}})).status,403);
+  const otherOwner=await post(bridge+'open',{...mapped,studentRef:randomUUID(),source:legacy});
+  assert.equal(otherOwner.status,201);
+  assert.equal((await otherOwner.json()).session.responses.idea2,'');
 });

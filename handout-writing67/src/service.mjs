@@ -518,13 +518,18 @@ export function createService({store, roster, secret, clock=Date.now, leaseMs=30
       const sourceActivity=classroomGuidedSource[activity];
       const permitted=activity==='lesson5'?lesson5HomeworkImport:activity==='lesson7'?lesson7HomeworkImport:fashionHomeworkImport;
       if(input.source!==undefined&&input.source!==null){
-        if(!object(input.source)||Object.keys(input.source).length!==2||
-          !classroomIdeasEntry({classRef,studentRef,...input.source},sourceActivity))fail('WRITING_ENTRY_REQUIRED',403);
-        const {assignmentId,contentVersion}=input.source;
-        const sourceKey=JSON.stringify([sourceActivity,classRef,studentRef,assignmentId,contentVersion]);
+        if(!object(input.source))fail('WRITING_ENTRY_REQUIRED',403);
+        const {assignmentId,contentVersion,classRef:legacyClassRef}=input.source;
+        const size=Object.keys(input.source).length;
+        const privateSource=size===2&&classroomIdeasEntry({classRef,studentRef,assignmentId,contentVersion},sourceActivity);
+        const mappedLegacySource=size===3&&typeof legacyClassRef==='string'&&/^IC[0-9]+$/.test(legacyClassRef)&&
+          homeworkAssignment(assignmentId,sourceActivity)&&Number.isSafeInteger(contentVersion)&&contentVersion>0;
+        if(!privateSource&&!mappedLegacySource)fail('WRITING_ENTRY_REQUIRED',403);
+        const sourceClassRef=privateSource?classRef:legacyClassRef;
+        const sourceKey=JSON.stringify([sourceActivity,sourceClassRef,studentRef,assignmentId,contentVersion]);
         if(permitted&&await store.readIdentity(sourceKey)){
           return store.transferOutline(sourceKey,key,initial,source=>{
-            if(!source||source.activity!==sourceActivity||source.classRef!==classRef||source.studentRef!==studentRef||
+            if(!source||source.activity!==sourceActivity||source.classRef!==sourceClassRef||source.studentRef!==studentRef||
               source.writingEntry?.assignmentId!==assignmentId||source.writingEntry.contentVersion!==contentVersion)
               fail('WRITING_ENTRY_MISMATCH',409);
           },(source,session)=>{

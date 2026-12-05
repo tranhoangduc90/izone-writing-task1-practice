@@ -55,12 +55,13 @@ export function createClassroomHomework({db, source, metadata, verifyGoogle, clo
     const {target, scope} = await source.attest(event);
     if (!await registration(target) && !event.check_only) fail('DOC_TARGET_CHANGED');
     const existing = await db.query(
-      'SELECT owner_id,course_id FROM ' + bindingTable +
+      'SELECT owner_id,course_id,target FROM ' + bindingTable +
       " WHERE assignment_code=$1 AND content_version=$2 AND target->>'documentId'=$3",
       [scope.code, scope.version, target.documentId],
     );
-    if (existing.rows.some(row => row.owner_id !== scope.ownerId || row.course_id !== scope.courseId))
-      fail('DOC_TARGET_CHANGED');
+    if (existing.rows.some(row => row.owner_id!==scope.ownerId || row.course_id!==scope.courseId ||
+        row.target?.authorityClassId!==target.authorityClassId ||
+        row.target?.authorityStudentRef!==target.authorityStudentRef)) fail('DOC_TARGET_CHANGED');
     if (!event.check_only) await register(scope, target);
     return {target, scope};
   }
@@ -84,7 +85,7 @@ export function createClassroomHomework({db, source, metadata, verifyGoogle, clo
   async function challenge(documentId) {
     const row = await binding(documentId, true);
     if (!row) fail('HOMEWORK_ENTRY_NOT_FOUND', 404);
-    await source.assertCourseUnmapped(row.target.courseId);
+    await source.assertTargetAuthority(row.target);
     const value = nonce(), now = clock();
     await db.transaction(async tx => {
       await tx.query('DELETE FROM ' + challengeTable + ' WHERE binding_id=$1 AND expires_at<=$2',
@@ -135,7 +136,7 @@ export function createClassroomHomework({db, source, metadata, verifyGoogle, clo
     const target = rows[0]?.target;
     if (!target) return null;
     if (describe) return {...(await source.verify(target)).student, classroomHomework: true};
-    await source.assertCourseUnmapped(target.courseId);
+    await source.assertTargetAuthority(target);
     return {ownerId: target.studentRef, courseId: target.classId, erpId: null, classroomHomework: true};
   }
 

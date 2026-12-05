@@ -16,6 +16,7 @@ import {createReading67CtaRegistrar,waitForReading67Cta} from './web-homework-ct
 import {createReading67OwnerEntry} from './web-owner-entry.js';
 import {createClassroomHomework} from './web-classroom-homework.js';
 import {createClassroomHomeworkSource} from './web-classroom-homework-source.js';
+import {createClassroomMappingAuthority} from './classroom-mapping-authority.js';
 import {guardReading67HomeworkDocs} from './web-homework-code-guard.js';
 import {createReading67Postgres} from './web-postgres.js';
 import {publisherFromEnv,verifyClassroomCopy} from './cta-confirmation-client.js';
@@ -68,15 +69,10 @@ export async function createReading67HomeworkRuntime({config,db,content,identity
   mappingDb=createReading67Postgres({
    connectionString:(await fs.readFile(config.classroomHomework.mappingConnectionFile,'utf8')).trim(),max:2,
   });
-  const mappingEntries=courseId=>mappingDb.query(
-   'SELECT 1 FROM mapping.classroom_course_mapping WHERE classroom_course_id=$1 LIMIT 1',[courseId],
-  );
-  try { await mappingEntries('0'); }
+  const authority=createClassroomMappingAuthority({pool:mappingDb});
+  try { await authority.ready(); }
   catch(error){await mappingDb.close();throw error;}
-  const source=createClassroomHomeworkSource({auth,docs:guardReading67HomeworkDocs(docs,managedCodes),locate,metadata,async assertUnmapped(courseId){
-   try { return (await mappingEntries(courseId)).rows.length===0; }
-   catch { throw new WebGradingError('OWNER_SOURCE_UNAVAILABLE',503); }
-  }});
+  const source=createClassroomHomeworkSource({auth,docs:guardReading67HomeworkDocs(docs,managedCodes),locate,metadata,authority});
   classroomHomework=createClassroomHomework({db,source,metadata,verifyGoogle,
    log:event=>console.log(JSON.stringify(event)),
   });

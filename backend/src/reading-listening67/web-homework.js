@@ -81,7 +81,9 @@ export function createReading67Homework({db,metadata,pageBase,owner,docs,managed
   const ctaPlan=planWrite(document,{document_id:verified.documentId,tab_id:verified.tabId,code:s.code,sourceMode:verified.sourceMode},{kind:'cta',payload:{url:entryFor(s,verified)}});
   await db.transaction(async tx=>{
    const b=await ensure(tx,s);
-   if(b.target&&['classId','studentRef','code','version','courseId','courseWorkId','submissionId','documentId','tabId'].some(k=>b.target[k]!==verified[k]))fail('DOC_TARGET_CHANGED');
+   const pinned=['classId','studentRef','code','version','courseId','courseWorkId','submissionId','documentId','tabId'];
+   if(verified.sourceMode==='classroom_homework')pinned.push('authorityClassId','authorityStudentRef');
+   if(b.target&&pinned.some(k=>b.target[k]!==verified[k]))fail('DOC_TARGET_CHANGED');
    await tx.query('UPDATE reading_listening67.web_homework_binding SET target=$2::jsonb WHERE id=$1',[b.id,JSON.stringify(verified)]);
    const cta=await append(tx,b,'cta','cta',{url:entryUrl,code:s.code,version:s.version});
    if(!ctaPlan.verified&&cta.status==='verified')await tx.query("UPDATE reading_listening67.web_homework_job SET status='pending',available_at=now(),attempts=0,verified_at=NULL,error_code=NULL WHERE id=$1 AND status='verified'",[cta.id]);

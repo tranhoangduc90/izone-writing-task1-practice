@@ -45,6 +45,12 @@ Tra `automatic_classroom_scan`, `automatic_classroom_assignment` và `automatic_
 - `POST /manual-docs/submit` và `POST /manual-docs/status` dùng cùng Bearer nội bộ. JSON nhận tối đa 20 `docId` duy nhất. Kết quả theo từng Doc, gồm tìm nguồn, nguồn mơ hồ, chưa xử lý, đã lên hàng và đã xác minh. Tích hợp nhánh web qua gateway có phiên vận hành. Giữ token trong gateway, ngoài mã Pages. Trang tương thích cũ còn gọi cả hai webhook n8n, cần chuyển cả gửi và kiểm trạng thái.
 - `POST /operator/cta/submit` và `POST /operator/cta/status` dùng cùng hợp đồng Docs qua phiên giảng viên IZONE. Khi chuyển trang, cấp khóa consumer SSO `k67-cta` và đặt file JSON danh sách Google subject được vận hành. Chỉ công bố hai path này sau gateway HTTPS. Trang gọi từ origin được duyệt với `credentials: include` và `X-Izone-Csrf: 1`. Giữ `manualPage.enabled=false` cho đến khi xác minh phiên thật và quyền cả hai nút. Log chỉ ghi hành động, số Docs và mã kết quả xác thực.
 
+## Nhiều nút Speaking trong một Docs
+
+Mỗi nút Speaking phải đứng ngay trước một mã bài duy nhất trong cùng ô bảng hoặc cùng vùng văn bản. Có thể xuống dòng trong nhãn. Nút có thể nằm trong bảng con một ô ngay trước mã của thẻ. Khi Docs chứa nhiều mã Speaking, worker xác minh bản sao và chủ Classroom, rồi kiểm từng mã đang mở cho đúng lớp và gắn link vào bài tương ứng qua màn chọn tên của Speaking. Docs một mã tiếp tục dùng lối liên kết bản sao cá nhân hiện hành.
+
+Các bước Reading và Listening ghi và đọc lại trước bước ghi nhiều CTA Speaking. Nếu một vùng Speaking bị thiếu, mơ hồ, bài đóng hoặc đã có URL khác, giữ vùng đó và ghi lỗi riêng trong log `speaking_multi`. Các CTA Speaking hợp lệ khác vẫn được kiểm và ghi. Biên nhận tổng chỉ đạt khi tất cả vùng bắt buộc đã đọc lại đúng. Thử lại sau mất phản hồi sẽ đọc đúng revision và các link đã ghi trước khi quyết định có cần ghi tiếp.
+
 ## Chuyển và quay lui
 
 Trước khi nạp cấu hình CTA hoặc đổi khóa ở một dịch vụ đích, đối chiếu sáu cặp khóa caller–receiver. Kiểm từ mạng của caller bằng tuyến đọc hoặc check_only đã xác minh không phát việc. Giữ biên nhận từng tuyến với kết quả khớp và mã phản hồi, bỏ giá trị khóa. Tệp khóa được đọc khi tiến trình khởi động, nên cần đọc lại sau khi nạp.
@@ -54,3 +60,15 @@ Nếu registrar từ chối xác thực, worker giữ kết quả lỗi cho tuy�
 Chốt snapshot nguyên trạng từng workflow, revision live, queue và lease theo đúng scope. Chạy QA trên VPS2 với các registrar đúng sản phẩm, kiểm cả ACK, Google readback, lỗi một phần và quyền vào bài. Khi chuyển một lớp, khóa tuyến n8n theo lớp, chờ in-flight cũ kết thúc, đọc lại queue và receipt. Sau đó mới ghi `owner=backend` cho chính khóa Classroom/lớp với epoch mới. Với lớp có bản sao đủ điều kiện, đối chiếu một lượt định kỳ và một lần chạy tay, link và quyền đúng chủ, replay giữ nguyên revision. Mở dần từ IC2353.
 
 Quay lui bằng trạng thái `draining` và epoch tăng. Kiểm writer, job lease và nguồn đang có kết quả chưa xác định, chạy đọc lại đúng Docs trước khi giải quyết. Khôi phục tuyến n8n đã ghim cho phạm vi cần trả lại, đổi quyền về n8n và kiểm một nhịp thật. Giữ biên nhận, Docs đã gắn, lịch sử làm bài và queue. Thao tác thực tế của từng đợt lấy revision/epoch từ preflight ngay lúc thực hiện.
+
+## Đối soát bài thực chiến hẹn phát
+
+Trong QA, giới hạn cùng lớp và Coursework bằng các mục autoClassroom.scopes của Reading và Listening thực chiến. Đọc đối soát sản phẩm mặc định tắt và chưa có tuyến ghi Docs từ adapter này. Cờ practiceClassroomScheduleObservation là cờ riêng. Khi bật, sau migration 2026-12-05-cta-classroom-release-observation.sql, bộ quét lưu lịch dự kiến đã quan sát ở nháp vào kho nội bộ CTA, kể cả khi đối soát sản phẩm chỉ đọc. Giữ cờ này tắt nếu lượt chạy cần chỉ đọc cả kho nội bộ.
+
+Ngày phát dự kiến chỉ được kế thừa khi khớp lớp, bài giao, bộ mẫu và thứ tự các phiên bản Classroom. Nháp được sửa bỏ lịch thay thế mốc cũ. Cùng phiên bản với dữ liệu mâu thuẫn sẽ bỏ mốc và log để đối soát. Nếu chưa quan sát được nháp phù hợp, kết quả lịch để trống. Hạn nộp, thời lượng làm bài và thời điểm cập nhật Coursework không dùng thay lịch dự kiến.
+
+Các lệnh ghi tự động bài thực chiến chỉ bật theo từng sản phẩm. Cấu hình autoClassroom cần verifyKeyFile riêng của sản phẩm, pageBase HTTPS đúng ứng dụng và scopes giới hạn trước lần ghi đầu. Đọc đối soát đặt readOnly true. Ghi tất cả phạm vi cần writeAllScopes true sau khi qua ca giới hạn. Cấu hình mặc định giữ tắt.
+
+Mỗi sản phẩm gọi POST /internal/classroom-practice/{product}/verify bằng khóa riêng trên mạng nội bộ. API kiểm đúng lớp đang hoạt động, tài khoản giáo viên đọc, bài giao, mẫu, bản nộp, Docs, chủ Drive và hồ sơ mapping. Kho mapping chỉ cần đọc các bảng đối soát đã cấp; lỗi kết nối hoặc lớp/học viên chờ duyệt sẽ dừng xác minh. Giữ endpoint xác minh phục vụ link đã gắn khi tắt bộ nhận bài mới.
+
+Bộ ghi giữ khóa theo Docs xuyên qua xác minh, lưu mốc nội dung ngoài vùng định dạng nút, ghi với revision và đọc lại. Nếu mất phản hồi Google, đọc lại đúng bản trước khi thử tiếp. Chỉ đọc lại đúng link và khớp nội dung ngoài vùng sửa mới kích hoạt quyền mở. Link đang trỏ đích khác hoặc nội dung ngoài nút đổi trong lượt pending sẽ vào đối soát.

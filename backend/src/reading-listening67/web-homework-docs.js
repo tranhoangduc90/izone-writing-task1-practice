@@ -20,7 +20,7 @@ function scan(content,parents=[],found={paragraphs:[],statuses:[]},statusLabel=H
  for(const e of content||[]){
   if(e.paragraph){
    const rs=runs([e]),textOnly=(e.paragraph.elements||[]).every(part=>part.textRun);
-   found.paragraphs.push({text:rs.map(r=>r.text).join(''),runs:rs,parents,flow:textOnly?flow:null});
+   found.paragraphs.push({text:rs.map(r=>r.text).join(''),runs:rs,parents,flow:textOnly?flow:null,series:content,item:e});
    if(!textOnly)flow={};
    continue;
   }
@@ -80,6 +80,43 @@ function charsBetween(rs,start,end){
  return chars;
 }
 function linked(rs,start,end,url){return charsBetween(rs,start,end).every(c=>c.style.link?.url===url);}
+
+// The marker and its CTA must belong to the same body or cell text flow.
+export function pairedHomeworkCtaFragments(document, code, label) {
+ const markers=[];
+ for(const tab of allTabs(document.tabs)){
+  const paragraphs=scan(tab.documentTab?.body?.content).paragraphs.filter(p=>p.text.trim());
+  for(const [index,p] of paragraphs.entries())if(p.text.trim()===code)markers.push({tabId:tab.tabProperties?.tabId,paragraphs,index});
+ }
+ if(markers.length!==1)fail('DOC_CODE_MISMATCH');
+ const {tabId,paragraphs,index}=markers[0],marker=paragraphs[index];
+ let parts=ctaParagraphsEndingAt(paragraphs,index-1,label);
+ if(!tabId||!marker.flow)fail('DOC_CTA_PAIR_INVALID');
+ if(parts.length&&parts[0].flow===marker.flow){
+  const preceding=index-parts.length-1;
+  if(paragraphs[preceding]?.flow===marker.flow&&ctaParagraphsEndingAt(paragraphs,preceding,label).length)
+   fail('DOC_CTA_PAIR_INVALID');
+ }else{
+  // Classroom's card template places the button inside a single-cell table
+  // directly before the marker in the enclosing cell. Never cross to a sibling.
+  const previous=marker.series.slice(0,marker.series.indexOf(marker.item)).findLast(e=>
+   !e.paragraph?.elements?.every(part=>part.textRun&&!part.textRun.content.trim()));
+  const rows=previous?.table?.tableRows;
+  if(rows?.length!==1||rows[0].tableCells?.length!==1)fail('DOC_CTA_PAIR_INVALID');
+  const content=rows[0].tableCells[0].content;
+  if(!content?.every(e=>e.paragraph?.elements?.every(part=>part.textRun)))fail('DOC_CTA_PAIR_INVALID');
+  const candidates=scan(content).paragraphs.filter(p=>p.text.trim());
+  parts=ctaParagraphsEndingAt(candidates,candidates.length-1,label);
+  if(!parts.length||parts.length!==candidates.length)fail('DOC_CTA_PAIR_INVALID');
+ }
+ return parts.flatMap(p=>[...p.text.matchAll(/[^\r\n\v\u2028\u2029]+/gu)].flatMap(span=>{
+  const text=span[0].trim();
+  if(!text)return [];
+  const offset=span.index+span[0].length-span[0].trimStart().length;
+  const start=indexAt(p.runs,offset),end=start+text.length;
+  return [{tabId,start,end,chars:charsBetween(p.runs,start,end)}];
+ }));
+}
 
 // Hai bài Reading có thể cùng tab: CTA phải đứng ngay trước mã, ô trạng thái
 // lấy trong bảng gần nhất bao quanh mã. Thiếu ranh giới chắc chắn thì không đoán.

@@ -8,6 +8,11 @@ import { createAutomaticClassroomCtaScan } from '../src/reading-listening67/clas
 import { createFastFoodCtaAdapter } from '../src/reading-listening67/classroom-cta-fast-food.js';
 import { createSpeakingCtaInventoryAdapter } from '../src/reading-listening67/classroom-cta-speaking-inventory.js';
 import { createNativeHomeworkCtaAdapter } from '../src/reading-listening67/classroom-cta-native-homework.js';
+import { createClassroomReleaseObservation } from '../src/reading-listening67/classroom-cta-release-observation.js';
+import { createPracticeCtaInventoryAdapter } from '../src/reading-listening67/classroom-cta-native-practice.js';
+import { createClassroomCtaDocumentLock } from '../src/reading-listening67/classroom-cta-pipeline.js';
+import { createPracticeMappingAuthority } from '../src/reading-listening67/classroom-practice-mapping.js';
+import { createPracticeVerifier } from '../src/reading-listening67/classroom-practice-verifier.js';
 import { createReading67GoogleDocs } from '../src/reading-listening67/web-homework-docs.js';
 import { verifyClassroomCopy } from '../src/reading-listening67/cta-confirmation-client.js';
 import { createK67CtaHttp, createK67CtaWorkSignal, startK67CtaLoops } from '../src/reading-listening67/classroom-cta-http.js';
@@ -111,9 +116,10 @@ for (const [name,settings,request] of [
   if (settings?.enabled===true) autoAdapters.push(createNativeHomeworkCtaAdapter({name,request,settings}));
 }
 
-const templateDocs={async read(id){
+const templateDocs={write:(id,plan)=>docs.write(id,plan),async file(id){
+  if(!/^[A-Za-z0-9_-]{20,200}$/.test(id))throw Error('CTA_TEMPLATE_ID_INVALID');
   const credential=await auth.getAccessToken();
-  const uri='https://www.googleapis.com/drive/v3/files/'+encodeURIComponent(id)+'?fields=id,mimeType,trashed&supportsAllDrives=true';
+  const uri='https://www.googleapis.com/drive/v3/files/'+encodeURIComponent(id)+'?fields=id,mimeType,trashed,owners(emailAddress)&supportsAllDrives=true';
   const response=await traceGoogle(uri,{
     headers:{authorization:'Bearer '+credential.token},signal:AbortSignal.timeout(5000),
   });
@@ -124,10 +130,31 @@ const templateDocs={async read(id){
   const file=await response.json();
   if(file.id!==id || file.trashed===true)
     throw Object.assign(Error('CTA_DOC_IDENTITY_MISMATCH'),{code:'CTA_DOC_IDENTITY_MISMATCH'});
-  return file.mimeType==='application/vnd.google-apps.document' ? docs.read(id) : null;
+  return file;
+},async read(id){
+  const file=await templateDocs.file(id);
+  return file.mimeType==='application/vnd.google-apps.document'?docs.read(id):null;
 }};
+const practiceReleaseObservation=config.practiceClassroomScheduleObservation===true?createClassroomReleaseObservation({pool}):undefined;
+const practiceProducts={};
+const authorizePracticeSource=createPracticeMappingAuthority({pool:mappingPool});
+const lockPracticeDoc=createClassroomCtaDocumentLock({pool});
+for(const [name,settings,request] of [
+  ['reading_practice',config.readingPractice.autoClassroom,readingPractice],
+  ['listening_practice',config.listeningPractice.autoClassroom,listeningPractice],
+]) {
+  const canVerify=Boolean(settings?.verifyKeyFile);
+  if(settings?.enabled!==true&&!canVerify)continue;
+  if(settings?.enabled===true&&settings.readOnly===false&&!canVerify)throw Error('CTA_PRACTICE_VERIFY_CONFIG_INVALID');
+  const adapter=createPracticeCtaInventoryAdapter({...settings,name,request,docs:templateDocs,
+    authorizeSource:canVerify?authorizePracticeSource:undefined,lockDocument:lockPracticeDoc,releaseObservations:practiceReleaseObservation});
+  if(settings.enabled===true)autoAdapters.push(adapter);
+  if(canVerify)practiceProducts[name]={key:secret(settings.verifyKeyFile),adapter};
+}
+const practiceVerifier=Object.keys(practiceProducts).length?createPracticeVerifier({products:practiceProducts,
+  readers:[classroomGet,classroomFallbackGet].filter(Boolean),log}):undefined;
 const scanAutomatic = autoAdapters.length ? createAutomaticClassroomCtaScan({
-  get:classroomGet,fallbackGet:classroomFallbackGet,docs:templateDocs,adapters:autoAdapters,log,
+  get:classroomGet,fallbackGet:classroomFallbackGet,docs:templateDocs,adapters:autoAdapters,log,classroomSchedules:practiceReleaseObservation,
 }) : undefined;
 const workSignal = createK67CtaWorkSignal();
 
@@ -181,7 +208,7 @@ if (config.enabled && config.manualPage?.enabled === true) {
   } };
 }
 const server = createK67CtaHttp({ runtime: activeRuntime, manualDocuments: config.enabled ? manualDocuments : undefined,
-  manualPage, token: secret(config.operatorTokenFile), ready, log });
+  manualPage, practiceVerifier, token: secret(config.operatorTokenFile), ready, log });
 server.listen(config.listenPort, config.listenHost, () => log({ stage: 'runtime', mode: config.enabled ? 'active' : 'standby' }));
 const stop = config.enabled ? startK67CtaLoops({ runtime, workSignal, log }) : async () => {};
 let closing = false;

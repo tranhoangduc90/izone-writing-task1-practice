@@ -91,7 +91,29 @@ export function createClassroomCtaInventory({ get, maxPages = 100 }) {
     }
   }
 
-  return { managedCourses, copyAssignments };
+  async function* draftSchedules(courseId) {
+    requireSource(numericId(courseId),'CLASSROOM_SCOPE_INVALID');
+    const seen=new Set();
+    const path='courses/'+courseId+'/courseWork';
+    for await(const work of pages(get,maxPages,path,'courseWork',{
+      courseWorkStates:'DRAFT',orderBy:'updateTime desc',
+      fields:'nextPageToken,courseWork(id,courseId,state,workType,updateTime,scheduledTime,materials(driveFile(shareMode,driveFile(id))))',
+    })){
+      requireSource(work?.courseId===courseId&&numericId(work.id)&&work.state==='DRAFT'&&
+        versioned(work.updateTime)&&!seen.has(work.id),'CLASSROOM_COURSEWORK_INVALID');
+      seen.add(work.id);
+      if(work.workType!=='ASSIGNMENT')continue;
+      const templateIds=(work.materials||[]).map(item=>item.driveFile)
+        .filter(material=>material?.shareMode==='STUDENT_COPY').map(material=>material.driveFile?.id);
+      if(!templateIds.length)continue;
+      requireSource(templateIds.every(id=>typeof id==='string'&&/^[A-Za-z0-9_-]{20,200}$/.test(id))&&
+        new Set(templateIds).size===templateIds.length,'CLASSROOM_COPY_TEMPLATE_INVALID');
+      requireSource(work.scheduledTime==null||versioned(work.scheduledTime),'CTA_PRACTICE_CLASSROOM_RELEASE_INVALID');
+      yield {courseId,courseWorkId:work.id,sourceVersion:work.updateTime,scheduledAt:work.scheduledTime??null,templateIds};
+    }
+  }
+
+  return { managedCourses, copyAssignments, draftSchedules };
 }
 
 // A scan is scoped to one Classroom course and one verified Google account.

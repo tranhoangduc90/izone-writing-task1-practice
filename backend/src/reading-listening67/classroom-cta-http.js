@@ -5,7 +5,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 const slotMs = 15 * 60_000;
 const codeOf = error => /^[A-Z0-9_]{1,100}$/.test(error?.code || '') ? error.code : 'CTA_RUNTIME_FAILED';
 
-export function createK67CtaHttp({ runtime, manualDocuments, manualPage, token, ready, log = () => {} }) {
+export function createK67CtaHttp({ runtime, manualDocuments, manualPage, practiceVerifier, token, ready, log = () => {} }) {
   if (typeof token !== 'string' || token.length < 32) throw Error('CTA_RUNTIME_TOKEN_INVALID');
   const expected = Buffer.from('Bearer ' + token);
   const server = createServer(async (req, res) => {
@@ -13,6 +13,8 @@ export function createK67CtaHttp({ runtime, manualDocuments, manualPage, token, 
       res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' });
       res.end(JSON.stringify(payload));
     };
+    const practiceProduct=/^[/]internal[/]classroom-practice[/](reading_practice|listening_practice)[/]verify$/.exec(req.url)?.[1];
+    if(practiceProduct&&practiceVerifier)return practiceVerifier(req,send,practiceProduct);
     const pageAction = manualPage && manualDocuments && /^\/operator\/cta\/(submit|status)$/.exec(req.url)?.[1];
     if (pageAction) {
       res.setHeader('Vary', 'Origin');

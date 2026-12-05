@@ -39,7 +39,7 @@ export function createPracticeVerifier({products,readers,log=()=>{}}){
     try{
       for(const [index,reader] of readers.entries()){
         try{
-          const proof=await config.adapter.verifyCopy(input.target,reader,input.account);
+          const proof=await config.adapter.verifyCopy(input.target,reader,input.account,{accountIndex:index});
           return send(200,{ok:true,name:proof.name});
         }catch(error){
           if(index+1<readers.length&&['CTA_CLASSROOM_GET_403','CTA_CLASSROOM_GET_404'].includes(error.code))continue;

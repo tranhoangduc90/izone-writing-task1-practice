@@ -1,9 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
+import { Readable } from 'node:stream';
 import { PGlite } from '@electric-sql/pglite';
 import { createPracticeCtaInventoryAdapter } from '../src/reading-listening67/classroom-cta-native-practice.js';
 import { createClassroomReleaseObservation } from '../src/reading-listening67/classroom-cta-release-observation.js';
+import { createPracticeVerifier } from '../src/reading-listening67/classroom-practice-verifier.js';
 import { createAutomaticClassroomCtaScan } from '../src/reading-listening67/classroom-cta-automatic.js';
 
 const codes={
@@ -34,12 +36,14 @@ function doc(id,definitions=codes) {
 }
 
 function fixture(releaseObservations){
+  const template=doc(templateId);
+  delete template.revisionId;
   const state={person:{...person},work:{courseId,id:courseWorkId,state:'PUBLISHED',workType:'ASSIGNMENT',title:'Any title',
     scheduledTime:'2026-12-05T19:24:32+07:00',updateTime:sourceVersion,assigneeMode:'INDIVIDUAL_STUDENTS',
     individualStudentsOptions:{studentIds:[googleUserId]},materials:[{driveFile:{shareMode:'STUDENT_COPY',driveFile:{id:templateId}}}]},
     copy:{courseId,courseWorkId,id:submissionId,userId:googleUserId,assignmentSubmission:{
       attachments:[{driveFile:{id:docId,alternateLink:'https://docs.google.com/document/d/'+docId+'/edit'}}],
-    }},hasCopy:true,fileOwner:'learner@example.test',docs:new Map([[templateId,doc(templateId)],[docId,doc(docId)]])};
+    }},hasCopy:true,fileOwner:'learner@example.test',docs:new Map([[templateId,template],[docId,doc(docId)]])};
   const get=async (path,params)=>{
     if(path==='courses')return {courses:[{id:courseId,name:className,courseState:'ACTIVE'}]};
     if(path===coursePath)return {courseWork:state.work.state===params.courseWorkStates?[state.work]:[]};
@@ -124,6 +128,65 @@ test('Practice stops if the published release changes between the assignment and
     {code:'CTA_PRACTICE_SOURCE_CHANGED'});
   f.state.work.scheduledTime='invalid timestamp';
   await assert.rejects(reading.registerAssignment(scope),{code:'CTA_PRACTICE_CLASSROOM_RELEASE_INVALID'});
+});
+
+test('Practice verifies both read-only Docs through the selected Classroom account',async()=>{
+  const f=fixture();
+  const personal=f.state.docs.get(docId);
+  delete personal.revisionId;
+  const calls=[];
+  const accessDenied=code=>Object.assign(Error(code),{code});
+  const primaryDocs={
+    read:async id=>{calls.push(['primary','read',id]);throw accessDenied('CTA_TEMPLATE_HTTP_403');},
+    file:async id=>{calls.push(['primary','file',id]);throw accessDenied('CTA_TEMPLATE_HTTP_403');},
+  };
+  const alternateDocs={
+    read:async id=>{calls.push(['alternate','read',id]);return f.docs.read(id);},
+    file:async id=>{calls.push(['alternate','file',id]);return f.docs.file(id);},
+  };
+  const readAlternate=async (path,params)=>{
+    if(path==='courses/'+courseId)return {id:courseId,courseState:'ACTIVE'};
+    if(path==='courses/'+courseId+'/teachers/me')return {courseId,userId:'10111111111111'};
+    const row=await f.get(path,params);
+    return path.endsWith('/students/'+googleUserId)
+      ?{...row,profile:{...row.profile,name:{fullName:'QA learner'}}}:row;
+  };
+  const key='practice-fixture-key'.repeat(2);
+  const entryUrl='https://example.test/practice/';
+  for(const [index,[name,code]] of Object.entries(codes).entries()){
+    const cta=personal.tabs[0].documentTab.body.content[index].table.tableRows[0].tableCells[0].content[0];
+    cta.paragraph.elements[0].textRun.textStyle={link:{url:entryUrl}};
+    const request=async path=>assert.fail('Unexpected registry call: '+path);
+    const authorizeSource=async()=>({state:'unmapped'});
+    const adapter=createPracticeCtaInventoryAdapter({name,docs:primaryDocs,fallbackDocs:alternateDocs,request,authorizeSource});
+    const proof=await adapter.inspectCopy({doc_id:docId,classroom_course_id:courseId,coursework_id:courseWorkId,
+      submission_id:submissionId,student_id:googleUserId},code,{templateDocumentId:templateId,version:'fixture-v1'},
+      {readClassroom:readAlternate,accountIndex:1});
+    assert.equal(proof.revisionId,null);
+    const verify=createPracticeVerifier({products:{[name]:{key,adapter}},
+      readers:[async()=>{throw accessDenied('CTA_CLASSROOM_GET_404');},readAlternate]});
+    const target={documentId:docId,templateDocumentId:templateId,courseId,courseWorkId,submissionId,
+      googleUserId,code,tabId:'t.0',entryUrl};
+    const check=()=>{
+      const payload=JSON.stringify({target,account:{sub:googleUserId,email:person.profile.emailAddress}});
+      const incoming=Object.assign(Readable.from([Buffer.from(payload)]),{method:'POST',headers:{authorization:'Bearer '+key}});
+      return verify(incoming,(status,body)=>({status,body}),name);
+    };
+    assert.deepEqual(await check(),{status:200,body:{ok:true,name:'QA learner'}});
+    assert.equal(calls.some(([role])=>role==='primary'),false);
+    f.state.fileOwner='different@example.test';
+    assert.deepEqual(await check(),{status:403,body:{ok:false,error:'CTA_PRACTICE_COPY_OWNER_CHANGED'}});
+    assert.equal(calls.some(([role])=>role==='primary'),false);
+    f.state.fileOwner=person.profile.emailAddress;
+
+    const writableDocs={...alternateDocs,write:async()=>assert.fail('Write without revision')};
+    const writer=createPracticeCtaInventoryAdapter({name,docs:writableDocs,request,authorizeSource,
+      readOnly:false,writeAllScopes:true,pageBase:'https://example.test/'+name.replace('_','-')+'/',
+      lockDocument:async(id,fn)=>{assert.equal(id,docId);return fn();}});
+    await assert.rejects(writer.registerCopy({doc_id:docId,classroom_course_id:courseId,coursework_id:courseWorkId,
+      submission_id:submissionId,student_id:googleUserId},code,{templateDocumentId:templateId},
+      {readClassroom:readAlternate}),{code:'DOC_WRITE_UNAVAILABLE'});
+  }
 });
 
 test('Observed draft schedule survives publication and stops at changed scope or conflicting snapshots',async()=>{

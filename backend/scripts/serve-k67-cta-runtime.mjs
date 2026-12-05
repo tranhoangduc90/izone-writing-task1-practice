@@ -168,7 +168,7 @@ for(const [name,settings,request] of [
   const canVerify=Boolean(settings?.verifyKeyFile);
   if(settings?.enabled!==true&&!canVerify)continue;
   if(settings?.enabled===true&&settings.readOnly===false&&!canVerify)throw Error('CTA_PRACTICE_VERIFY_CONFIG_INVALID');
-  const adapter=createPracticeCtaInventoryAdapter({...settings,name,request,docs:templateDocs,
+  const adapter=createPracticeCtaInventoryAdapter({...settings,name,request,docs:templateDocs,fallbackDocs:fallbackTemplateDocs,
     authorizeSource:canVerify?authorizePracticeSource:undefined,lockDocument:lockPracticeDoc,releaseObservations:practiceReleaseObservation});
   if(settings.enabled===true)autoAdapters.push(adapter);
   if(canVerify)practiceProducts[name]={key:secret(settings.verifyKeyFile),adapter};

@@ -16,6 +16,7 @@ const contracts={
 const scopeId=/^[1-9][0-9]{0,19}$/;
 const fileId=/^[A-Za-z0-9_-]{20,200}$/;
 const timestamp=/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?(?:Z|[+-]\d\d:\d\d)$/;
+const docsAccessError=/^(?:CTA_TEMPLATE|DOC)_HTTP_(403|404)$/;
 const documentMime='application/vnd.google-apps.document';
 const fail=code=>{throw Object.assign(new Error(code),{code});};
 
@@ -39,7 +40,7 @@ function *markers(tabs,pattern) {
 function locate(document,contract) {
   const matches=[...markers(document?.tabs,contract.code)];
   if(!matches.length)return null;
-  if(matches.length!==1 || !matches[0].tabId || !document.documentId || !document.revisionId)
+  if(matches.length!==1 || !matches[0].tabId || !document.documentId)
     fail('CTA_PRACTICE_CODE_AMBIGUOUS');
   const {code,tabId}=matches[0];
   const binding={document_id:document.documentId,tab_id:tabId,code};
@@ -83,10 +84,11 @@ async function coursework(get,courseId,courseWorkId) {
   return {work,path,templates};
 }
 
-export function createPracticeCtaInventoryAdapter({name,request,docs,readOnly=true,scopes=[],excludedCourseIds=[],releaseObservations,
+export function createPracticeCtaInventoryAdapter({name,request,docs,fallbackDocs,readOnly=true,scopes=[],excludedCourseIds=[],releaseObservations,
   writeAllScopes=false,lockDocument,authorizeSource,pageBase}) {
   const contract=contracts[name];
-  if(!contract||typeof request!=='function'||!docs?.read||!docs?.file)
+  if(!contract||typeof request!=='function'||!docs?.read||!docs?.file||
+    (fallbackDocs&&(!fallbackDocs.read||!fallbackDocs.file)))
     fail('CTA_PRACTICE_PREVIEW_CONFIG_INVALID');
   let page;
   if(!readOnly){
@@ -97,10 +99,19 @@ export function createPracticeCtaInventoryAdapter({name,request,docs,readOnly=tr
       !page.pathname.endsWith('/'+name.replace('_','-')+'/'))fail('CTA_PRACTICE_WRITE_CONFIG_INVALID');
   }
 
-  async function locateTemplate(ids,code) {
+  async function readWithFallback(operation,accountIndex){
+    const readers=accountIndex===1&&fallbackDocs?[fallbackDocs,docs]:[docs,fallbackDocs];
+    try{return await operation(readers[0]);}
+    catch(error){
+      if(!readers[1]||!docsAccessError.test(error.code||''))throw error;
+      return operation(readers[1]);
+    }
+  }
+
+  async function locateTemplate(ids,code,accountIndex) {
     const found=[];
     for(const id of ids){
-      const doc=await docs.read(id);
+      const doc=await readWithFallback(reader=>reader.read(id),accountIndex);
       if(doc===null)continue;
       if(doc?.documentId!==id)fail('CTA_PRACTICE_SOURCE_CHANGED');
       if(locate(doc,contract)?.code===code)found.push(id);
@@ -113,7 +124,7 @@ export function createPracticeCtaInventoryAdapter({name,request,docs,readOnly=tr
       ?await releaseObservations.lookup({courseId:work.courseId,courseWorkId:work.id,sourceVersion:work.updateTime,templateIds:templates})
       :null);
   }
-  async function attest(event,code,assignment,readClassroom,account){
+  async function attest(event,code,assignment,readClassroom,{account,accountIndex,forWrite=false}={}){
     const {doc_id:documentId,classroom_course_id:courseId,coursework_id:courseWorkId,
       submission_id:submissionId,student_id:googleUserId}=event;
     if(!contract.code.test(code)||!fileId.test(documentId)||!/^[A-Za-z0-9_-]{1,200}$/.test(submissionId)||
@@ -121,14 +132,13 @@ export function createPracticeCtaInventoryAdapter({name,request,docs,readOnly=tr
     const {work,path,templates}=await coursework(readClassroom,courseId,courseWorkId);
     if(assignment.observedSourceVersion!=null&&(work.updateTime!==assignment.observedSourceVersion||
       (await releaseOf(work,templates))!==assignment.classroomReleaseAt)||
-      await locateTemplate(templates,code)!==assignment.templateDocumentId||
+      await locateTemplate(templates,code,accountIndex)!==assignment.templateDocumentId||
       templates.includes(documentId)||!templates.includes(assignment.templateDocumentId)||
       (work.assigneeMode==='INDIVIDUAL_STUDENTS'&&!work.individualStudentsOptions?.studentIds?.includes(googleUserId)))
       fail('CTA_PRACTICE_SOURCE_CHANGED');
-    const [submission,student,file]=await Promise.all([
+    const [submission,student]=await Promise.all([
       readClassroom(path+'/studentSubmissions/'+submissionId),
       readClassroom('courses/'+courseId+'/students/'+googleUserId,{fields:'courseId,userId,profile(id,name(fullName),emailAddress)'}),
-      docs.file(documentId),
     ]);
     const attachments=(submission.assignmentSubmission?.attachments||[]).map(row=>row.driveFile?.id).filter(Boolean);
     const email=student.profile?.emailAddress?.toLowerCase();
@@ -136,19 +146,24 @@ export function createPracticeCtaInventoryAdapter({name,request,docs,readOnly=tr
       submission.userId!==googleUserId||!attachments.includes(documentId)||attachments.length>20||
       new Set(attachments).size!==attachments.length||attachments.some(id=>!fileId.test(id))||
       student.courseId!==courseId||student.userId!==googleUserId||student.profile?.id!==googleUserId||!email||
-      file?.id!==documentId||file.trashed===true||file.mimeType!==documentMime||
-      file.owners?.length!==1||file.owners[0].emailAddress?.toLowerCase()!==email)
+      (account&&(account.sub!==googleUserId||account.email?.toLowerCase()!==email)))
       fail('CTA_PRACTICE_COPY_OWNER_CHANGED');
-    const document=await docs.read(documentId);
-    const target=locate(document,contract);
-    if(document?.documentId!==documentId||target?.code!==code)fail('CTA_PRACTICE_CODE_MISMATCH');
-    for(const otherId of attachments.filter(id=>id!==documentId&&!templates.includes(id))) {
-      const other=await docs.read(otherId);
-      if(other!==null&&(other?.documentId!==otherId||locate(other,contract)?.code===code))
-        fail('CTA_PRACTICE_COPY_AMBIGUOUS');
-    }
-    if(account&&(account.sub!==googleUserId||account.email?.toLowerCase()!==email))
-      fail('CTA_PRACTICE_COPY_OWNER_CHANGED');
+    const checkCopy=async reader=>{
+      const file=await reader.file(documentId);
+      if(file?.id!==documentId||file.trashed===true||file.mimeType!==documentMime||
+        file.owners?.length!==1||file.owners[0].emailAddress?.toLowerCase()!==email)
+        fail('CTA_PRACTICE_COPY_OWNER_CHANGED');
+      const document=await reader.read(documentId);
+      const target=locate(document,contract);
+      if(document?.documentId!==documentId||target?.code!==code)fail('CTA_PRACTICE_CODE_MISMATCH');
+      for(const otherId of attachments.filter(id=>id!==documentId&&!templates.includes(id))) {
+        const other=await reader.read(otherId);
+        if(other!==null&&(other?.documentId!==otherId||locate(other,contract)?.code===code))
+          fail('CTA_PRACTICE_COPY_AMBIGUOUS');
+      }
+      return {document,target};
+    };
+    const {document,target}=forWrite?await checkCopy(docs):await readWithFallback(checkCopy,accountIndex);
     if(authorizeSource){
       const authority=await authorizeSource({courseId,googleUserId,email});
       if(!['mapped','unmapped'].includes(authority?.state))fail('CTA_PRACTICE_ERP_REVIEW_REQUIRED');
@@ -156,9 +171,10 @@ export function createPracticeCtaInventoryAdapter({name,request,docs,readOnly=tr
     return {document,tabId:target.tabId,heading:target.status,name:student.profile.name?.fullName};
   }
 
-  async function writeCopy(event,code,assignment,readClassroom){
-    const {document,tabId,heading}=await attest(event,code,assignment,readClassroom);
+  async function writeCopy(event,code,assignment,readClassroom,accountIndex){
+    const {document,tabId,heading}=await attest(event,code,assignment,readClassroom,{accountIndex,forWrite:true});
     const {documentId,revisionId}=document;
+    if(typeof revisionId!=='string'||!revisionId.trim())fail('DOC_WRITE_UNAVAILABLE');
     const input={documentId,tabId,code,courseId:event.classroom_course_id,courseWorkId:event.coursework_id,
       version:assignment.version,templateDocumentId:assignment.templateDocumentId,
       googleUserId:event.student_id,submissionId:event.submission_id};
@@ -211,9 +227,9 @@ export function createPracticeCtaInventoryAdapter({name,request,docs,readOnly=tr
     name,readOnly,scopes,excludedCourseIds,observesSchedules:true,
     findCode:document=>locate(document,contract)?.code??null,
     accepts:code=>contract.code.test(code),
-    async registerAssignment({courseId,courseWorkId,assignmentCode,templateDocumentId,sourceVersion,course,readClassroom}) {
+    async registerAssignment({courseId,courseWorkId,assignmentCode,templateDocumentId,sourceVersion,course,readClassroom,accountIndex}) {
       const {work,templates}=await coursework(readClassroom,courseId,courseWorkId);
-      if(work.updateTime!==sourceVersion||await locateTemplate(templates,assignmentCode)!==templateDocumentId)
+      if(work.updateTime!==sourceVersion||await locateTemplate(templates,assignmentCode,accountIndex)!==templateDocumentId)
         fail('CTA_PRACTICE_SOURCE_CHANGED');
       const release=await releaseOf(work,templates);
       const input={courseId,courseWorkId,code:assignmentCode,templateDocumentId,sourceVersion,
@@ -228,12 +244,12 @@ export function createPracticeCtaInventoryAdapter({name,request,docs,readOnly=tr
         fail('CTA_PRACTICE_ASSIGNMENT_RECEIPT_INVALID');
       return {...result,observedSourceVersion:sourceVersion};
     },
-    async inspectCopy(event,code,assignment,{readClassroom}) {
-      const proof=await attest(event,code,assignment,readClassroom);
-      return {documentId:event.doc_id,status:'eligible',tabId:proof.tabId,revisionId:proof.document.revisionId,
+    async inspectCopy(event,code,assignment,{readClassroom,accountIndex}) {
+      const proof=await attest(event,code,assignment,readClassroom,{accountIndex});
+      return {documentId:event.doc_id,status:'eligible',tabId:proof.tabId,revisionId:proof.document.revisionId??null,
         assignmentCode:code,version:assignment.version,classroomReleaseAt:assignment.classroomReleaseAt};
     },
-    async verifyCopy(input,readClassroom,account){
+    async verifyCopy(input,readClassroom,account,{accountIndex}={}){
       if(!authorizeSource)fail('CTA_PRACTICE_MAPPING_UNAVAILABLE');
       const {courseId,courseWorkId,submissionId,googleUserId,documentId,code,tabId,templateDocumentId}=input;
       ownedRead(readClassroom,courseId,courseWorkId);
@@ -244,7 +260,7 @@ export function createPracticeCtaInventoryAdapter({name,request,docs,readOnly=tr
       if(course?.id!==courseId||course.courseState!=='ACTIVE'||teacher?.courseId!==courseId||
         !/^[1-9][0-9]{0,39}$/.test(teacher.userId||''))fail('CTA_PRACTICE_SOURCE_CHANGED');
       const proof=await attest({doc_id:documentId,classroom_course_id:courseId,coursework_id:courseWorkId,
-        submission_id:submissionId,student_id:googleUserId},code,{templateDocumentId},readClassroom,account);
+        submission_id:submissionId,student_id:googleUserId},code,{templateDocumentId},readClassroom,{account,accountIndex});
       if(proof.tabId!==tabId||typeof proof.name!=='string'||!proof.name.trim())fail('CTA_PRACTICE_COPY_OWNER_CHANGED');
       if(account){
         const binding={document_id:documentId,tab_id:tabId,code};
@@ -256,8 +272,8 @@ export function createPracticeCtaInventoryAdapter({name,request,docs,readOnly=tr
       }
       return {name:proof.name};
     },
-    ...(!readOnly?{registerCopy(event,code,assignment,{readClassroom}){
-      return lockDocument(event.doc_id,()=>writeCopy(event,code,assignment,readClassroom));
+    ...(!readOnly?{registerCopy(event,code,assignment,{readClassroom,accountIndex}){
+      return lockDocument(event.doc_id,()=>writeCopy(event,code,assignment,readClassroom,accountIndex));
     }}:{}),
   };
 }

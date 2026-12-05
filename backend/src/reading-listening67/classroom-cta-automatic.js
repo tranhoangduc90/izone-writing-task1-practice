@@ -189,7 +189,7 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
             logScope.templateAccountIndex=match.templateAccountIndex;
             result.assignments++;
             const receipt = await product.registerAssignment({...scope,sourceVersion,readOnly,
-              assignmentCode:match.code,templateDocumentId:match.id,course,readClassroom});
+              assignmentCode:match.code,templateDocumentId:match.id,course,readClassroom,accountIndex});
             if (receipt?.ok !== true || !['registered', 'eligible'].includes(receipt.status)
               || typeof receipt.className !== 'string' || !receipt.className || (readOnly && receipt.created)) {
               throw Object.assign(Error('CTA_ASSIGNMENT_REGISTRATION_UNVERIFIED'), {code:'CTA_ASSIGNMENT_REGISTRATION_UNVERIFIED'});
@@ -215,7 +215,7 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
               copyOffsets.set(key, cursor + index + 1);
               try {
                 const proof = await copyAction.call(product, { doc_id: documentId, classroom_course_id: courseId, coursework_id: courseworkId,
-                  submission_id: classroom.submissionId, student_id: classroom.studentId, class_name: receipt.className },match.code,receipt,{readClassroom,templateDocumentId:match.id});
+                  submission_id: classroom.submissionId, student_id: classroom.studentId, class_name: receipt.className },match.code,receipt,{readClassroom,accountIndex,templateDocumentId:match.id});
                 const permitted = readOnly ? ['eligible', 'review'] : ['pending', 'verified'];
                 if (proof?.documentId !== documentId || !permitted.includes(proof.status)) {
                   throw Object.assign(Error('CTA_DOC_RECEIPT_UNVERIFIED'), { code: 'CTA_DOC_RECEIPT_UNVERIFIED' });

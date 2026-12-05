@@ -1,0 +1,150 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { createClassroomFastFoodScan } from '../src/reading-listening67/classroom-cta-fast-food.js';
+
+const courseId = '100', courseWorkId = '200';
+const template = 'fixture_fast_food_template_long';
+const copy = 'fixture_fast_food_personal_copy';
+const code = 'hw-writing-67-fast-food';
+const className = 'QA outside K67';
+const sourceVersion = '2026-12-05T06:00:00Z';
+const base = 'courses/' + courseId + '/courseWork';
+const work = {
+  id: courseWorkId, courseId, state: 'PUBLISHED', workType: 'ASSIGNMENT', updateTime: sourceVersion,
+  materials: [{ driveFile: { shareMode: 'STUDENT_COPY', driveFile: { id: template } } }],
+};
+function fixture() {
+  let hasCopy = false;
+  const read = async id => {
+    assert.equal(id, template);
+    return { documentId: id, revisionId: 'template-revision', body: { content: [
+      { paragraph: { elements: [{ textRun: { content: code + '\n' } }] } },
+    ] } };
+  };
+  const calls = [];
+  const get = async path => {
+    if (path === 'courses') return { courses: [{ id: courseId, name: className, courseState: 'ACTIVE' }] };
+    if (path === base) return { courseWork: [work] };
+    if (path === base + '/' + courseWorkId) return work;
+    assert.equal(path, base + '/' + courseWorkId + '/studentSubmissions');
+    const documents = [template, ...(hasCopy ? [copy] : [])];
+    return { studentSubmissions: [
+      { id: 'submission', userId: '300', courseId, courseWorkId, assignmentSubmission: {
+        attachments: documents.map(id => ({ driveFile: { id, alternateLink: 'https://docs.google.com/document/d/' + id + '/edit' } })),
+      } },
+    ] };
+  };
+  const submit = async event => {
+    calls.push(event);
+    if (event.operation) {
+      assert.deepEqual(event, { operation: 'register_fast_food', courseId, courseWorkId, sourceVersion, readOnly: event.readOnly });
+      return { ok: true, status: 'registered', assignmentId: 'assignment', created: calls.length === 1 && !event.readOnly, className };
+    }
+    assert.equal(event.doc_id, copy);
+    assert.equal(event.student_id, '300');
+    return { documentId: copy, status: 'verified' };
+  };
+  return { get, docs: { read }, submit, calls, makeCopy: () => { hasCopy = true; } };
+}
+
+test('registers the exact Classroom assignment before its late personal copy and ignores the shared template', async () => {
+  const f = fixture();
+  const scan = createClassroomFastFoodScan({ ...f, readOnly: false });
+  const first = await scan({ runId: 'fixture-first' });
+  assert.equal(first.created, 1);
+  assert.equal(first.verified, 0);
+  assert.equal(f.calls.length, 1);
+  f.makeCopy();
+  const second = await scan({ runId: 'fixture-second' });
+  assert.equal(second.created, 0);
+  assert.equal(second.verified, 1);
+  assert.equal(f.calls.length, 3);
+  assert.deepEqual(f.calls[2], { doc_id: copy, classroom_course_id: courseId, coursework_id: courseWorkId,
+    submission_id: 'submission', student_id: '300', class_name: className });
+});
+
+test('read-only scan resolves the assignment without invoking the document registrar', async () => {
+  const f = fixture();
+  f.makeCopy();
+  const result = await createClassroomFastFoodScan(f)({ runId: 'fixture-readonly' });
+  assert.equal(result.created, 0);
+  assert.equal(result.assignments, 1);
+  assert.equal(result.verified, 0);
+  assert.equal(f.calls.length, 1);
+  assert.equal(f.calls[0].readOnly, true);
+});
+
+test('finds a course under the second verified account without mixing pages of an interrupted read', async () => {
+  const f = fixture(), requests = [];
+  f.makeCopy();
+  const get = async (path, params) => {
+    requests.push(['primary', path, params.pageToken]);
+    if (path !== base) return f.get(path);
+    if (!params.pageToken) return { courseWork: [], nextPageToken: 'primary-next' };
+    throw Object.assign(Error('CTA_CLASSROOM_GET_403'), { code: 'CTA_CLASSROOM_GET_403' });
+  };
+  const fallbackGet = async (path, params) => {
+    requests.push(['fallback', path, params.pageToken]);
+    return f.get(path);
+  };
+  const result = await createClassroomFastFoodScan({ ...f, get, fallbackGet, readOnly: false })({ runId: 'fallback' });
+  assert.equal(result.verified, 1);
+  assert.equal(result.created, 1);
+  assert.deepEqual(requests.filter(([, path]) => path !== 'courses'), [
+    ['primary', base, undefined], ['primary', base, 'primary-next'], ['fallback', base, undefined],
+    ['fallback', base + '/' + courseWorkId, undefined],
+    ['fallback', base + '/' + courseWorkId + '/studentSubmissions', undefined],
+  ]);
+});
+
+test('bounded scans resume at another copy after Google rate limiting', async () => {
+  const f = fixture(), submitted = [], logs = [];
+  const firstCopy = 'fixture_fast_food_first_copy';
+  const get = (path, params) => path.endsWith('/studentSubmissions')
+    ? { studentSubmissions: [firstCopy, copy].map((id, index) => ({
+        id: 'submission-' + index, userId: String(300 + index), courseId, courseWorkId,
+        assignmentSubmission: { attachments: [{ driveFile: {
+          id, alternateLink: 'https://docs.google.com/document/d/' + id + '/edit',
+        } }] },
+      })) } : f.get(path, params);
+  const submit = event => {
+    if (event.operation) return f.submit(event);
+    submitted.push(event.doc_id);
+    if (event.doc_id === firstCopy) throw Object.assign(Error('GOOGLE_HTTP_429'), { code: 'GOOGLE_HTTP_429' });
+    return { documentId: event.doc_id, status: 'verified' };
+  };
+  const scan = createClassroomFastFoodScan({ ...f, get, submit, maxCopies: 1, readOnly: false, log: row => logs.push(row) });
+  assert.equal((await scan({ runId: 'bounded-1' })).status, 'partial');
+  const next = await scan({ runId: 'bounded-2' });
+  assert.deepEqual(submitted, [firstCopy, copy]);
+  assert.equal(next.verified, 1);
+  assert.equal(next.deferred, 1);
+  assert.ok(logs.some(row => row.runId === 'bounded-2' && row.stage === 'automatic_classroom_copy'
+    && !row.documentId && /^[a-f0-9]{24}$/.test(row.sourceTag)));
+});
+
+test('newly opened courses get an early scan without stopping the older course rotation', async () => {
+  const older = ['101', '102', '103', '104', '105'], extra = '999', inspected = [];
+  let active = older;
+  const get = path => {
+    if (path === 'courses') return { courses: active.map(id => ({ id, name: 'QA ' + id, courseState: 'ACTIVE' })) };
+    inspected.push(path.split('/')[1]);
+    return { courseWork: [] };
+  };
+  const scan = createClassroomFastFoodScan({ get, docs: {}, submit: () => assert.fail('no assignments'), maxCourses: 2 });
+  await scan({ runId: 'existing' });
+  active = [...older, extra];
+  await scan({ runId: 'fresh' });
+  await scan({ runId: 'rotation' });
+  assert.deepEqual(inspected, ['101', '102', '999', '103', '104', '105']);
+});
+
+test('excludes sandbox courses before reading any coursework and refuses a conflicting write scope', async () => {
+  const f = fixture();
+  const scan = createClassroomFastFoodScan({ ...f, excludedCourseIds: [courseId], readOnly: false,
+    submit: () => assert.fail('sandbox must never call the registrar') });
+  assert.equal((await scan({ runId: 'excluded' })).courses, 0);
+  assert.throws(() => createClassroomFastFoodScan({ ...f,
+    scopes: [{ courseId, courseWorkId }], excludedCourseIds: [courseId], readOnly: false,
+  }), /CTA_FAST_FOOD_SCOPE_INVALID/);
+});

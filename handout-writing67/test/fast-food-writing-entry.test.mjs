@@ -42,5 +42,25 @@ test('verified Fast Food Docs opens one private outline and reuses it without pu
   const loaded=await write(outline,scope);
   assert.equal(loaded.status,200);
   assert.equal((await loaded.json()).outline.approved,false);
+  const automatic={...scope,classRef:'classroom-1234',assignmentId:'hw-classroom-fast-food-intro-1234-5678'};
+  assert.equal((await write(open,{...automatic,classRef:'classroom-2345'})).status,403);
+  assert.equal((await write(open,automatic,{})).status,403);
+  const openedAuto=await write(open,automatic);
+  assert.equal(openedAuto.status,201);
+  const autoSession=(await openedAuto.json()).session;
+  assert.deepEqual(autoSession.writingEntry,{assignmentId:automatic.assignmentId,contentVersion:1});
+  assert.notEqual(autoSession.ref,session.ref);
+  assert.equal((await (await write(open,automatic)).json()).session.ref,autoSession.ref);
+  const anotherWork={...automatic,assignmentId:'hw-classroom-fast-food-intro-1234-9876'};
+  const otherVersion={...automatic,contentVersion:2};
+  assert.equal((await write(outline,anotherWork)).status,404);
+  for(const different of [anotherWork,otherVersion]){
+    const separatelyOpened=await write(open,different);
+    assert.equal(separatelyOpened.status,201);
+    assert.notEqual((await separatelyOpened.json()).session.ref,autoSession.ref);
+  }
+  const autoOutline=(await (await write(outline,automatic)).json()).outline;
+  assert.equal(autoOutline.ref,autoSession.ref);
+  assert.equal(autoOutline.approved,false);
   assert.deepEqual((await (await fetch(base+'/roster?activity=lesson3')).json()).classes,[]);
 });

@@ -122,6 +122,30 @@ test('reads the alternate-only Classroom template with its corresponding Docs re
   assert.ok(logs.some(row=>row.stage==='automatic_classroom_assignment'&&row.accountIndex===1&&row.readOnly===true));
 });
 
+test('tries the same template through the other Docs reader after a permission failure', async () => {
+  const f = fixture(), denied = [], fallback = [], logs = [];
+  const scan = createClassroomFastFoodScan({
+    ...f,
+    log: row => logs.push(row),
+    docs: {read(documentId) {
+      denied.push(documentId);
+      throw Object.assign(Error('denied'), {code:'CTA_TEMPLATE_HTTP_404'});
+    }},
+    fallbackGet: async path => {
+      assert.equal(path,'courses');
+      return {courses: []};
+    },
+    fallbackDocs: {read(documentId) { fallback.push(documentId); return f.docs.read(documentId); }},
+  });
+  const result = await scan({runId:'alternate-file-permission'});
+  assert.equal(result.status,'done');
+  assert.equal(result.assignments,1);
+  assert.equal(result.created,0);
+  assert.equal(denied.length,1);
+  assert.deepEqual(fallback,denied);
+  assert.ok(logs.some(row=>row.stage==='automatic_classroom_assignment'&&row.accountIndex===0&&row.templateAccountIndex===1));
+});
+
 test('bounded scans resume at another copy after Google rate limiting', async () => {
   const f = fixture(), submitted = [], logs = [];
   const firstCopy = 'fixture_fast_food_first_copy';

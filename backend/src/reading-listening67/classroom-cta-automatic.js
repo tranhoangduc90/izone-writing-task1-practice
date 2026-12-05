@@ -4,6 +4,17 @@ import { classroomSourceKey, createClassroomCtaDiscovery, createClassroomCtaInve
 const id = value => typeof value === 'string' && /^[1-9][0-9]{0,19}$/.test(value);
 const errorCode = error => /^[A-Z0-9_]{1,100}$/.test(error?.code || '') ? error.code : 'CTA_AUTOMATIC_UNKNOWN';
 const throttled = code => /(?:RATE_LIMITED|_429)$/.test(code);
+const templateAccessError = code => /^(?:CTA_TEMPLATE|DOC)_HTTP_(403|404)$/.test(code) || code === 'CTA_TEMPLATE_REVISION_UNAVAILABLE';
+
+async function readTemplate(docs, id) {
+  const document = await docs.read(id);
+  if (document === null) return null;
+  if (document?.documentId !== id)
+    throw Object.assign(Error('CTA_DOC_IDENTITY_MISMATCH'), {code:'CTA_DOC_IDENTITY_MISMATCH'});
+  if (!document.revisionId)
+    throw Object.assign(Error('CTA_TEMPLATE_REVISION_UNAVAILABLE'), {code:'CTA_TEMPLATE_REVISION_UNAVAILABLE'});
+  return document;
+}
 
 function productScope(adapter) {
   const {name, findCode, registerAssignment, registerCopy, inspectCopy, readOnly = true, scopes = [], excludedCourseIds = []} = adapter;
@@ -53,18 +64,23 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
       const cacheKey = reader.accountIndex + ':' + id;
       let memo = templates.get(cacheKey);
       if (!memo || memo.until <= clock()) {
-        const doc = await reader.docs.read(id);
+        let doc, templateAccountIndex = reader.accountIndex;
+        try {
+          doc = await readTemplate(reader.docs, id);
+        } catch (error) {
+          if (!fallbackDocs || !templateAccessError(errorCode(error))) throw error;
+          templateAccountIndex = reader.accountIndex === 0 ? 1 : 0;
+          doc = await readTemplate(templateAccountIndex === 1 ? fallbackDocs : docs, id);
+        }
         if (doc === null) {
           memo = { markers: new Map(), until: clock() + 15 * 60_000 };
         } else {
-          if (doc?.documentId !== id || !doc.revisionId)
-            throw Object.assign(Error('CTA_DOC_IDENTITY_MISMATCH'), {code:'CTA_DOC_IDENTITY_MISMATCH'});
           const markers = new Map();
           for (const adapter of products) {
             try { markers.set(adapter.name, {code:adapter.findCode(doc)}); }
             catch (error) { markers.set(adapter.name, {errorCode:errorCode(error)}); }
           }
-          memo = { markers, until: clock() + 15 * 60_000 };
+          memo = { markers, templateAccountIndex, until: clock() + 15 * 60_000 };
         }
         if (templates.size >= 512) templates.delete(templates.keys().next().value);
         templates.set(cacheKey, memo);
@@ -72,7 +88,7 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
       const marker = memo.markers.get(product.name);
       if (marker?.errorCode) throw Object.assign(Error(marker.errorCode), {code:marker.errorCode});
       if (marker?.code && (!product.accepts || product.accepts(marker.code, context)))
-        matches.push({code:marker.code,id});
+        matches.push({code:marker.code,id,templateAccountIndex:memo.templateAccountIndex});
     }
     if (matches.length > 1) throw Object.assign(Error('CTA_TEMPLATE_AMBIGUOUS'), {code:'CTA_TEMPLATE_AMBIGUOUS'});
     return matches[0];
@@ -170,6 +186,7 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
             const match = await templateMatches(templateIds,product,item,selectedReader);
             if (!match) continue;
             logScope.assignmentCode=match.code;
+            logScope.templateAccountIndex=match.templateAccountIndex;
             result.assignments++;
             const receipt = await product.registerAssignment({...scope,sourceVersion,readOnly,
               assignmentCode:match.code,templateDocumentId:match.id,course,readClassroom});

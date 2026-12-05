@@ -242,5 +242,30 @@ test('Speaking preview checks the late personal copy without registering or writ
   const third=await scan({runId:'speaking-copy-mismatch'});
   assert.equal(third.status,'partial');
   assert.equal(third.eligible,undefined);
-  assert.throws(()=>createSpeakingCtaInventoryAdapter({request,readOnly:false}),{code:'SPEAKING_CLASSROOM_WRITER_UNAVAILABLE'});
+  assert.throws(()=>createSpeakingCtaInventoryAdapter({request,readOnly:false}),{code:'SPEAKING_CLASSROOM_WRITE_SCOPE_REQUIRED'});
+});
+
+test('Speaking canary writes only after registration and requires the matching native Pages URL', async () => {
+  const version='a'.repeat(64), assignmentCode='67-speaking-ly_do_hanh_vi';
+  const scope={courseId:'130',courseWorkId:'301'},templateDocumentId='template-speaking-ca';
+  const sourceVersion='2026-12-05T10:00:00.000Z', doc='speaking-canary-copy';
+  const calls=[];
+  let destination=doc;
+  const request=async (path,body)=>{
+    calls.push({path,body});
+    if(path.endsWith('/assignment'))return {ok:true,result:{...scope,assignmentCode,templateDocumentId,
+      sourceVersion,version,status:'registered',created:true}};
+    const url=new URL('https://tranhoangduc90.github.io/izone-ai-team-pages/speaking-homework/lesson-6.html');
+    url.search=new URLSearchParams({documentId:destination,assignmentCode,contentVersion:version,classroomHomework:'1'});
+    return {ok:true,result:{status:'verified',url:url.href,documentId:doc,revisionId:'rev-2',version,assignmentCode,wrote:true}};
+  };
+  const adapter=createSpeakingCtaInventoryAdapter({request,readOnly:false,scopes:[scope]});
+  const registered=await adapter.registerAssignment({...scope,sourceVersion,templateDocumentId,assignmentCode});
+  const event={doc_id:doc,classroom_course_id:scope.courseId,coursework_id:scope.courseWorkId,submission_id:'fixture',student_id:'555'};
+  assert.equal((await adapter.registerCopy(event,assignmentCode,registered)).wrote,true);
+  assert.equal(calls[0].body.checkOnly,false);
+  assert.ok(calls[1].path.endsWith('/copy/write'));
+  assert.deepEqual(calls[1].body,{...scope,assignmentCode,version,documentId:doc,submissionId:'fixture',googleUserId:'555'});
+  destination='wrong-copy';
+  await assert.rejects(adapter.registerCopy(event,assignmentCode,registered),{code:'SPEAKING_CLASSROOM_COPY_RECEIPT_INVALID'});
 });

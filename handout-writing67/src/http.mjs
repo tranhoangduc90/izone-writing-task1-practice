@@ -127,12 +127,20 @@ export function createApi({service,teacher=null,processor=null,origins,internalS
       else if(path===prefix+'/sessions'&&req.method==='POST'){
         const input=await jsonBody(req);
         if(['lesson4','lesson6','lesson8'].includes(input?.activity)&&!equal(req.headers.authorization,writingEntryKey&&'Bearer '+writingEntryKey))fail('WRITING_ENTRY_REQUIRED',403);
-        value=await service.open(input,req.headers.authorization?.replace(/^Bearer /,''));status=201;
+        const verifiedClassroomIdeas=!origin&&Boolean(writingEntryKey)&&equal(req.headers.authorization,'Bearer '+writingEntryKey);
+        value=await service.open(input,req.headers.authorization?.replace(/^Bearer /,''),{verifiedClassroomIdeas});status=201;
       }
       else if(path===prefix+'/integrations/homework/lesson5/open'&&req.method==='POST'){
         if(origin||!writingEntryKey||!equal(req.headers.authorization,'Bearer '+writingEntryKey))fail('WRITING_ENTRY_REQUIRED',403);
         const {classRef,studentRef,lesson4Entry}=await jsonBody(req);
         value=await service.open({activity:'lesson5',classRef,studentRef},undefined,{verifiedLesson5:true,lesson4Entry});status=201;
+      }
+      else if(req.method==='POST'&&[prefix+'/integrations/homework/classroom-guided/open',
+        prefix+'/integrations/homework/classroom-guided/outline'].includes(path)){
+        if(origin||!writingEntryKey||!equal(req.headers.authorization,'Bearer '+writingEntryKey))fail('WRITING_ENTRY_REQUIRED',403);
+        const input=await jsonBody(req);
+        if(path.endsWith('/open')){value=await service.openClassroomGuidedWriting(input);status=201;}
+        else value={outline:await service.readClassroomGuidedWritingOutline(input)};
       }
       else if(lesson3Entry){
         const input=await jsonBody(req);
@@ -206,7 +214,7 @@ export function createApi({service,teacher=null,processor=null,origins,internalS
         const match=path.match(/^\/api\/handout67\/v1\/sessions\/([^/]+)(?:\/(practice|responses|checks|attest|edit|threads|idea2|vocabulary\/(?:[012]|all)\/retry))?$/);
         if(!match||!uuid.test(match[1]))fail('NOT_FOUND',404);
         const ref=match[1],token=req.headers.authorization?.replace(/^Bearer /,'');
-        if((token?.startsWith('writing4-')||token?.startsWith('writing7-')||token?.startsWith('writing8-')||token?.startsWith('writing9-'))&&!equal(req.headers['x-handout67-writing-entry'],writingEntryKey))fail('WRITING_ENTRY_REQUIRED',403);
+        if((token?.startsWith('writing4-')||token?.startsWith('writing6-classroom-')||token?.startsWith('writing-guided-')||token?.startsWith('writing7-')||token?.startsWith('writing8-')||token?.startsWith('writing9-'))&&!equal(req.headers['x-handout67-writing-entry'],writingEntryKey))fail('WRITING_ENTRY_REQUIRED',403);
         if(req.method==='GET'&&!match[2]){
           const result=await service.readForPoll(ref,token,req.headers['if-none-match']);
           if(result.etag){

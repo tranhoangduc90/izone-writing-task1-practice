@@ -1,4 +1,5 @@
-import { locateReading67Homework } from './web-homework-docs.js';
+import { locateReading67Homework,planReading67HomeworkWrite } from './web-homework-docs.js';
+import { practiceBoundaryDigest } from './classroom-practice-boundary.js';
 
 const contracts={
   reading_practice:{
@@ -45,7 +46,7 @@ function locate(document,contract) {
   for(const status of contract.status) {
     try {
       locateReading67Homework(document,binding,{cta:contract.cta,status});
-      return matches[0];
+      return {...matches[0],status};
     }catch(error){
       if(error.code!=='DOC_STATUS_AMBIGUOUS')throw error;
     }
@@ -82,10 +83,20 @@ async function coursework(get,courseId,courseWorkId) {
   return {work,path,templates};
 }
 
-export function createPracticeCtaInventoryAdapter({name,request,docs,readOnly=true,scopes=[],excludedCourseIds=[],releaseObservations}) {
+export function createPracticeCtaInventoryAdapter({name,request,docs,readOnly=true,scopes=[],excludedCourseIds=[],releaseObservations,
+  writeAllScopes=false,lockDocument,authorizeSource,pageBase}) {
   const contract=contracts[name];
-  if(!contract||!readOnly||typeof request!=='function'||!docs?.read||!docs?.file)
+  if(!contract||typeof request!=='function'||!docs?.read||!docs?.file)
     fail('CTA_PRACTICE_PREVIEW_CONFIG_INVALID');
+  let page;
+  if(!readOnly){
+    if((!scopes.length&&!writeAllScopes)||typeof lockDocument!=='function'||typeof authorizeSource!=='function'||typeof docs.write!=='function')
+      fail('CTA_PRACTICE_WRITE_CONFIG_INVALID');
+    try{page=new URL(pageBase);}catch{fail('CTA_PRACTICE_WRITE_CONFIG_INVALID');}
+    if(page.protocol!=='https:'||page.username||page.password||page.search||page.hash||
+      !page.pathname.endsWith('/'+name.replace('_','-')+'/'))fail('CTA_PRACTICE_WRITE_CONFIG_INVALID');
+  }
+
   async function locateTemplate(ids,code) {
     const found=[];
     for(const id of ids){
@@ -102,6 +113,100 @@ export function createPracticeCtaInventoryAdapter({name,request,docs,readOnly=tr
       ?await releaseObservations.lookup({courseId:work.courseId,courseWorkId:work.id,sourceVersion:work.updateTime,templateIds:templates})
       :null);
   }
+  async function attest(event,code,assignment,readClassroom,account){
+    const {doc_id:documentId,classroom_course_id:courseId,coursework_id:courseWorkId,
+      submission_id:submissionId,student_id:googleUserId}=event;
+    if(!contract.code.test(code)||!fileId.test(documentId)||!/^[A-Za-z0-9_-]{1,200}$/.test(submissionId)||
+        !/^[1-9][0-9]{0,39}$/.test(googleUserId))fail('CTA_PRACTICE_COPY_INVALID');
+    const {work,path,templates}=await coursework(readClassroom,courseId,courseWorkId);
+    if(assignment.observedSourceVersion!=null&&(work.updateTime!==assignment.observedSourceVersion||
+      (await releaseOf(work,templates))!==assignment.classroomReleaseAt)||
+      await locateTemplate(templates,code)!==assignment.templateDocumentId||
+      templates.includes(documentId)||!templates.includes(assignment.templateDocumentId)||
+      (work.assigneeMode==='INDIVIDUAL_STUDENTS'&&!work.individualStudentsOptions?.studentIds?.includes(googleUserId)))
+      fail('CTA_PRACTICE_SOURCE_CHANGED');
+    const [submission,student,file]=await Promise.all([
+      readClassroom(path+'/studentSubmissions/'+submissionId),
+      readClassroom('courses/'+courseId+'/students/'+googleUserId,{fields:'courseId,userId,profile(id,name(fullName),emailAddress)'}),
+      docs.file(documentId),
+    ]);
+    const attachments=(submission.assignmentSubmission?.attachments||[]).map(row=>row.driveFile?.id).filter(Boolean);
+    const email=student.profile?.emailAddress?.toLowerCase();
+    if(submission.id!==submissionId||submission.courseId!==courseId||submission.courseWorkId!==courseWorkId||
+      submission.userId!==googleUserId||!attachments.includes(documentId)||attachments.length>20||
+      new Set(attachments).size!==attachments.length||attachments.some(id=>!fileId.test(id))||
+      student.courseId!==courseId||student.userId!==googleUserId||student.profile?.id!==googleUserId||!email||
+      file?.id!==documentId||file.trashed===true||file.mimeType!==documentMime||
+      file.owners?.length!==1||file.owners[0].emailAddress?.toLowerCase()!==email)
+      fail('CTA_PRACTICE_COPY_OWNER_CHANGED');
+    const document=await docs.read(documentId);
+    const target=locate(document,contract);
+    if(document?.documentId!==documentId||target?.code!==code)fail('CTA_PRACTICE_CODE_MISMATCH');
+    for(const otherId of attachments.filter(id=>id!==documentId&&!templates.includes(id))) {
+      const other=await docs.read(otherId);
+      if(other!==null&&(other?.documentId!==otherId||locate(other,contract)?.code===code))
+        fail('CTA_PRACTICE_COPY_AMBIGUOUS');
+    }
+    if(account&&(account.sub!==googleUserId||account.email?.toLowerCase()!==email))
+      fail('CTA_PRACTICE_COPY_OWNER_CHANGED');
+    if(authorizeSource){
+      const authority=await authorizeSource({courseId,googleUserId,email});
+      if(!['mapped','unmapped'].includes(authority?.state))fail('CTA_PRACTICE_ERP_REVIEW_REQUIRED');
+    }
+    return {document,tabId:target.tabId,heading:target.status,name:student.profile.name?.fullName};
+  }
+
+  async function writeCopy(event,code,assignment,readClassroom){
+    const {document,tabId,heading}=await attest(event,code,assignment,readClassroom);
+    const {documentId,revisionId}=document;
+    const input={documentId,tabId,code,courseId:event.classroom_course_id,courseWorkId:event.coursework_id,
+      version:assignment.version,templateDocumentId:assignment.templateDocumentId,
+      googleUserId:event.student_id,submissionId:event.submission_id};
+    const route='/api/admin/classroom-practice/copy';
+    const fields=['documentId','tabId','code','courseId','courseWorkId','version','submissionId'];
+    function checked(receipt){
+      if(receipt?.ok!==true||fields.some(field=>receipt[field]!==input[field])||
+        !['reserved','verified'].includes(receipt.status)||!/^[0-9a-f-]{36}$/i.test(receipt.bindingId||''))
+        fail('CTA_PRACTICE_COPY_RECEIPT_INVALID');
+      const expected=new URL(page);
+      expected.searchParams.set('lesson',code);
+      expected.hash='classroom='+receipt.bindingId;
+      if(receipt.entryUrl!==expected.href)fail('CTA_PRACTICE_COPY_RECEIPT_INVALID');
+      return receipt;
+    }
+    const receipt=checked(await request(route,input));
+    const expectedUrl=receipt.entryUrl,binding={document_id:documentId,tab_id:tabId,code,sourceMode:'classroom_homework'};
+    const layout={cta:contract.cta,status:heading};
+    const job={kind:'cta',payload:{url:expectedUrl}};
+    const cta=locateReading67Homework(document,binding,layout).cta;
+    const urls=cta.fragments.flatMap(fragment=>fragment.chars.map(character=>character.style.link?.url)).filter(Boolean);
+    if(urls.some(url=>url!==expectedUrl))fail('CTA_PRACTICE_EXISTING_LINK_REVIEW');
+    const plan=planReading67HomeworkWrite(document,binding,job,layout);
+    if(receipt.status==='verified'){
+      if(!plan.verified)fail('CTA_PRACTICE_CONFIRMED_LINK_CHANGED');
+      return receipt;
+    }
+    const boundary=practiceBoundaryDigest(document,tabId,cta.fragments);
+    const armed=checked(await request(route,{...input,boundary,revision:revisionId}));
+    if(armed.status!=='reserved'||armed.boundary!==boundary||armed.revision!==revisionId)
+      fail('CTA_PRACTICE_COPY_RECEIPT_INVALID');
+    let current=document;
+    if(!plan.verified){
+      let writeError;
+      try{await docs.write(documentId,plan);}catch(error){writeError=error;}
+      current=await docs.read(documentId);
+      const readback=planReading67HomeworkWrite(current,{...binding,ctaTerminators:plan.terminators},job,layout);
+      if(!readback.verified){
+        if(writeError)throw writeError;
+        fail('CTA_PRACTICE_READBACK_MISMATCH');
+      }
+    }
+    if(practiceBoundaryDigest(current,tabId,cta.fragments)!==boundary)fail('CTA_PRACTICE_BOUNDARY_CHANGED');
+    const complete=checked(await request(route,{...input,boundary,revision:current.revisionId,observedUrl:expectedUrl}));
+    if(complete.status!=='verified'||complete.boundary!==boundary||complete.revision!==current.revisionId)
+      fail('CTA_PRACTICE_COPY_RECEIPT_INVALID');
+    return complete;
+  }
   return {
     name,readOnly,scopes,excludedCourseIds,observesSchedules:true,
     findCode:document=>locate(document,contract)?.code??null,
@@ -112,9 +217,10 @@ export function createPracticeCtaInventoryAdapter({name,request,docs,readOnly=tr
         fail('CTA_PRACTICE_SOURCE_CHANGED');
       const release=await releaseOf(work,templates);
       const input={courseId,courseWorkId,code:assignmentCode,templateDocumentId,sourceVersion,
-        className:course.classroomName,classroomReleaseAt:release,checkOnly:true};
+        className:course.classroomName,classroomReleaseAt:release,checkOnly:readOnly};
       const result=await request('/api/admin/classroom-practice/assignment',input);
-      if(result?.ok!==true||!['registered','eligible'].includes(result.status)||result.created!==false||
+      if(result?.ok!==true||!['registered','eligible'].includes(result.status)||
+        typeof result.created!=='boolean'||(readOnly&&result.created)||(!readOnly&&result.status!=='registered')||
         result.courseId!==courseId||result.courseWorkId!==courseWorkId||result.code!==assignmentCode||
         result.templateDocumentId!==templateDocumentId||result.classroomReleaseAt!==release||
         typeof result.version!=='string'||!result.version||!/^[a-f0-9]{64}$/.test(result.digest || '')||
@@ -123,39 +229,35 @@ export function createPracticeCtaInventoryAdapter({name,request,docs,readOnly=tr
       return {...result,observedSourceVersion:sourceVersion};
     },
     async inspectCopy(event,code,assignment,{readClassroom}) {
-      const {doc_id:documentId,classroom_course_id:courseId,coursework_id:courseWorkId,
-        submission_id:submissionId,student_id:googleUserId}=event;
-      if(!fileId.test(documentId)||!/^[A-Za-z0-9_-]{1,200}$/.test(submissionId)||
-          !/^[1-9][0-9]{0,39}$/.test(googleUserId))fail('CTA_PRACTICE_COPY_INVALID');
-      const {work,path,templates}=await coursework(readClassroom,courseId,courseWorkId);
-      if(work.updateTime!==assignment.observedSourceVersion||(await releaseOf(work,templates))!==assignment.classroomReleaseAt||
-        templates.includes(documentId)||!templates.includes(assignment.templateDocumentId)||
-        (work.assigneeMode==='INDIVIDUAL_STUDENTS'&&!work.individualStudentsOptions?.studentIds?.includes(googleUserId)))
-        fail('CTA_PRACTICE_SOURCE_CHANGED');
-      const [submission,student,file]=await Promise.all([
-        readClassroom(path+'/studentSubmissions/'+submissionId),
-        readClassroom('courses/'+courseId+'/students/'+googleUserId,{fields:'courseId,userId,profile(id,emailAddress)'}),
-        docs.file(documentId),
-      ]);
-      const attachments=(submission.assignmentSubmission?.attachments||[]).map(row=>row.driveFile?.id).filter(Boolean);
-      const email=student.profile?.emailAddress?.toLowerCase();
-      if(submission.id!==submissionId||submission.courseId!==courseId||submission.courseWorkId!==courseWorkId||
-        submission.userId!==googleUserId||!attachments.includes(documentId)||attachments.length>20||
-        new Set(attachments).size!==attachments.length||attachments.some(id=>!fileId.test(id))||
-        student.courseId!==courseId||student.userId!==googleUserId||student.profile?.id!==googleUserId||!email||
-        file?.id!==documentId||file.trashed===true||file.mimeType!==documentMime||
-        file.owners?.length!==1||file.owners[0].emailAddress?.toLowerCase()!==email)
-        fail('CTA_PRACTICE_COPY_OWNER_CHANGED');
-      const document=await docs.read(documentId);
-      const target=locate(document,contract);
-      if(document?.documentId!==documentId||target?.code!==code)fail('CTA_PRACTICE_CODE_MISMATCH');
-      for(const otherId of attachments.filter(id=>id!==documentId&&!templates.includes(id))) {
-        const other=await docs.read(otherId);
-        if(other!==null&&(other?.documentId!==otherId||locate(other,contract)?.code===code))
-          fail('CTA_PRACTICE_COPY_AMBIGUOUS');
-      }
-      return {documentId,status:'eligible',tabId:target.tabId,revisionId:document.revisionId,
+      const proof=await attest(event,code,assignment,readClassroom);
+      return {documentId:event.doc_id,status:'eligible',tabId:proof.tabId,revisionId:proof.document.revisionId,
         assignmentCode:code,version:assignment.version,classroomReleaseAt:assignment.classroomReleaseAt};
     },
+    async verifyCopy(input,readClassroom,account){
+      if(!authorizeSource)fail('CTA_PRACTICE_MAPPING_UNAVAILABLE');
+      const {courseId,courseWorkId,submissionId,googleUserId,documentId,code,tabId,templateDocumentId}=input;
+      ownedRead(readClassroom,courseId,courseWorkId);
+      const [course,teacher]=await Promise.all([
+        readClassroom('courses/'+courseId,{fields:'id,courseState'}),
+        readClassroom('courses/'+courseId+'/teachers/me',{fields:'courseId,userId'}),
+      ]);
+      if(course?.id!==courseId||course.courseState!=='ACTIVE'||teacher?.courseId!==courseId||
+        !/^[1-9][0-9]{0,39}$/.test(teacher.userId||''))fail('CTA_PRACTICE_SOURCE_CHANGED');
+      const proof=await attest({doc_id:documentId,classroom_course_id:courseId,coursework_id:courseWorkId,
+        submission_id:submissionId,student_id:googleUserId},code,{templateDocumentId},readClassroom,account);
+      if(proof.tabId!==tabId||typeof proof.name!=='string'||!proof.name.trim())fail('CTA_PRACTICE_COPY_OWNER_CHANGED');
+      if(account){
+        const binding={document_id:documentId,tab_id:tabId,code};
+        const layout={cta:contract.cta,status:proof.heading};
+        const current=locateReading67Homework(proof.document,binding,layout).cta;
+        if(typeof input.entryUrl!=='string'||!input.entryUrl.startsWith('https://')||
+          !current.fragments.every(fragment=>fragment.chars.every(character=>character.style.link?.url===input.entryUrl)))
+          fail('CTA_PRACTICE_COPY_LINK_CHANGED');
+      }
+      return {name:proof.name};
+    },
+    ...(!readOnly?{registerCopy(event,code,assignment,{readClassroom}){
+      return lockDocument(event.doc_id,()=>writeCopy(event,code,assignment,readClassroom));
+    }}:{}),
   };
 }

@@ -38,12 +38,12 @@
   "readingPractice": {
     "origin": "http://izone-reading-practice67:8808",
     "keyFile": "/run/k67-cta/reading-practice-key",
-    "autoClassroom": {"enabled": false, "readOnly": true, "scopes": []}
+    "autoClassroom": {"enabled": false, "readOnly": true, "scopes": [], "pageBase": "https://tranhoangduc90.github.io/izone-ai-team-pages/reading-practice/"}
   },
   "listeningPractice": {
     "origin": "http://izone-listening-practice67:8818",
     "keyFile": "/run/k67-cta/listening-practice-key",
-    "autoClassroom": {"enabled": false, "readOnly": true, "scopes": []}
+    "autoClassroom": {"enabled": false, "readOnly": true, "scopes": [], "pageBase": "https://tranhoangduc90.github.io/izone-ai-team-pages/listening-practice/"}
   },
   "extraSpeakingClasses": {},
   "writing": {

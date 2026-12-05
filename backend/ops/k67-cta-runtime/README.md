@@ -60,3 +60,9 @@ Quay lui bằng trạng thái `draining` và epoch tăng. Kiểm writer, job lea
 Trong QA, giới hạn cùng lớp và Coursework bằng các mục autoClassroom.scopes của Reading và Listening thực chiến. Đọc đối soát sản phẩm mặc định tắt và chưa có tuyến ghi Docs từ adapter này. Cờ practiceClassroomScheduleObservation là cờ riêng. Khi bật, sau migration 2026-12-05-cta-classroom-release-observation.sql, bộ quét lưu lịch dự kiến đã quan sát ở nháp vào kho nội bộ CTA, kể cả khi đối soát sản phẩm chỉ đọc. Giữ cờ này tắt nếu lượt chạy cần chỉ đọc cả kho nội bộ.
 
 Ngày phát dự kiến chỉ được kế thừa khi khớp lớp, bài giao, bộ mẫu và thứ tự các phiên bản Classroom. Nháp được sửa bỏ lịch thay thế mốc cũ. Cùng phiên bản với dữ liệu mâu thuẫn sẽ bỏ mốc và log để đối soát. Nếu chưa quan sát được nháp phù hợp, kết quả lịch để trống. Hạn nộp, thời lượng làm bài và thời điểm cập nhật Coursework không dùng thay lịch dự kiến.
+
+Các lệnh ghi tự động bài thực chiến chỉ bật theo từng sản phẩm. Cấu hình autoClassroom cần verifyKeyFile riêng của sản phẩm, pageBase HTTPS đúng ứng dụng và scopes giới hạn trước lần ghi đầu. Đọc đối soát đặt readOnly true. Ghi tất cả phạm vi cần writeAllScopes true sau khi qua ca giới hạn. Cấu hình mặc định giữ tắt.
+
+Mỗi sản phẩm gọi POST /internal/classroom-practice/{product}/verify bằng khóa riêng trên mạng nội bộ. API kiểm đúng lớp đang hoạt động, tài khoản giáo viên đọc, bài giao, mẫu, bản nộp, Docs, chủ Drive và hồ sơ mapping. Kho mapping chỉ cần đọc các bảng đối soát đã cấp; lỗi kết nối hoặc lớp/học viên chờ duyệt sẽ dừng xác minh. Giữ endpoint xác minh phục vụ link đã gắn khi tắt bộ nhận bài mới.
+
+Bộ ghi giữ khóa theo Docs xuyên qua xác minh, lưu mốc nội dung ngoài vùng định dạng nút, ghi với revision và đọc lại. Nếu mất phản hồi Google, đọc lại đúng bản trước khi thử tiếp. Chỉ đọc lại đúng link và khớp nội dung ngoài vùng sửa mới kích hoạt quyền mở. Link đang trỏ đích khác hoặc nội dung ngoài nút đổi trong lượt pending sẽ vào đối soát.

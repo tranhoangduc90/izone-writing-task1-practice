@@ -91,8 +91,11 @@ export function createK67CtaRuntime({ nativeStore, listScope, resolveSpeakingCou
     return nativeStore.withAutomaticSlot(slotAt(clock, automaticCtaPeriod), async runId => {
       try {
         const result = await scanAutomatic({ runId });
-        if (result.rateLimited) automaticPausedUntil = clock() + googleCooldownMs;
-        return result;
+        if (!result.rateLimited) return result;
+        automaticPausedUntil = Math.max(clock() + googleCooldownMs, result.googleRetryAt ?? 0);
+        log({ stage: 'automatic_classroom_schedule', runId, status: 'rate_limited',
+          rateLimitUntil: new Date(automaticPausedUntil).toISOString() });
+        return { ...result, rateLimitUntil: automaticPausedUntil };
       } catch (error) {
         log({ stage: 'automatic_classroom_scan', runId, status: 'failure',
           errorCode: codeOf(error, 'CTA_AUTOMATIC_SCAN_FAILED') });

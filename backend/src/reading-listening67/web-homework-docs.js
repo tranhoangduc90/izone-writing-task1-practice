@@ -206,7 +206,7 @@ export function createReading67GoogleDocs(auth,{fetcher=fetch}={}){
  async function call(documentId,suffix,body,timeoutMs=10000){
   const access=await auth.getAccessToken(),token=typeof access==='string'?access:access.token;
   const response=await fetcher('https://docs.googleapis.com/v1/documents/'+encodeURIComponent(documentId)+suffix,{method:body?'POST':'GET',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},...(body?{body:JSON.stringify(body)}:{}),signal:AbortSignal.timeout(Math.min(10000,timeoutMs))});
-  if(!response.ok){const code=[401,403,404,429].includes(response.status)||response.status>=500?'DOC_HTTP_'+response.status:'DOC_RETRY';throw new WebGradingError(code,503);}
+  if(!response.ok){const code=[401,403,404,429].includes(response.status)||response.status>=500?'DOC_HTTP_'+response.status:'DOC_RETRY';throw Object.assign(new WebGradingError(code,503), {retryAfter:response.headers?.get('Retry-After')});}
   return response.json();
  }
  return {read:(id,{timeoutMs,publishedOnly=false}={})=>call(id,'?includeTabsContent=true'

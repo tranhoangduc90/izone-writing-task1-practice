@@ -1,9 +1,11 @@
 import { createHash } from 'node:crypto';
 import { classroomSourceKey, createClassroomCtaDiscovery, createClassroomCtaInventory } from './classroom-cta-discovery.js';
 
+import { googleRetryAfterAt } from './classroom-cta-google.js';
+
 const id = value => typeof value === 'string' && /^[1-9][0-9]{0,19}$/.test(value);
 const errorCode = error => /^[A-Z0-9_]{1,100}$/.test(error?.code || '') ? error.code : 'CTA_AUTOMATIC_UNKNOWN';
-const throttled = code => /(?:RATE_LIMITED|_429)$/.test(code);
+const throttled = error => error?.status === 429 || /(?:RATE_LIMITED|_429)$/.test(errorCode(error));
 const templateAccessError = code => /^(?:CTA_TEMPLATE|DOC)_HTTP_(403|404)$/.test(code);
 
 async function readTemplate(docs, id) {
@@ -99,9 +101,14 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
     const started = clock();
     const result = { status: 'done', courses: 0, assignments: 0, created: 0, verified: 0, pending: 0, deferred: 0, readOnly };
     const managed = new Map();
-    const postpone = (courseId, courseWorkId = null) => {
-      interruptedCourses.set(courseId, courseWorkId);
+    const recordRateLimit = error => {
       result.rateLimited = true;
+      const retryAt = googleRetryAfterAt(error.retryAfter, clock());
+      if (retryAt !== undefined) result.googleRetryAt = retryAt;
+    };
+    const postpone = (error, courseId, courseWorkId = null) => {
+      interruptedCourses.set(courseId, courseWorkId);
+      recordRateLimit(error);
     };
     for (const reader of readers) {
       try {
@@ -119,7 +126,7 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
         const errorId = errorCode(error);
         result.status = 'partial';
         emit('automatic_classroom_inventory', runId, { accountIndex: reader.accountIndex, errorCode: errorId });
-        if (throttled(errorId)) { result.rateLimited = true; break; }
+        if (throttled(error)) { recordRateLimit(error); break; }
       }
     }
     if (result.status === 'done') {
@@ -181,7 +188,7 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
               const errorId=errorCode(error);
               result.status='partial';
               emit('automatic_classroom_release_observation',runId,{courseId:course.courseId,errorCode:errorId});
-              if (throttled(errorId)) { postpone(course.courseId, interruptedAssignment); break scan; }
+              if (throttled(error)) { postpone(error, course.courseId, interruptedAssignment); break scan; }
             }
           }
           break;
@@ -192,7 +199,7 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
           });
           if (['CTA_CLASSROOM_GET_403', 'CTA_CLASSROOM_GET_404'].includes(errorId) && index + 1 < course.readers.length) continue;
           result.status = 'partial';
-          if (throttled(errorId)) { postpone(course.courseId, interruptedAssignment); break scan; }
+          if (throttled(error)) { postpone(error, course.courseId, interruptedAssignment); break scan; }
           break;
         }
       }
@@ -259,7 +266,7 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
                 else {
                   result.status = 'partial';
                   emit('automatic_classroom_copy', runId, { ...logScope, sourceTag, errorCode: errorId });
-                  if (throttled(errorId)) { postpone(courseId, courseworkId); break scan; }
+                  if (throttled(error)) { postpone(error, courseId, courseworkId); break scan; }
                 }
               }
             }
@@ -269,7 +276,7 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
             const errorId = errorCode(error);
             result.status = 'partial';
             emit('automatic_classroom_assignment', runId, { ...logScope, errorCode: errorId, readOnly });
-            if (throttled(errorId)) { postpone(courseId, courseworkId); break scan; }
+            if (throttled(error)) { postpone(error, courseId, courseworkId); break scan; }
           }
         }
         offset.set(courseId, ++assignmentCursor);

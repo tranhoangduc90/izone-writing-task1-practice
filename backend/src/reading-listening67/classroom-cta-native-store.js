@@ -34,7 +34,7 @@ export function createK67NativeStore({ pool }) {
     return rows.length === 1 && (epoch === undefined || rows[0].epoch === epoch) ? rows[0].epoch : null;
   }
 
-  async function runSlot(time, handler, { period, table }) {
+  async function runSlot(time, handler, { period, table, enforceCooldown = false }) {
     required(time instanceof Date && Number.isFinite(time.getTime()) && time.getTime() % period === 0,
       'CTA_NATIVE_SLOT_INVALID');
     const client = await pool.connect();
@@ -43,6 +43,11 @@ export function createK67NativeStore({ pool }) {
     try {
       held = (await client.query('SELECT pg_try_advisory_lock(hashtextextended($1,0)) AS held', [lock])).rows[0]?.held === true;
       if (!held) return { status: 'busy' };
+      if (enforceCooldown) {
+        const coolingDown = await client.query(
+          'SELECT 1 FROM reading_listening67.cta_automatic_slot WHERE rate_limit_until > statement_timestamp() LIMIT 1');
+        if (coolingDown.rows.length) return { status: 'cooling_down' };
+      }
       const runId = randomUUID();
       const claimed = await client.query(`
         INSERT INTO reading_listening67.${table} AS slot(slot_at,run_id,status)
@@ -50,15 +55,17 @@ export function createK67NativeStore({ pool }) {
         run_id=EXCLUDED.run_id,status='running',started_at=now(),finished_at=NULL
         WHERE slot.status='running' RETURNING run_id`, [time, runId]);
       if (!claimed.rows.length) return { status: 'already_run' };
-      let status = 'failure';
+      let status = 'failure', rateLimitUntil = null;
       try {
         const result = await handler(runId);
         required(['done', 'partial'].includes(result.status), 'CTA_NATIVE_SLOT_RESULT_INVALID');
         status = result.status;
+        if (enforceCooldown && result.rateLimitUntil !== undefined) rateLimitUntil = new Date(result.rateLimitUntil);
         return result;
       } finally {
-        await client.query(`UPDATE reading_listening67.${table} SET status=$3,finished_at=now() WHERE slot_at=$1 AND run_id=$2`,
-          [time, runId, status]);
+        const cooldownColumn = enforceCooldown ? ',rate_limit_until=$4' : '';
+        await client.query(`UPDATE reading_listening67.${table} SET status=$3,finished_at=now()${cooldownColumn} WHERE slot_at=$1 AND run_id=$2`,
+          enforceCooldown ? [time, runId, status, rateLimitUntil] : [time, runId, status]);
       }
     } finally {
       if (held) {
@@ -201,7 +208,7 @@ export function createK67NativeStore({ pool }) {
       period: legacyCtaPeriod, table: 'cta_native_slot',
     }),
     withAutomaticSlot: (time, handler) => runSlot(time, handler, {
-      period: automaticCtaPeriod, table: 'cta_automatic_slot',
+      period: automaticCtaPeriod, table: 'cta_automatic_slot', enforceCooldown: true,
     }),
   };
 }

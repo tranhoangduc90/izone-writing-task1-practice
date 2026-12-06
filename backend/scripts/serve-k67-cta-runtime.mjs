@@ -141,7 +141,8 @@ function createTemplateReader(authorization, documentClient) {
     });
     if (!response.ok) {
       const code = 'CTA_TEMPLATE_HTTP_' + response.status;
-      throw Object.assign(Error(code), { code });
+      throw Object.assign(Error(code), { code, status: response.status,
+        retryAfter: response.headers.get('Retry-After') });
     }
     const metadata = await response.json();
     if (metadata.id !== id || metadata.trashed === true)

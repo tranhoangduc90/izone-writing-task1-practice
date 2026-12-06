@@ -39,7 +39,8 @@ export function createK67InternalClient({ origin, token, credentialHeader = 'aut
     if (!response.ok || payload?.ok === false) {
       const reason = payload?.error?.code ?? payload?.code ?? payload?.error;
       const code = /^[A-Z0-9_]{1,100}$/.test(reason || '') ? reason : 'CTA_NATIVE_HTTP_' + response.status;
-      throw Object.assign(new Error(code), { code, status: response.status });
+      throw Object.assign(new Error(code), { code, status: response.status,
+        retryAfter: response.headers?.get('Retry-After') });
     }
     requireClient(payload && typeof payload === 'object' && !Array.isArray(payload), 'CTA_NATIVE_HTTP_RESPONSE_INVALID');
     return payload;
@@ -110,7 +111,9 @@ export function createK67WritingSocketClient({ socketPath, token, onRequest }) {
           }
           const status = response.statusCode;
           const payload = [204, 205, 304].includes(status) ? null : Buffer.concat(chunks);
-          resolve(new Response(payload, { status, headers: { 'content-type': response.headers['content-type'] ?? '' } }));
+          const headers = { 'content-type': response.headers['content-type'] ?? '' };
+          if (response.headers['retry-after']) headers['retry-after'] = response.headers['retry-after'];
+          resolve(new Response(payload, { status, headers }));
         } catch (error) { reject(error); }
       });
       connection.on('error', reject);

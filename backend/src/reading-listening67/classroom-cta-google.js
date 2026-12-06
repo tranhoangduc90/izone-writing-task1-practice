@@ -1,11 +1,16 @@
 import { readFileSync } from 'node:fs';
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 
-function retryDelay(value) {
-  if (!value) return 0;
-  if (/^\d+$/.test(value)) return Number(value) * 1000;
-  const time = Date.parse(value);
-  return Number.isFinite(time) ? Math.max(0, time - Date.now()) : 0;
+export function googleRetryAfterAt(value, now = Date.now()) {
+  if (typeof value !== 'string' || !value.trim()) return undefined;
+  const header = value.trim();
+  const time = /^\d+$/.test(header) ? now + Number(header) * 1000 : Date.parse(header);
+  return Number.isFinite(new Date(time).getTime()) && time > now ? time : undefined;
+}
+
+function googleHttpError(code, response) {
+  return Object.assign(Error(code), { code, status: response.status,
+    retryAfter: response.headers.get('Retry-After') });
 }
 
 async function credentials(file, expectedAccount) {
@@ -20,7 +25,7 @@ async function credentials(file, expectedAccount) {
     }),
     signal: AbortSignal.timeout(15_000),
   });
-  if (!response.ok) throw Error('CTA_GOOGLE_AUTH_' + response.status);
+  if (!response.ok) throw googleHttpError('CTA_GOOGLE_AUTH_' + response.status, response);
   const grant = await response.json();
   const scopes = String(grant.scope || '').split(/\s+/);
   if (!scopes.includes('https://www.googleapis.com/auth/classroom.student-submissions.students.readonly')
@@ -32,6 +37,7 @@ async function credentials(file, expectedAccount) {
   const identity = await fetch('https://www.googleapis.com/drive/v3/about?fields=user(emailAddress)', {
     headers, signal: AbortSignal.timeout(10_000),
   });
+  if (identity.status === 429) throw googleHttpError('CTA_GOOGLE_IDENTITY_429', identity);
   if (!identity.ok || (await identity.json()).user?.emailAddress !== expectedAccount) {
     throw Error('CTA_GOOGLE_ACCOUNT_MISMATCH');
   }
@@ -51,13 +57,14 @@ export function createClassroomReadOnlyClient({ file, account, onRequest = () =>
         method: 'GET', headers: grant.headers, signal: AbortSignal.timeout(15_000),
       });
       if (response.ok) return response.json();
-      const retryAfter = retryDelay(response.headers.get('Retry-After'));
+      const now = Date.now();
+      const retryDelay = (googleRetryAfterAt(response.headers.get('Retry-After'), now) ?? now) - now;
       if (response.status === 401) grant = null;
-      if ((![401, 429].includes(response.status) && response.status < 500) || attempt === 2 || retryAfter > 30_000) {
+      if ((![401, 429].includes(response.status) && response.status < 500) || attempt === 2 || retryDelay > 30_000) {
         const code = 'CTA_CLASSROOM_GET_' + response.status;
-        throw Object.assign(Error(code), { code });
+        throw googleHttpError(code, response);
       }
-      await delay(Math.max(500 * 2 ** attempt, retryAfter));
+      await delay(Math.max(500 * 2 ** attempt, retryDelay));
     }
   };
 }

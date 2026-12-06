@@ -1,0 +1,437 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { createAutomaticClassroomCtaScan } from '../src/reading-listening67/classroom-cta-automatic.js';
+import { createSpeakingCtaInventoryAdapter } from '../src/reading-listening67/classroom-cta-speaking-inventory.js';
+import { createNativeHomeworkCtaAdapter } from '../src/reading-listening67/classroom-cta-native-homework.js';
+import { createClassroomFastFoodScan,createFastFoodCtaAdapter } from '../src/reading-listening67/classroom-cta-fast-food.js';
+
+const courseId = '100', courseWorkId = '200';
+const template = 'fixture_fast_food_template_long';
+const copy = 'fixture_fast_food_personal_copy';
+const code = 'hw-writing-67-fast-food';
+const className = 'QA outside K67';
+const sourceVersion = '2026-12-05T06:00:00Z';
+const base = 'courses/' + courseId + '/courseWork';
+const work = {
+  id: courseWorkId, courseId, state: 'PUBLISHED', workType: 'ASSIGNMENT', updateTime: sourceVersion,
+  materials: [{ driveFile: { shareMode: 'STUDENT_COPY', driveFile: { id: template } } }],
+};
+function fixture() {
+  let hasCopy = false;
+  const read = async id => {
+    assert.equal(id, template);
+    return { documentId: id, revisionId: 'template-revision', body: { content: [
+      { paragraph: { elements: [{ textRun: { content: code + '\n' } }] } },
+    ] } };
+  };
+  const calls = [];
+  const get = async path => {
+    if (path === 'courses') return { courses: [{ id: courseId, name: className, courseState: 'ACTIVE' }] };
+    if (path === base) return { courseWork: [work] };
+    if (path === base + '/' + courseWorkId) return work;
+    assert.equal(path, base + '/' + courseWorkId + '/studentSubmissions');
+    const documents = [template, ...(hasCopy ? [copy] : [])];
+    return { studentSubmissions: [
+      { id: 'submission', userId: '300', courseId, courseWorkId, assignmentSubmission: {
+        attachments: documents.map(id => ({ driveFile: { id, alternateLink: 'https://docs.google.com/document/d/' + id + '/edit' } })),
+      } },
+    ] };
+  };
+  const submit = async event => {
+    calls.push(event);
+    if (event.operation === 'inspect_writing_copy') {
+      assert.deepEqual(event, {operation:'inspect_writing_copy',assignmentId:'assignment',assignmentCode:code,
+        contentVersion:1,templateDocumentId:template,event:{doc_id:copy,classroom_course_id:courseId,
+          coursework_id:courseWorkId,submission_id:'submission',student_id:'300',class_name:className}});
+      return {ok:true,status:'eligible',assignmentId:'assignment',assignmentCode:code,contentVersion:1,
+        documentId:copy,linkStatus:'current'};
+    }
+    if (event.operation) {
+      assert.deepEqual(event, { operation: 'register_fast_food', courseId, courseWorkId, sourceVersion, readOnly: event.readOnly });
+      return { ok: true, status: 'registered', assignmentId: 'assignment', contentVersion:1, created: calls.length === 1 && !event.readOnly, className };
+    }
+    assert.equal(event.doc_id, copy);
+    assert.equal(event.student_id, '300');
+    return { documentId: copy, status: 'verified' };
+  };
+  return { get, docs: { read }, submit, calls, makeCopy: () => { hasCopy = true; } };
+}
+
+test('registers the exact Classroom assignment before its late personal copy and ignores the shared template', async () => {
+  const f = fixture();
+  const scan = createClassroomFastFoodScan({ ...f, readOnly: false });
+  const first = await scan({ runId: 'fixture-first' });
+  assert.equal(first.created, 1);
+  assert.equal(first.verified, 0);
+  assert.equal(f.calls.length, 1);
+  f.makeCopy();
+  const second = await scan({ runId: 'fixture-second' });
+  assert.equal(second.created, 0);
+  assert.equal(second.verified, 1);
+  assert.equal(f.calls.length, 3);
+  assert.deepEqual(f.calls[2], { doc_id: copy, classroom_course_id: courseId, coursework_id: courseWorkId,
+    submission_id: 'submission', student_id: '300', class_name: className });
+});
+
+test('read-only Fast Food checks the personal hyperlink without invoking the document writer', async () => {
+  const f = fixture();
+  f.makeCopy();
+  const result = await createClassroomFastFoodScan(f)({ runId: 'fixture-readonly' });
+  assert.equal(result.created, 0);
+  assert.equal(result.assignments, 1);
+  assert.equal(result.verified, 0);
+  assert.deepEqual(result.writingLinks,{current:1,missing:0,conflict:0});
+  assert.equal(f.calls.length, 2);
+  assert.equal(f.calls[0].readOnly, true);
+});
+
+test('the Fast Food rollout reads older coursework and writes current coursework across all courses', async () => {
+  const previous = fixture();
+  previous.makeCopy();
+  const historical = await createClassroomFastFoodScan({ ...previous, readOnly: false,
+    writeNotBefore: '2026-12-05T06:00:00.001Z' })({ runId: 'before-automatic-write' });
+  assert.equal(historical.created, 0);
+  assert.equal(historical.verified, 0);
+  assert.deepEqual(historical.writingLinks, { current: 1, missing: 0, conflict: 0 });
+  assert.deepEqual(previous.calls.map(event => event.operation), ['register_fast_food', 'inspect_writing_copy']);
+  assert.equal(previous.calls[0].readOnly, true);
+
+  const current = fixture();
+  current.makeCopy();
+  const opened = await createClassroomFastFoodScan({ ...current, readOnly: false,
+    writeNotBefore: '2026-12-05T06:00:00.000Z' })({ runId: 'start-automatic-write' });
+  assert.equal(opened.created, 1);
+  assert.equal(opened.verified, 1);
+  assert.equal(current.calls[0].readOnly, false);
+  assert.equal(current.calls[1].doc_id, copy);
+});
+
+test('the Fast Food rollout rejects an invalid write date instead of writing without a boundary', () => {
+  for (const writeNotBefore of ['2026-12-05', 'yesterday', 0, null]) {
+    assert.throws(() => createClassroomFastFoodScan({ ...fixture(), readOnly: false, writeNotBefore }),
+      { message: 'CTA_FAST_FOOD_SCOPE_INVALID' });
+  }
+});
+
+test('finds a course under the second verified account without mixing pages of an interrupted read', async () => {
+  const f = fixture(), requests = [];
+  f.makeCopy();
+  const get = async (path, params) => {
+    requests.push(['primary', path, params.pageToken]);
+    if (path !== base) return f.get(path);
+    if (!params.pageToken) return { courseWork: [], nextPageToken: 'primary-next' };
+    throw Object.assign(Error('CTA_CLASSROOM_GET_403'), { code: 'CTA_CLASSROOM_GET_403' });
+  };
+  const fallbackGet = async (path, params) => {
+    requests.push(['fallback', path, params.pageToken]);
+    return f.get(path);
+  };
+  const result = await createClassroomFastFoodScan({ ...f, get, fallbackGet, readOnly: false })({ runId: 'fallback' });
+  assert.equal(result.verified, 1);
+  assert.equal(result.created, 1);
+  assert.deepEqual(requests.filter(([, path]) => path !== 'courses'), [
+    ['primary', base, undefined], ['primary', base, 'primary-next'], ['fallback', base, undefined],
+    ['fallback', base + '/' + courseWorkId, undefined],
+    ['fallback', base + '/' + courseWorkId + '/studentSubmissions', undefined],
+  ]);
+});
+
+test('reads the alternate-only Classroom template with its corresponding Docs reader', async () => {
+  const f = fixture(), reads = [], logs = [];
+  const scan = createClassroomFastFoodScan({
+    ...f,
+    get: async path => {
+      assert.equal(path, 'courses');
+      return {courses: []};
+    },
+    docs: {read() { assert.fail('Primary Docs reader cannot read an alternate-only template'); }},
+    fallbackGet: f.get,
+    fallbackDocs: {async read(documentId) {
+      reads.push(documentId);
+      const document = await f.docs.read(documentId);
+      delete document.revisionId; // Google omits it for viewers of the classroom template.
+      return document;
+    }},
+    log: row => logs.push(row),
+  });
+  const result = await scan({runId:'alternate-doc-account'});
+  assert.equal(result.status,'done');
+  assert.equal(result.assignments,1);
+  assert.equal(result.created,0);
+  assert.equal(result.verified,0);
+  assert.equal(reads.length,1);
+  assert.ok(logs.some(row=>row.stage==='automatic_classroom_assignment'&&row.accountIndex===1&&row.readOnly===true));
+});
+
+test('tries the same template through the other Docs reader after a permission failure', async () => {
+  const f = fixture(), denied = [], fallback = [], logs = [];
+  const scan = createClassroomFastFoodScan({
+    ...f,
+    log: row => logs.push(row),
+    docs: {read(documentId) {
+      denied.push(documentId);
+      throw Object.assign(Error('denied'), {code:'CTA_TEMPLATE_HTTP_404'});
+    }},
+    fallbackGet: async path => {
+      assert.equal(path,'courses');
+      return {courses: []};
+    },
+    fallbackDocs: {read(documentId) { fallback.push(documentId); return f.docs.read(documentId); }},
+  });
+  const result = await scan({runId:'alternate-file-permission'});
+  assert.equal(result.status,'done');
+  assert.equal(result.assignments,1);
+  assert.equal(result.created,0);
+  assert.equal(denied.length,1);
+  assert.deepEqual(fallback,denied);
+  assert.ok(logs.some(row=>row.stage==='automatic_classroom_assignment'&&row.accountIndex===0&&row.templateAccountIndex===1));
+});
+
+test('bounded scans resume at another copy after Google rate limiting', async () => {
+  const f = fixture(), submitted = [], logs = [];
+  const firstCopy = 'fixture_fast_food_first_copy';
+  const get = (path, params) => path.endsWith('/studentSubmissions')
+    ? { studentSubmissions: [firstCopy, copy].map((id, index) => ({
+        id: 'submission-' + index, userId: String(300 + index), courseId, courseWorkId,
+        assignmentSubmission: { attachments: [{ driveFile: {
+          id, alternateLink: 'https://docs.google.com/document/d/' + id + '/edit',
+        } }] },
+      })) } : f.get(path, params);
+  const submit = event => {
+    if (event.operation) return f.submit(event);
+    submitted.push(event.doc_id);
+    if (event.doc_id === firstCopy) throw Object.assign(Error('GOOGLE_HTTP_429'), { code: 'GOOGLE_HTTP_429' });
+    return { documentId: event.doc_id, status: 'verified' };
+  };
+  const scan = createClassroomFastFoodScan({ ...f, get, submit, maxCopies: 1, readOnly: false, log: row => logs.push(row) });
+  const first = await scan({ runId: 'bounded-1' });
+  assert.equal(first.status, 'partial');
+  assert.equal(first.rateLimited, true);
+  const next = await scan({ runId: 'bounded-2' });
+  assert.deepEqual(submitted, [firstCopy, copy]);
+  assert.equal(next.verified, 1);
+  assert.equal(next.deferred, 1);
+  assert.ok(logs.some(row => row.runId === 'bounded-2' && row.stage === 'automatic_classroom_copy'
+    && !row.documentId && /^[a-f0-9]{24}$/.test(row.sourceTag)));
+});
+
+test('newly opened courses get an early scan without stopping the older course rotation', async () => {
+  const older = ['101', '102', '103', '104', '105'], extra = '999', inspected = [];
+  let active = older;
+  const get = path => {
+    if (path === 'courses') return { courses: active.map(id => ({ id, name: 'QA ' + id, courseState: 'ACTIVE' })) };
+    inspected.push(path.split('/')[1]);
+    return { courseWork: [] };
+  };
+  const scan = createClassroomFastFoodScan({ get, docs: {}, submit: () => assert.fail('no assignments'), maxCourses: 2 });
+  await scan({ runId: 'existing' });
+  active = [...older, extra];
+  await scan({ runId: 'fresh' });
+  await scan({ runId: 'rotation' });
+  assert.deepEqual(inspected, ['101', '102', '999', '103', '104', '105']);
+});
+
+test('excludes sandbox courses before reading any coursework and refuses a conflicting write scope', async () => {
+  const f = fixture();
+  const scan = createClassroomFastFoodScan({ ...f, excludedCourseIds: [courseId], readOnly: false,
+    submit: () => assert.fail('sandbox must never call the registrar') });
+  assert.equal((await scan({ runId: 'excluded' })).courses, 0);
+  assert.throws(() => createClassroomFastFoodScan({ ...f,
+    scopes: [{ courseId, courseWorkId }], excludedCourseIds: [courseId], readOnly: false,
+  }), /CTA_FAST_FOOD_SCOPE_INVALID/);
+});
+
+test('native Reading read-only scans verify the exact personal copy without invoking product writes', async () => {
+  const f=fixture(), calls=[];
+  f.makeCopy();
+  const code='67-reading-homework-butterflies-britain-tfng', version='fixture-reading-v1';
+  const reading=createNativeHomeworkCtaAdapter({name:'reading_homework',
+    settings:{lessons:[{code,route:'/lesson12'}]}, async request(path,body) {
+      assert.equal(body.check_only,true);
+      calls.push({path,body});
+      if(path.endsWith('/classroom-assignment'))
+        return {ok:true,className,courseId,courseWorkId,code,version,templateDocumentId:template,status:'eligible',created:false};
+      return {ok:true,documentId:copy,assignmentCode:code,version,status:'eligible'};
+    }
+  });
+  const docs={async read(id) {
+    const doc=await f.docs.read(id);
+    doc.body.content[0].paragraph.elements[0].textRun.content=code+'\n';
+    return doc;
+  }};
+  const scan=createAutomaticClassroomCtaScan({...f,docs,adapters:[reading]});
+  const result=await scan({runId:'readonly-reading'});
+  assert.equal(result.eligible,1);
+  assert.equal(result.created,0);
+  assert.equal(result.verified,0);
+  assert.deepEqual(calls[1],{path:'/api/reading-skills67/lesson12/admin/classroom-copy',body:{
+    doc_id:copy,classroom_course_id:courseId,coursework_id:courseWorkId,submission_id:'submission',student_id:'300',check_only:true,
+  }});
+});
+
+test('automatic scan shares Classroom discovery while keeping product flags and receipts distinct', async () => {
+  const f=fixture(), requests=[], events=[];
+  f.makeCopy();
+  const code='67-reading-homework-butterflies-britain-tfng', version='fixture-reading-v1';
+  const request=async(path,body,search)=>{
+    requests.push({path,body,search});
+    if(path.endsWith('/classroom-assignment')){
+      return {ok:true,className,courseId,courseWorkId,code,version,templateDocumentId:template,
+        status:'registered',created:false};
+    }
+    const url=new URL('https://pages.example.test/reading/?classroomHomework=1');
+    for(const [key,value] of Object.entries({documentId:copy,assignmentCode:code,contentVersion:version}))
+      url.searchParams.set(key,value);
+    return {ok:true,status:'verified',entryUrl:url.href,documentId:copy,assignmentCode:code,version};
+  };
+  const reading=createNativeHomeworkCtaAdapter({name:'reading_homework',request,
+    settings:{readOnly:false,scopes:[{courseId,courseWorkId}],lessons:[{code,route:'/lesson12'}]}});
+  const docs={async read(id){
+    const doc=await f.docs.read(id), content=doc.tabs?.[0]?.documentTab?.body?.content||doc.body.content;
+    content.push({paragraph:{elements:[{textRun:{content:code+'\n'}}]}});
+    return doc;
+  }};
+  let classrooms=0, submissions=0;
+  const get=async(...args)=>{
+    if(args[0]==='courses')classrooms++;
+    if(args[0].endsWith('/studentSubmissions'))submissions++;
+    return f.get(...args);
+  };
+  const fastFood=createFastFoodCtaAdapter({submit:f.submit,readOnly:true});
+  const scan=createAutomaticClassroomCtaScan({get,docs,adapters:[fastFood,reading],log:row=>events.push(row)});
+  const totals=await scan({runId:'combined-homework-fixture'});
+  assert.equal(totals.status,'done', JSON.stringify(events));
+  assert.equal(totals.assignments,2);
+  assert.equal(totals.verified,1);
+  assert.equal(classrooms,1);
+  assert.equal(submissions,1);
+  assert.equal(requests.length,2);
+  assert.equal(f.calls.length,2);
+  assert.equal(f.calls[0].readOnly,true);
+  assert.deepEqual(requests[0],{
+    path:'/api/reading-skills67/lesson12/admin/classroom-assignment',search:undefined,
+    body:{classroom_course_id:courseId,coursework_id:courseWorkId,source_version:sourceVersion},
+  });
+  assert.deepEqual(requests[1].body,{doc_id:copy,classroom_course_id:courseId,coursework_id:courseWorkId,
+    submission_id:'submission',student_id:'300'});
+  assert.ok(events.some(e=>e.product==='reading_homework'&&e.assignmentCode===code&&e.status==='verified'));
+  const wrongAdapter=createNativeHomeworkCtaAdapter({name:'reading_homework',
+    request:async (...args)=>({...await request(...args),version:'other-release'}),
+    settings:{readOnly:false,scopes:[{courseId,courseWorkId}],lessons:[{code,route:'/lesson12'}]}});
+  const rejected=await createAutomaticClassroomCtaScan({get,docs,adapters:[wrongAdapter]})({runId:'rejected-release'});
+  assert.equal(rejected.status,'partial');
+  assert.equal(rejected.verified,0);
+});
+
+test('Speaking preview checks the late personal copy without registering or writing', async () => {
+  const f=fixture(),calls=[];
+  const assignmentCode='67-speaking-ly_do_hanh_vi',version='a'.repeat(64);
+  let wrongCopy=false;
+  const request=async(path,input)=>{
+    calls.push({path,input});
+    if(path.endsWith('/assignment')){
+      assert.deepEqual(input,{courseId,courseWorkId,assignmentCode,templateDocumentId:template,sourceVersion,checkOnly:true});
+      return {ok:true,result:{courseId,courseWorkId,assignmentCode,templateDocumentId:template,
+        sourceVersion,version,className,created:false,status:'eligible'}};
+    }
+    assert.match(path,/\/copy\/check$/);
+    assert.deepEqual(input,{courseId,courseWorkId,assignmentCode,documentId:copy,submissionId:'submission',
+      googleUserId:'300',checkOnly:true,version,templateDocumentId:template,sourceVersion});
+    return {ok:true,result:{documentId:wrongCopy?template:copy,assignmentCode,version,tabId:'t.0',revisionId:'rev-copy',status:'eligible'}};
+  };
+  const adapter=createSpeakingCtaInventoryAdapter({request});
+  const docs={read:async id=>{
+    const document=await f.docs.read(id);
+    document.body.content[0].paragraph.elements[0].textRun.content=assignmentCode+'\n';
+    return document;
+  }};
+  const scan=createAutomaticClassroomCtaScan({get:f.get,docs,adapters:[adapter]});
+  const first=await scan({runId:'speaking-without-copy'});
+  assert.equal(first.created,0);
+  assert.equal(first.eligible,undefined);
+  assert.equal(calls.length,1);
+  f.makeCopy();
+  const second=await scan({runId:'speaking-copy-appears'});
+  assert.equal(second.eligible,1);
+  assert.equal(second.created,0);
+  assert.equal(second.verified,0);
+  wrongCopy=true;
+  const third=await scan({runId:'speaking-copy-mismatch'});
+  assert.equal(third.status,'partial');
+  assert.equal(third.eligible,undefined);
+  assert.throws(()=>createSpeakingCtaInventoryAdapter({request,readOnly:false}),{code:'SPEAKING_CLASSROOM_WRITE_SCOPE_REQUIRED'});
+});
+
+test('Speaking canary writes only after registration and requires the matching native Pages URL', async () => {
+  const version='a'.repeat(64), assignmentCode='67-speaking-ly_do_hanh_vi';
+  const scope={courseId:'130',courseWorkId:'301'},templateDocumentId='template-speaking-ca';
+  const sourceVersion='2026-12-05T10:00:00.000Z', doc='speaking-canary-copy';
+  const calls=[];
+  let destination=doc;
+  const request=async (path,body)=>{
+    calls.push({path,body});
+    if(path.endsWith('/assignment'))return {ok:true,result:{...scope,assignmentCode,templateDocumentId,
+      sourceVersion,version,status:'registered',created:true}};
+    const url=new URL('https://tranhoangduc90.github.io/izone-ai-team-pages/speaking-homework/lesson-6.html');
+    url.search=new URLSearchParams({documentId:destination,assignmentCode,contentVersion:version,classroomHomework:'1'});
+    return {ok:true,result:{status:'verified',url:url.href,documentId:doc,revisionId:'rev-2',version,assignmentCode,wrote:true}};
+  };
+  const adapter=createSpeakingCtaInventoryAdapter({request,readOnly:false,scopes:[scope]});
+  const registered=await adapter.registerAssignment({...scope,sourceVersion,templateDocumentId,assignmentCode});
+  const event={doc_id:doc,classroom_course_id:scope.courseId,coursework_id:scope.courseWorkId,submission_id:'fixture',student_id:'555'};
+  assert.equal((await adapter.registerCopy(event,assignmentCode,registered)).wrote,true);
+  assert.equal(calls[0].body.checkOnly,false);
+  assert.ok(calls[1].path.endsWith('/copy/write'));
+  assert.deepEqual(calls[1].body,{...scope,assignmentCode,version,documentId:doc,submissionId:'fixture',googleUserId:'555'});
+  destination='wrong-copy';
+  await assert.rejects(adapter.registerCopy(event,assignmentCode,registered),{code:'SPEAKING_CLASSROOM_COPY_RECEIPT_INVALID'});
+});
+
+
+test('Speaking and native homework inspect personal Docs of historical Coursework with writes enabled', async () => {
+  const cases = [
+    ['speaking_homework','67-speaking-ly_do_hanh_vi'],
+    ['reading_homework','67-reading-homework-butterflies-britain-tfng'],
+    ['listening_homework','67-listening-horton-castle'],
+  ];
+  for (const [name,assignmentCode] of cases) {
+    const f=fixture(), calls=[], events=[];
+    const version='a'.repeat(64);
+    f.makeCopy();
+    const boundary={readOnly:false,writeAllScopes:true,writeNotBefore:'2026-12-05T06:00:00.001Z'};
+    const request=async(path,input)=>{
+      calls.push({path,input});
+      if(name==='speaking_homework') {
+        assert.equal(input.checkOnly,true);
+        if(path.endsWith('/assignment'))
+          return {ok:true,result:{courseId,courseWorkId,assignmentCode,templateDocumentId:template,
+            sourceVersion,version,className,created:false,status:'eligible'}};
+        assert.ok(path.endsWith('/copy/check'));
+        return {ok:true,result:{documentId:copy,assignmentCode,version,tabId:'t.0',revisionId:'copy-revision',status:'eligible'}};
+      }
+      assert.equal(input.check_only,true);
+      if(path.endsWith('/classroom-assignment'))
+        return {ok:true,className,courseId,courseWorkId,code:assignmentCode,version,templateDocumentId:template,
+          status:'eligible',created:false};
+      return {ok:true,status:'eligible',documentId:copy,assignmentCode,version};
+    };
+    const lesson=name==='reading_homework'?{code:assignmentCode,route:'/lesson12'}:{code:assignmentCode};
+    const adapter=name==='speaking_homework'?createSpeakingCtaInventoryAdapter({...boundary,request}):
+      createNativeHomeworkCtaAdapter({name,request,settings:{...boundary,lessons:[lesson]}});
+    const docs={async read(id) {
+      const doc=await f.docs.read(id);
+      doc.body.content[0].paragraph.elements[0].textRun.content=assignmentCode+'\n';
+      if(name==='listening_homework')doc.body.content.push({
+        paragraph:{elements:[{textRun:{content:'NHẤN VÀO ĐÂY ĐỂ LUYỆN TẬP LISTENING\n'}}]},
+      });
+      return doc;
+    }};
+    const scan=createAutomaticClassroomCtaScan({...f,docs,adapters:[adapter],log:event=>events.push(event)});
+    const result=await scan({runId:'existing-homework'});
+    assert.equal(result.status,'done',name+': '+JSON.stringify(calls));
+    assert.equal(result.eligible,1,name+" "+JSON.stringify(events));
+    assert.equal(result.created,0);
+    assert.equal(calls.length,2);
+    assert.ok(events.some(row=>row.product===name&&row.readOnly&&row.writeDeferred==='before_rollout'));
+  }
+});

@@ -45,6 +45,32 @@ const shareEnabled = lesson => lesson4ShareEnabled(lesson) || lesson6ShareEnable
 const homeworkAssignment = (value, activity) => typeof value === 'string' &&
   /^hw-k67-writing-lesson[46789]-\d+$/.test(value) && value.startsWith('hw-k67-writing-'+activity+'-');
 
+// Private ideas sessions are issued only after Homework binds a personal Classroom Docs.
+const classroomIdeasActivity = /^lesson[468]$/;
+function classroomIdeasEntry(input,activity) {
+  if (!classroomIdeasActivity.test(activity)) return false;
+  const match = /^hw-classroom-writing-(lesson[468])-([1-9][0-9]{0,19})-([1-9][0-9]{0,19})$/.exec(input.assignmentId||'');
+  return match?.[1]===activity && input.classRef==='classroom-'+match[2] &&
+    uuid.test(input.studentRef||'') && Number.isSafeInteger(input.contentVersion) && input.contentVersion===1;
+}
+
+const classroomGuidedSource = Object.freeze({lesson5:'lesson4',lesson7:'lesson6',lesson9:'lesson8'});
+function classroomGuidedEntry(input) {
+  if (!object(input) || !Object.hasOwn(classroomGuidedSource,input.activity)) fail('WRITING_ENTRY_REQUIRED',403);
+  const match = /^hw-classroom-writing-(lesson[579])-([1-9][0-9]{0,19})-([1-9][0-9]{0,19})$/.exec(input.assignmentId||'');
+  if (match?.[1]!==input.activity || input.classRef!=='classroom-'+match[2] || !uuid.test(input.studentRef||'') ||
+      (input.contentVersion!==1 && (input.activity!=='lesson9' || input.contentVersion!==2)))
+    fail('WRITING_ENTRY_REQUIRED',403);
+  const {activity,classRef,studentRef,assignmentId,contentVersion}=input;
+  return {activity,classRef,studentRef,writingEntry:{assignmentId,contentVersion},
+    key:JSON.stringify([activity,classRef,studentRef,assignmentId,contentVersion])};
+}
+function assertClassroomGuidedSession(session,{activity,classRef,studentRef,writingEntry}) {
+  if (session.activity!==activity || session.classRef!==classRef || session.studentRef!==studentRef ||
+      session.writingEntry?.assignmentId!==writingEntry.assignmentId || session.writingEntry?.contentVersion!==writingEntry.contentVersion)
+    fail('WRITING_ENTRY_MISMATCH',409);
+}
+
 export function withBodies(session,value){
   if(!isMulti(session))return value;
   if(isBodyOutline(session)){
@@ -101,13 +127,15 @@ export function createService({store, roster, secret, clock=Date.now, leaseMs=30
     const latest=Object.fromEntries(s.jobs.map(j=>[jobStateKey(j),j]));
     const processing=Object.fromEntries(Object.entries(latest).filter(([,j])=>['queued','leased','failed'].includes(j.status)).map(([key,j])=>[key,{jobRef:j.jobRef,status:j.status,tries:j.tries,maxTries:3,createdAt:j.createdAt,deadlineAt:j.deadlineAt??j.createdAt+maxJobMs,leaseUntil:j.leaseUntil,nextAttemptAt:j.nextAttemptAt??null,error:j.error??null}]));
     const recheckSections=lesson6RecheckSections(s);
-    return withBodies(s,{ref:s.ref,activity:s.activity,...(recheckSections.length?{recheckSections}:{}),...(isBodyOutline(s)?{outlineOnly:true}:{}),...(isMulti(s)?{handoutMode:s.handoutMode,bodyProgress:s.bodyProgress,...(isPrepared(s)?{preparationMode:s.preparationMode,...preparationContext(s)}:{})}:{}),workflowMode:s.workflowMode||GUIDED,workflowVersion:s.workflowVersion||1,body:s.body||2,classRef:s.classRef,studentRef:s.studentRef,responses:s.responses,version:s.version,idea2Open:s.idea2Open,steps:s.steps,vocabulary:s.vocabulary,teacherComments:publicTeacherComments(s),commentThreads:publicThreads(s),commentVersion:s.commentVersion||0,...(s.lesson5IdeaSource?{lesson5IdeaSource:s.lesson5IdeaSource}:{}),...(s.lesson7IdeaSource?{lesson7IdeaSource:lesson7IdeaSummary(s.lesson7IdeaSource)}:{}),...(s.fashionIdeaSource?{fashionIdeas:fashionContext(s.fashionIdeaSource)}:{}),submittedSections:[...new Set(s.jobs.filter(j=>j.kind==='grade').map(j=>j.section))],processing,...(usesShare(s)?{practice:practiceStatus(s.practice),writingEntry:s.writingEntry,...(canOfferLesson5(s)?{lesson5IdeaAvailable:true}:{}),...lesson7Offer(s)}:{})});
+    return withBodies(s,{ref:s.ref,activity:s.activity,...(recheckSections.length?{recheckSections}:{}),...(isBodyOutline(s)?{outlineOnly:true}:{}),...(isMulti(s)?{handoutMode:s.handoutMode,bodyProgress:s.bodyProgress,...(isPrepared(s)?{preparationMode:s.preparationMode,...preparationContext(s)}:{})}:{}),workflowMode:s.workflowMode||GUIDED,workflowVersion:s.workflowVersion||1,body:s.body||2,classRef:s.classRef,studentRef:s.studentRef,responses:s.responses,version:s.version,idea2Open:s.idea2Open,steps:s.steps,vocabulary:s.vocabulary,teacherComments:publicTeacherComments(s),commentThreads:publicThreads(s),commentVersion:s.commentVersion||0,...(s.lesson5IdeaSource?{lesson5IdeaSource:s.lesson5IdeaSource}:{}),...(s.lesson7IdeaSource?{lesson7IdeaSource:lesson7IdeaSummary(s.lesson7IdeaSource)}:{}),...(s.fashionIdeaSource?{fashionIdeas:fashionContext(s.fashionIdeaSource)}:{}),submittedSections:[...new Set(s.jobs.filter(j=>j.kind==='grade').map(j=>j.section))],processing,...(s.writingEntry?{writingEntry:s.writingEntry}:{}),...(usesShare(s)?{practice:practiceStatus(s.practice),...(canOfferLesson5(s)?{lesson5IdeaAvailable:true}:{}),...lesson7Offer(s)}:{})});
   };
   const expiryDue = (session, now) => session.jobs.some(job =>
     ['queued', 'leased'].includes(job.status) && (now >= (job.deadlineAt ?? job.createdAt + maxJobMs) ||
       (job.status === 'leased' && job.leaseUntil <= now)));
   const signed = content => `${content}.${sign(content)}`;
-  const issue = s => signed(`${s.fashionIdeaSource?'writing9-':isFashionIdeas(s)?'writing8-':isTwoQuestionOutline(s)?'writing4-':isLesson6Outline(s)?'writing6-':s.lesson5IdeaSource?'writing5-':s.activity==='lesson7'&&s.lesson7IdeaSource?'writing7-':''}${s.ref}.${clock()+sessionMs}`);
+  const classroomGuidedToken = session => session.writingEntry&&session.classRef.startsWith('classroom-')&&
+    Object.hasOwn(classroomGuidedSource,session.activity);
+  const issue = s => signed(`${classroomGuidedToken(s)?'writing-guided-':s.fashionIdeaSource?'writing9-':isFashionIdeas(s)?'writing8-':isTwoQuestionOutline(s)?'writing4-':isLesson6Outline(s)?(s.classRef.startsWith('classroom-')?'writing6-classroom-':'writing6-'):s.lesson5IdeaSource?'writing5-':s.activity==='lesson7'&&s.lesson7IdeaSource?'writing7-':''}${s.ref}.${clock()+sessionMs}`);
   function signatureMatches(content,sig){
     const expected=sign(content);
     return typeof sig==='string'&&Buffer.byteLength(sig)===Buffer.byteLength(expected)&&timingSafeEqual(Buffer.from(sig),Buffer.from(expected));
@@ -115,19 +143,24 @@ export function createService({store, roster, secret, clock=Date.now, leaseMs=30
   const authorize = (ref,token) => {
     if (typeof token!=='string') fail('SESSION_UNAUTHORIZED',401);
     const [owner,expiry,sig,...extra] = token.split('.');
-    if(extra.length||![ref,'writing4-'+ref,'writing5-'+ref,'writing6-'+ref,'writing7-'+ref,'writing8-'+ref,'writing9-'+ref].includes(owner)||!/^\d+$/.test(expiry||'')||Number(expiry)<=clock()||!signatureMatches(`${owner}.${expiry}`,sig))fail('SESSION_UNAUTHORIZED',401);
+    if(extra.length||![ref,'writing4-'+ref,'writing5-'+ref,'writing6-'+ref,'writing6-classroom-'+ref,'writing7-'+ref,'writing8-'+ref,'writing9-'+ref,'writing-guided-'+ref].includes(owner)||!/^\d+$/.test(expiry||'')||Number(expiry)<=clock()||!signatureMatches(`${owner}.${expiry}`,sig))fail('SESSION_UNAUTHORIZED',401);
     return owner;
   };
   function authorizeHomework(ref,token){
-    if(typeof token!=='string'||!token.startsWith('writing5-')||authorize(ref,token)!=='writing5-'+ref)
+    if(typeof token!=='string'||(!token.startsWith('writing5-')&&!token.startsWith('writing-guided-')))
       fail('LESSON5_HOMEWORK_AUTH_REQUIRED',403);
+    const owner=authorize(ref,token);
+    if(owner!=='writing5-'+ref&&owner!=='writing-guided-'+ref)fail('LESSON5_HOMEWORK_AUTH_REQUIRED',403);
   }
   function authorizeLesson7(ref,token){
-    if(typeof token!=='string'||!token.startsWith('writing7-')||authorize(ref,token)!=='writing7-'+ref)
+    if(typeof token!=='string'||(!token.startsWith('writing7-')&&!token.startsWith('writing-guided-')))
       fail('LESSON7_HOMEWORK_AUTH_REQUIRED',403);
+    const owner=authorize(ref,token);
+    if(owner!=='writing7-'+ref&&owner!=='writing-guided-'+ref)fail('LESSON7_HOMEWORK_AUTH_REQUIRED',403);
   }
   function authorizeFashion(ref,token){
-    if(authorize(ref,token)!=='writing9-'+ref)fail('LESSON9_HOMEWORK_AUTH_REQUIRED',403);
+    const owner=authorize(ref,token);
+    if(owner!=='writing9-'+ref&&owner!=='writing-guided-'+ref)fail('LESSON9_HOMEWORK_AUTH_REQUIRED',403);
   }
   const fashionContext=({sourceVersion,whyMessage,effects})=>({sourceVersion,whyMessage,effects});
   async function fashionScope(input,activity){
@@ -213,7 +246,7 @@ export function createService({store, roster, secret, clock=Date.now, leaseMs=30
       s.outlineOnly||s.handoutMode||(s.workflowMode||GUIDED)!==GUIDED)fail('WRITING_ENTRY_MISMATCH',409);
     const steps=Object.fromEntries(ORDER.map(key=>[key,{status:s.steps[key]?.status,approval:s.steps[key]?.approval}]));
     return {activity:s.activity,classRef,studentRef,ref:s.ref,version:s.version,
-      questionHash:createHash('sha256').update(lessonFor(activity).topic).digest('hex'),body:2,workflowMode:GUIDED,
+      ...(s.writingEntry?{writingEntry:s.writingEntry}:{}),questionHash:createHash('sha256').update(lessonFor(activity).topic).digest('hex'),body:2,workflowMode:GUIDED,
       approved:ORDER.every(key=>steps[key].status==='passed'&&FIELDS[key].every(field=>string(s.responses[field]))),
       responses:Object.fromEntries(Object.values(FIELDS).flat().map(field=>[field,s.responses[field]])),steps,vocabulary:s.vocabulary};
   }
@@ -338,21 +371,73 @@ export function createService({store, roster, secret, clock=Date.now, leaseMs=30
       }
     }
   }
+  function projectFashionWritingOutline(session,{activity,classRef,studentRef}){
+    if(session.activity!==activity||session.classRef!==classRef||session.studentRef!==studentRef||
+      !isWhole(session)||isMulti(session)||isBodyOutline(session)||session.body!==1)fail('WRITING_ENTRY_MISMATCH',409);
+    const policy=workflowFor(session);
+    const steps=Object.fromEntries(policy.order.map(key=>[key,{status:session.steps[key]?.status,approval:session.steps[key]?.approval}]));
+    return {
+      activity,classRef,studentRef,ref:session.ref,version:session.version,body:1,workflowMode:WHOLE,
+      ...(session.writingEntry?{writingEntry:session.writingEntry}:{}),
+      questionHash:createHash('sha256').update(FASHION_TOPIC).digest('hex'),
+      approved:policy.order.every(key=>steps[key].status==='passed'&&policy.fields[key].every(field=>string(session.responses[field]))),
+      responses:Object.fromEntries(Object.values(policy.fields).flat().map(field=>[field,session.responses[field]])),
+      steps,vocabulary:session.vocabulary,...(session.fashionIdeaSource?{fashionIdeas:fashionContext(session.fashionIdeaSource)}:{}),
+    };
+  }
+  function importClassroomGuidedIdeas(source,session) {
+    const {activity}=session;
+    const sourceField={lesson5:'lesson5IdeaSource',lesson7:'lesson7IdeaSource',lesson9:'fashionIdeaSource'}[activity];
+    if(session[sourceField]||session.steps.topic?.status!=='draft'||session.steps.topic.history.length||
+      session.jobs.some(job=>job.kind==='grade'&&job.section==='topic'))return;
+    const fashion=activity==='lesson9';
+    const information=activity==='lesson7'?lesson6Progress(source,lessonFor('lesson6').sharePolicy):null;
+    const ready=activity==='lesson5'?verifiedOutline(source)&&lesson4BodyProgress(source,2).passed:
+      fashion?fashionSourceComplete(source):information.completed&&information.bodies.every(body=>body.passed);
+    if(!ready)return;
+    const ideas=fashion?Object.fromEntries(['idea1','idea2'].map(field=>[field,source.responses[bodyKey(1,field)]])):sourceIdeas(source);
+    const additions=Object.entries(ideas).filter(([field,value])=>string(value)&&!session.responses[field]?.trim());
+    if(!additions.length&&!fashion)return;
+    Object.assign(session.responses,Object.fromEntries(additions));
+    session[sourceField]={
+      ...source.writingEntry,fields:additions.map(([field])=>field),sourceVersion:source.version,
+      sourceSessionRef:source.ref,requestId:randomUUID(),at:new Date(clock()).toISOString(),
+      ...(activity==='lesson5'?{status:'checked'}:activity==='lesson7'?{stance:source.responses.stance}:{
+        sourceRef:source.ref,targetAssignmentId:session.writingEntry.assignmentId,
+        targetContentVersion:session.writingEntry.contentVersion,whyMessage:source.responses.body1_topicSentence,
+        effects:{stance:source.practice.stance,message:source.responses.body2_topicSentence,
+          ideas:[source.responses.body2_idea1,source.responses.body2_idea2]},
+      }),
+    };
+    session.version++;
+  }
+
   function makeSession(input,lesson,writingEntry){
     const policy=workflowFor(lesson);
     return ref=>({ref,activity:input.activity,...(writingEntry?{writingEntry:{assignmentId:writingEntry.assignmentId,contentVersion:writingEntry.contentVersion}}:{}),...(isBodyOutline(lesson)?{outlineOnly:true}:{}),handoutMode:lesson.handoutMode,...(isPrepared(lesson)?{preparationMode:lesson.preparationMode,...preparationContext(lesson)}:{}),...(isMulti(lesson)?{bodyProgress:{1:{idea2Open:false},2:{idea2Open:false}}}:{}),workflowMode:lesson.workflowMode||GUIDED,workflowVersion:1,body:lesson.body,classRef:input.classRef,studentRef:input.studentRef,responses:Object.fromEntries([...Object.values(policy.fields).flat(),...(isBodyOutline(lesson)&&!isTwoQuestionOutline(lesson)?['stance']:[])].map(k=>[k,''])),version:0,idea2Open:false,steps:Object.fromEntries(policy.order.map(k=>[k,{status:'draft',history:[],error:null}])),jobs:[],vocabulary:{},saves:{}});
   }
   const opened=current=>({session:publicSession(current),token:issue(current)});
-  // The server-to-server Writing entry has already verified the Docs owner and coursework.
-  // Keep the legacy public Lesson 3 roster and the existing student session identity intact.
+  // The authenticated Writing bridge verifies Docs ownership before opening a session.
   function lesson3WritingTarget(input){
     const lesson=lessonFor('lesson3');
-    if(!object(input)||Object.keys(input).length!==4||input.classRef!=='IC2376'||
-      input.assignmentId!=='hw-k67-fast-food-intro-1370'||!uuid.test(input.studentRef||'')||
+    if(!object(input)||Object.keys(input).length!==4||!uuid.test(input.studentRef||'')||
       !Number.isSafeInteger(input.contentVersion)||input.contentVersion<1||
-      !isBodyOutline(lesson)||isTwoQuestionOutline(lesson)||!lesson.classes?.includes(input.classRef))
+      !isBodyOutline(lesson)||isTwoQuestionOutline(lesson))
       fail('WRITING_ENTRY_REQUIRED',403);
-    return {activity:'lesson3',classRef:input.classRef,studentRef:input.studentRef};
+    const target={activity:'lesson3',classRef:input.classRef,studentRef:input.studentRef};
+    const identity=[target.activity,target.classRef,target.studentRef];
+    const legacy=input.classRef==='IC2376'&&input.assignmentId==='hw-k67-fast-food-intro-1370'&&lesson.classes?.includes(input.classRef);
+    if(legacy)return {target,key:JSON.stringify(identity)};
+    const classroom=typeof input.assignmentId==='string'&&/^hw-classroom-fast-food-intro-([1-9][0-9]{0,19})-([1-9][0-9]{0,19})$/.exec(input.assignmentId);
+    if(!classroom||input.classRef!=='classroom-'+classroom[1])fail('WRITING_ENTRY_REQUIRED',403);
+    const writingEntry={assignmentId:input.assignmentId,contentVersion:input.contentVersion};
+    return {target,key:JSON.stringify([...identity,input.assignmentId,input.contentVersion]),writingEntry};
+  }
+  function assertLesson3WritingSession(session,{target,writingEntry}){
+    if(session.activity!==target.activity||session.classRef!==target.classRef||session.studentRef!==target.studentRef||
+      !isBodyOutline(session)||!Number.isSafeInteger(session.version)||
+      (writingEntry&&(session.writingEntry?.assignmentId!==writingEntry.assignmentId||
+        session.writingEntry?.contentVersion!==writingEntry.contentVersion)))fail('WRITING_ENTRY_MISMATCH',409);
   }
   const api = {
     authorizeSession(ref,token) {authorize(ref,token);},
@@ -362,8 +447,22 @@ export function createService({store, roster, secret, clock=Date.now, leaseMs=30
       const rows=await api.roster(activity);
       return activity==='lesson9'&&legacyFashionClasses?rows.filter(row=>legacyFashionClasses.includes(row.classRef)):rows;
     },
-    async open(input,token,{verifiedLesson5=false,lesson4Entry=null}={}) {
+    async open(input,token,{verifiedLesson5=false,lesson4Entry=null,verifiedClassroomIdeas=false}={}) {
       if (!object(input) || !id(input.activity) || !id(input.classRef) || !id(input.studentRef)) fail('IDENTITY_INVALID');
+      if (input.classRef.startsWith('classroom-')) {
+        const {activity,classRef,studentRef,writingEntry}=input;
+        if(!verifiedClassroomIdeas || Object.keys(input).length!==4 || !object(writingEntry) ||
+          Object.keys(writingEntry).length!==2 || !classroomIdeasEntry({classRef,studentRef,...writingEntry},activity))
+          fail('WRITING_ENTRY_REQUIRED',403);
+        const lesson=lessonFor(activity);
+        if(!usesShare(lesson))fail('WRITING_ENTRY_MISMATCH',409);
+        const key=JSON.stringify([activity,classRef,studentRef,writingEntry.assignmentId,writingEntry.contentVersion]);
+        const session=await store.open(key,makeSession({activity,classRef,studentRef},lesson,writingEntry));
+        if(session.activity!==activity||session.classRef!==classRef||session.studentRef!==studentRef||
+          session.writingEntry?.assignmentId!==writingEntry.assignmentId||session.writingEntry.contentVersion!==writingEntry.contentVersion)
+          fail('WRITING_ENTRY_MISMATCH',409);
+        return opened(session);
+      }
       if(input.activity==='lesson9'&&legacyFashionClasses&&!legacyFashionClasses.includes(input.classRef))
         fail('LESSON9_HOMEWORK_AUTH_REQUIRED',403);
       const rows=await api.roster(input.activity);
@@ -408,20 +507,63 @@ export function createService({store, roster, secret, clock=Date.now, leaseMs=30
       if(s.fashionIdeaSource)fail('LESSON9_HOMEWORK_AUTH_REQUIRED',403);
       return opened(s);
     },
+    async openClassroomGuidedWriting(input){
+      const target=classroomGuidedEntry(input);
+      const {activity,classRef,studentRef,writingEntry,key}=target;
+      const lesson=lessonFor(activity);
+      const fashion=activity==='lesson9';
+      if(isMulti(lesson)||isBodyOutline(lesson)||(lesson.body??2)!==(fashion?1:2)||
+        (fashion?!isWhole(lesson):(lesson.workflowMode||GUIDED)!==GUIDED))fail('WRITING_ENTRY_MISMATCH',409);
+      const initial=makeSession(target,lesson,writingEntry);
+      const sourceActivity=classroomGuidedSource[activity];
+      const permitted=activity==='lesson5'?lesson5HomeworkImport:activity==='lesson7'?lesson7HomeworkImport:fashionHomeworkImport;
+      if(input.source!==undefined&&input.source!==null){
+        if(!object(input.source))fail('WRITING_ENTRY_REQUIRED',403);
+        const {assignmentId,contentVersion,classRef:legacyClassRef}=input.source;
+        const size=Object.keys(input.source).length;
+        const privateSource=size===2&&classroomIdeasEntry({classRef,studentRef,assignmentId,contentVersion},sourceActivity);
+        const mappedLegacySource=size===3&&typeof legacyClassRef==='string'&&/^IC[0-9]+$/.test(legacyClassRef)&&
+          homeworkAssignment(assignmentId,sourceActivity)&&Number.isSafeInteger(contentVersion)&&contentVersion>0;
+        if(!privateSource&&!mappedLegacySource)fail('WRITING_ENTRY_REQUIRED',403);
+        const sourceClassRef=privateSource?classRef:legacyClassRef;
+        const sourceKey=JSON.stringify([sourceActivity,sourceClassRef,studentRef,assignmentId,contentVersion]);
+        if(permitted&&await store.readIdentity(sourceKey)){
+          return store.transferOutline(sourceKey,key,initial,source=>{
+            if(!source||source.activity!==sourceActivity||source.classRef!==sourceClassRef||source.studentRef!==studentRef||
+              source.writingEntry?.assignmentId!==assignmentId||source.writingEntry.contentVersion!==contentVersion)
+              fail('WRITING_ENTRY_MISMATCH',409);
+          },(source,session)=>{
+            assertClassroomGuidedSession(session,target);
+            importClassroomGuidedIdeas(source,session);
+            return opened(session);
+          });
+        }
+      }
+      const session=await store.open(key,initial);
+      assertClassroomGuidedSession(session,target);
+      return opened(session);
+    },
+    async readClassroomGuidedWritingOutline(input){
+      const target=classroomGuidedEntry(input);
+      const session=await store.readIdentity(target.key);
+      if(!session)fail('SESSION_NOT_FOUND',404);
+      assertClassroomGuidedSession(session,target);
+      return target.activity==='lesson9'?projectFashionWritingOutline(session,target):
+        projectGuidedWritingOutline(session,target.activity,target.classRef,target.studentRef);
+    },
     async openLesson3Writing(input){
-      const target=lesson3WritingTarget(input);
-      const {activity,classRef,studentRef}=target;
-      const session=await store.open(JSON.stringify([activity,classRef,studentRef]),makeSession(target,lessonFor(activity)));
-      if(session.activity!==activity||session.classRef!==classRef||session.studentRef!==studentRef||!isBodyOutline(session))
-        fail('WRITING_ENTRY_MISMATCH',409);
+      const context=lesson3WritingTarget(input);
+      const {target,key,writingEntry}=context;
+      const session=await store.open(key,makeSession(target,lessonFor(target.activity),writingEntry));
+      assertLesson3WritingSession(session,context);
       return opened(session);
     },
     async readLesson3WritingOutline(input){
-      const {activity,classRef,studentRef}=lesson3WritingTarget(input);
-      const session=await store.readIdentity(JSON.stringify([activity,classRef,studentRef]));
+      const context=lesson3WritingTarget(input);
+      const {activity,classRef,studentRef}=context.target;
+      const session=await store.readIdentity(context.key);
       if(!session)fail('SESSION_NOT_FOUND',404);
-      if(session.activity!==activity||session.classRef!==classRef||session.studentRef!==studentRef||
-        !isBodyOutline(session)||!Number.isSafeInteger(session.version))fail('WRITING_ENTRY_MISMATCH',409);
+      assertLesson3WritingSession(session,context);
       const fields=['stance',...Object.values(workflowFor(session).fields).flat()];
       const responses=Object.fromEntries(fields.map(field=>{
         const value=session.responses?.[field];
@@ -432,7 +574,8 @@ export function createService({store, roster, secret, clock=Date.now, leaseMs=30
         const key='body'+body+'_topic';
         return [key,{status:session.steps?.[key]?.status==='passed'?'passed':'draft'}];
       }));
-      return {activity,classRef,studentRef,version:session.version,questionHash:createHash('sha256').update(lessonFor(activity).topic).digest('hex'),
+      return {activity,classRef,studentRef,version:session.version,...(context.writingEntry?{ref:session.ref}:{}),
+        questionHash:createHash('sha256').update(lessonFor(activity).topic).digest('hex'),
         outlineOnly:true,approved:outlineRelation(session)==='passed',workflowMode:session.workflowMode,handoutMode:session.handoutMode,responses,steps};
     },
     async openHomeworkLesson7(input){
@@ -513,17 +656,7 @@ export function createService({store, roster, secret, clock=Date.now, leaseMs=30
       const session=await store.readIdentity(fashionHandoutKey(target));
       if(!session)fail('SESSION_NOT_FOUND',404);
       assertFashionAssignment(session,input.assignmentId);
-      if(session.activity!==target.activity||session.classRef!==target.classRef||session.studentRef!==target.studentRef||
-        !isWhole(session)||isMulti(session)||isBodyOutline(session)||session.body!==1)fail('WRITING_ENTRY_MISMATCH',409);
-      const policy=workflowFor(session);
-      const steps=Object.fromEntries(policy.order.map(key=>[key,{status:session.steps[key]?.status,approval:session.steps[key]?.approval}]));
-      return {
-        ...target,ref:session.ref,version:session.version,body:1,workflowMode:WHOLE,
-        questionHash:createHash('sha256').update(FASHION_TOPIC).digest('hex'),
-        approved:policy.order.every(key=>steps[key].status==='passed'&&policy.fields[key].every(field=>string(session.responses[field]))),
-        responses:Object.fromEntries(Object.values(policy.fields).flat().map(field=>[field,session.responses[field]])),
-        steps,vocabulary:session.vocabulary,...(session.fashionIdeaSource?{fashionIdeas:fashionContext(session.fashionIdeaSource)}:{}),
-      };
+      return projectFashionWritingOutline(session,target);
     },
     async transferFashionIdeas(input,{inClass=false}={}){
       if(!fashionHomeworkImport)fail('LESSON9_TRANSFER_UNAVAILABLE',404);
@@ -563,7 +696,7 @@ export function createService({store, roster, secret, clock=Date.now, leaseMs=30
       });
     },
     async readFashionIdeasProgress(input){
-      const scope=await fashionScope(input,'lesson8');
+      const scope=object(input)&&classroomIdeasEntry(input,'lesson8') ? input : await fashionScope(input,'lesson8');
       const session=await store.readIdentity(JSON.stringify(['lesson8',scope.classRef,scope.studentRef,input.assignmentId,input.contentVersion]));
       if(!session)return null;
       if(!isFashionIdeas(session)||session.classRef!==scope.classRef||session.studentRef!==scope.studentRef||
@@ -580,9 +713,9 @@ export function createService({store, roster, secret, clock=Date.now, leaseMs=30
       return projectGuidedWritingOutline(s,'lesson5',input.classRef,input.studentRef);
     },
     async readLesson4Progress(input) {
-      if (!object(input) || !/^IC[0-9]+$/.test(input.classRef || '') || !id(input.studentRef) ||
-          !/^hw-k67-writing-lesson4-[0-9]+$/.test(input.assignmentId || '') ||
-          !Number.isSafeInteger(input.contentVersion) || input.contentVersion < 1) fail('WRITING_ENTRY_REQUIRED',403);
+      if (!object(input) || (!classroomIdeasEntry(input,'lesson4') && (!/^IC[0-9]+$/.test(input.classRef || '') ||
+          !id(input.studentRef) || !homeworkAssignment(input.assignmentId,'lesson4') ||
+          !Number.isSafeInteger(input.contentVersion) || input.contentVersion < 1))) fail('WRITING_ENTRY_REQUIRED',403);
       const session = await store.readIdentity(JSON.stringify(['lesson4',input.classRef,input.studentRef,input.assignmentId,input.contentVersion]));
       if (!session) return null;
       if (session.activity !== 'lesson4' || session.classRef !== input.classRef || session.studentRef !== input.studentRef ||
@@ -593,11 +726,14 @@ export function createService({store, roster, secret, clock=Date.now, leaseMs=30
       return {ref:session.ref,version:session.version,accepted,bodies};
     },
     async readLesson6Progress(input) {
-      if(!object(input)||!/^IC[0-9]+$/.test(input.classRef||'')||!id(input.studentRef)||
-        !homeworkAssignment(input.assignmentId,'lesson6')||!Number.isSafeInteger(input.contentVersion)||input.contentVersion<1)
-        fail('WRITING_ENTRY_REQUIRED',403);
-      const room=(await api.roster('lesson6')).find(row=>row.classRef===input.classRef);
-      if(!room?.students.some(student=>student.studentRef===input.studentRef))fail('IDENTITY_NOT_ALLOWED',403);
+      if(!object(input))fail('WRITING_ENTRY_REQUIRED',403);
+      if(!classroomIdeasEntry(input,'lesson6')){
+        if(!/^IC[0-9]+$/.test(input.classRef||'')||!id(input.studentRef)||
+          !homeworkAssignment(input.assignmentId,'lesson6')||!Number.isSafeInteger(input.contentVersion)||input.contentVersion<1)
+          fail('WRITING_ENTRY_REQUIRED',403);
+        const room=(await api.roster('lesson6')).find(row=>row.classRef===input.classRef);
+        if(!room?.students.some(student=>student.studentRef===input.studentRef))fail('IDENTITY_NOT_ALLOWED',403);
+      }
       const session=await store.readIdentity(JSON.stringify(['lesson6',input.classRef,input.studentRef,input.assignmentId,input.contentVersion]));
       if(!session)return null;
       if(!isLesson6Outline(session)||session.classRef!==input.classRef||session.studentRef!==input.studentRef||

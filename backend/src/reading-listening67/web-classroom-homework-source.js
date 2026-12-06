@@ -1,0 +1,216 @@
+import {createHash} from 'node:crypto';
+import {verifyClassroomCopy} from './cta-confirmation-client.js';
+import {WebGradingError} from './web-grader.js';
+import {homeworkMarkerTabs} from './web-homework-docs.js';
+
+const decimalId = /^[1-9][0-9]{0,19}$/;
+const subjectId = /^[1-9][0-9]{0,39}$/;
+const fileId = /^[A-Za-z0-9_-]{20,200}$/;
+const submissionId = /^[A-Za-z0-9_-]{1,200}$/;
+const workspacePattern = /^classroom-([1-9][0-9]{0,19})-([1-9][0-9]{0,19})$/;
+const docsMime = 'application/vnd.google-apps.document';
+const fail = (code, status = 409) => { throw new WebGradingError(code, status); };
+
+export const isClassroomHomeworkScope = value => typeof value === 'string' && workspacePattern.test(value);
+
+export function classroomHomeworkScope(courseId, courseWorkId, googleUserId) {
+  if (![courseId, courseWorkId].every(id => typeof id === 'string' && decimalId.test(id)) ||
+      typeof googleUserId !== 'string' || !subjectId.test(googleUserId))
+    fail('DOC_IDENTITY_MISMATCH');
+  // The synthetic learner key has no ERP meaning and stays stable across work in this Classroom.
+  const digest = createHash('sha256').update(JSON.stringify(['classroom-homework-learner', courseId, googleUserId])).digest('hex');
+  const ownerId = [digest.slice(0, 8), digest.slice(8, 12), '8' + digest.slice(13, 16),
+    'a' + digest.slice(17, 20), digest.slice(20, 32)].join('-');
+  return {ownerId, courseId: ['classroom', courseId, courseWorkId].join('-')};
+}
+
+export function createClassroomHomeworkSource({auth, docs, locate, metadata, authority,
+  allowReadOnlyCopy = false, fetcher = fetch}) {
+  if (typeof authority?.course !== 'function' || typeof authority?.learner !== 'function')
+    throw Error('CLASSROOM_HOMEWORK_MAPPING_AUTHORITY_REQUIRED');
+  const verifyCopy = verifyClassroomCopy(auth, {fetcher});
+
+  async function google(url) {
+    const credential = await auth.getAccessToken();
+    const token = typeof credential === 'string' ? credential : credential?.token;
+    if (!token) fail('DOC_GOOGLE_AUTH_UNAVAILABLE', 503);
+    let response;
+    try {
+      response = await fetcher(url, {
+        redirect: 'error', signal: AbortSignal.timeout(5000), headers: {authorization: 'Bearer ' + token},
+      });
+    } catch {
+      fail('DOC_TRANSPORT_UNAVAILABLE', 503);
+    }
+    if (!response.ok) fail('DOC_HTTP_' + response.status, response.status === 404 ? 404 : 503);
+    return response.json();
+  }
+
+  async function readFile(documentId) {
+    if (typeof documentId !== 'string' || !fileId.test(documentId)) fail('DOC_IDENTITY_MISMATCH');
+    const query = new URLSearchParams({fields: 'id,mimeType,trashed,owners(emailAddress)', supportsAllDrives: 'true'});
+    const file = await google('https://www.googleapis.com/drive/v3/files/' + documentId + '?' + query);
+    if (file.id !== documentId || file.trashed === true) fail('DOC_IDENTITY_MISMATCH');
+    return file;
+  }
+
+  function readMarker(document, documentId, {template = false} = {}) {
+    if (document?.documentId !== documentId || !Array.isArray(document.tabs) || !document.tabs.length ||
+        (!template && !allowReadOnlyCopy && !document.revisionId)) fail('DOC_IDENTITY_MISMATCH');
+    const tabs = homeworkMarkerTabs(document, metadata.code);
+    if (tabs.length > 1) fail('DOC_CODE_MISMATCH');
+    if (tabs.length) locate(document, {document_id: documentId, tab_id: tabs[0], code: metadata.code});
+    return tabs[0];
+  }
+
+  async function selectTemplate(ids) {
+    if (!Array.isArray(ids) || !ids.length || ids.length > 20 || new Set(ids).size !== ids.length)
+      fail('DOC_CODE_MISMATCH');
+    const candidates = [];
+    for (const id of ids) {
+      if ((await readFile(id)).mimeType === docsMime &&
+          readMarker(await docs.read(id, {publishedOnly: true}), id, {template: true})) candidates.push(id);
+    }
+    if (candidates.length !== 1) fail('DOC_CODE_MISMATCH');
+    return candidates[0];
+  }
+
+  async function resolveAuthority(read) {
+    let result;
+    try { result = await read(); }
+    catch { fail('OWNER_SOURCE_UNAVAILABLE', 503); }
+    if (!['mapped','unmapped'].includes(result?.state)) fail('CLASSROOM_HOMEWORK_REQUIRES_ERP_REVIEW');
+    return result;
+  }
+
+  function assertSameAuthority(previous, current) {
+    if (previous.authorityClassId!==current.authorityClassId ||
+        previous.authorityStudentRef!==current.authorityStudentRef) fail('CLASSROOM_HOMEWORK_REQUIRES_ERP_REVIEW');
+  }
+
+  async function learnerAuthority(courseId, googleUserId, email) {
+    const selected = await resolveAuthority(() => authority.learner({courseId,googleUserId,email}));
+    if (selected.state==='unmapped') return {};
+    if (!selected.classId || !selected.studentRef) fail('CLASSROOM_HOMEWORK_REQUIRES_ERP_REVIEW');
+    return {authorityClassId:selected.classId,authorityStudentRef:selected.studentRef};
+  }
+
+  async function assertTargetAuthority(target) {
+    assertSameAuthority(target, await learnerAuthority(target.courseId, target.googleUserId, null));
+  }
+
+  async function inspectAssignment({classroom_course_id: courseId, coursework_id: courseWorkId, source_version: sourceVersion}) {
+    if (![courseId, courseWorkId].every(id => typeof id === 'string' && decimalId.test(id)) ||
+        typeof sourceVersion !== 'string' || !Number.isFinite(Date.parse(sourceVersion))) fail('DOC_IDENTITY_MISMATCH');
+    await resolveAuthority(() => authority.course(courseId));
+    const base = 'https://classroom.googleapis.com/v1/courses/' + courseId;
+    const [course, work] = await Promise.all([
+      google(base + '?fields=id,name,courseState'),
+      google(base + '/courseWork/' + courseWorkId),
+    ]);
+    if (course.id !== courseId || course.courseState !== 'ACTIVE' || !course.name?.trim() ||
+        work.id !== courseWorkId || work.courseId !== courseId || work.state !== 'PUBLISHED' ||
+        work.workType !== 'ASSIGNMENT' || work.updateTime !== sourceVersion || !Array.isArray(work.materials))
+      fail('DOC_TARGET_CHANGED');
+    const ids = work.materials.filter(row => row.driveFile?.shareMode === 'STUDENT_COPY').map(row => row.driveFile.driveFile?.id);
+    return {courseId, courseWorkId, className: course.name, code: metadata.code, version: metadata.version,
+      templateDocumentId: await selectTemplate(ids)};
+  }
+
+  async function attest(event, previous = null, account = null) {
+    const {classroom_course_id: courseId, coursework_id: courseWorkId, submission_id: submission,
+      student_id: googleUserId, doc_id: documentId} = event;
+    const scope = classroomHomeworkScope(courseId, courseWorkId, googleUserId);
+    if (typeof submission !== 'string' || !submissionId.test(submission) ||
+        typeof documentId !== 'string' || !fileId.test(documentId)) fail('DOC_IDENTITY_MISMATCH');
+    if (account && (account.sub !== googleUserId || account.email_verified !== true))
+      fail('DOCUMENT_OWNER_MISMATCH', 403);
+
+    const courseUrl = 'https://classroom.googleapis.com/v1/courses/' + courseId;
+    const courseFields = new URLSearchParams({fields: 'id,name,courseState'});
+    const rosterFields = new URLSearchParams({fields: 'courseId,userId,profile(id,name(fullName),emailAddress)'});
+    const [source, course, student, file] = await Promise.all([
+      verifyCopy(event, {nativeHomework: true}).catch(error => {
+        if (error.code === 'CLASSROOM_COPY_NOT_VERIFIED') fail('DOCUMENT_OWNER_MISMATCH', 403);
+        if (error.code === 'CLASSROOM_SOURCE_FORBIDDEN') fail('CLASSROOM_SOURCE_FORBIDDEN', 403);
+        fail('DOC_TRANSPORT_UNAVAILABLE', 503);
+      }),
+      google(courseUrl + '?' + courseFields),
+      google(courseUrl + '/students/' + googleUserId + '?' + rosterFields),
+      readFile(documentId),
+    ]);
+    const email = student.profile?.emailAddress?.toLowerCase();
+    if (course.id !== courseId || course.courseState !== 'ACTIVE' || !course.name?.trim() ||
+        student.courseId !== courseId || student.userId !== googleUserId || student.profile?.id !== googleUserId ||
+        !student.profile.name?.fullName?.trim() || !email || file.mimeType !== docsMime ||
+        file.owners?.length !== 1 || file.owners[0].emailAddress?.toLowerCase() !== email ||
+        (account && account.email?.toLowerCase() !== email))
+      fail('DOCUMENT_OWNER_MISMATCH', 403);
+
+    const matchedAuthority = await learnerAuthority(courseId, googleUserId, email);
+    if (previous) assertSameAuthority(previous,matchedAuthority);
+    const templateDocumentId = await selectTemplate(source.templates);
+    const tabId = readMarker(await docs.read(documentId), documentId);
+    if (!tabId) fail('DOC_CODE_MISMATCH');
+
+    const target = {
+      sourceMode: 'classroom_homework', classId: scope.courseId, studentRef: scope.ownerId,
+      code: metadata.code, version: metadata.version, courseId, courseWorkId, submissionId: submission,
+      documentId, tabId, googleUserId, templateDocumentId, ...matchedAuthority,
+    };
+    if (previous && Object.entries(target).some(([key, value]) => previous[key] !== value)) fail('DOC_TARGET_CHANGED');
+    return {target, scope: {...scope, code: metadata.code, version: metadata.version},
+      student: {ownerId: scope.ownerId, courseId: scope.courseId, erpId: null,
+        name: student.profile.name.fullName, className: course.name}};
+  }
+
+  return {
+    attest, inspectAssignment, assertTargetAuthority,
+    async verify(target, account) {
+      if (target?.sourceMode !== 'classroom_homework') fail('DOC_IDENTITY_MISMATCH');
+      return attest({
+        classroom_course_id: target.courseId, coursework_id: target.courseWorkId, submission_id: target.submissionId,
+        student_id: target.googleUserId, doc_id: target.documentId,
+      }, target, account);
+    },
+  };
+}
+
+const sourceAccessErrors = new Set(['CLASSROOM_SOURCE_FORBIDDEN','DOC_HTTP_403','DOC_HTTP_404']);
+
+// Repeat the full Classroom check with one identity. Never join facts from two grants.
+export function withClassroomHomeworkFallback(primary, fallback, log = () => {}) {
+  if (!fallback) return primary;
+  function read(operation) {
+    return async (...args) => {
+      try {
+        return await primary[operation](...args);
+      } catch(error) {
+        if (!sourceAccessErrors.has(error.code)) throw error;
+        const target=args[0];
+        log({event:'classroom_homework_source_fallback',operation,
+          courseId:target.courseId??target.classroom_course_id,
+          courseWorkId:target.courseWorkId??target.coursework_id});
+        return fallback[operation](...args);
+      }
+    };
+  }
+  return {
+    inspectAssignment:read('inspectAssignment'),
+    attest:read('attest'),
+    verify:read('verify'),
+    assertTargetAuthority:primary.assertTargetAuthority,
+  };
+}
+
+export function classroomHomeworkDocs(primary, fallback) {
+  if (!fallback) return primary;
+  return {async read(id,options) {
+    try {
+      return await primary.read(id,options);
+    } catch(error) {
+      if (!sourceAccessErrors.has(error.code)) throw error;
+      return fallback.read(id,options);
+    }
+  }};
+}

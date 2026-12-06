@@ -56,7 +56,7 @@ function documentPath(id) {
   return encodeURIComponent(id);
 }
 
-export function createGoogleDocsAccount({ role, getToken, fetcher = fetch, beforeRequest }) {
+export function createGoogleDocsAccount({ role, getToken, fetcher = fetch, beforeRequest, publishedOnly = false }) {
   const email = docsAccountEmails[role];
   if (!Object.hasOwn(docsAccountEmails, role) || typeof getToken !== 'function') {
     throw new DocsWriteError('DOC_GOOGLE_CONFIG_INVALID');
@@ -117,7 +117,8 @@ export function createGoogleDocsAccount({ role, getToken, fetcher = fetch, befor
       return identity;
     },
     read(id, count) {
-      return request(docsRoot + documentPath(id) + '?includeTabsContent=true', { count, operation: 'read' });
+      return request(docsRoot + documentPath(id) + '?includeTabsContent=true'
+        + (publishedOnly ? '&suggestionsViewMode=PREVIEW_WITHOUT_SUGGESTIONS' : ''), { count, operation: 'read' });
     },
     async canEdit(id, count) {
       const file = await request(driveRoot + 'files/' + documentPath(id) + '?fields=id,capabilities(canEdit)&supportsAllDrives=true',

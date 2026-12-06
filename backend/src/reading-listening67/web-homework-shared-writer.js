@@ -15,10 +15,12 @@ export function createHomeworkSharedStatusWriter({db,product,accounts,withDocume
  return async ({job,target,binding,planWrite,acknowledge,capture})=>{
   const key=[job.id,job.leaseId];
   const {documentId,tabId}=target;
+  const classroomCta=job.kind==='cta'&&target.sourceMode==='classroom_homework';
+  let terminators;
   const readLease=async()=>rowOrLost(await db.query(
    'SELECT shared_docs_attempt FROM reading_listening67.web_homework_job WHERE '+lease,key));
   function assertTarget(){
-   if(job.kind!=='status'||binding.document_id!==documentId||binding.tab_id!==tabId)
+   if((job.kind!=='status'&&!classroomCta)||binding.document_id!==documentId||binding.tab_id!==tabId)
     throw new WebGradingError('DOC_IDENTITY_MISMATCH',409);
   }
   const traced=capture?Object.fromEntries(Object.entries(guarded).map(([role,account])=>[role,{...account,
@@ -34,12 +36,19 @@ export function createHomeworkSharedStatusWriter({db,product,accounts,withDocume
     return {reconciliation:attempt};
    },
    assertWriter:assertTarget,
-   plan:doc=>planWrite(doc,binding,job),
-   verify:doc=>planWrite(doc,binding,job).verified,
+   plan(doc){
+    const patch=planWrite(doc,binding,job);
+    if(classroomCta)terminators=patch.terminators;
+    return patch;
+   },
+   verify(doc,projection){
+    const ctaTerminators=projection.reconciliation?.terminators??terminators;
+    return planWrite(doc,ctaTerminators?{...binding,ctaTerminators}:binding,job).verified;
+   },
    async recordAttempt({accountRole,revisionId}){
-    // Persisting the attempt also fences the lease immediately before Google.
+    // Persisting the attempt fences the lease and fixes the account and formatting before Google.
     rowOrLost(await db.query('UPDATE reading_listening67.web_homework_job SET shared_docs_attempt=$3::jsonb WHERE '+lease+
-     ' AND shared_docs_attempt IS NULL RETURNING id',[...key,JSON.stringify({accountRole,revisionId,documentId,tabId})]));
+     ' AND shared_docs_attempt IS NULL RETURNING id',[...key,JSON.stringify({accountRole,revisionId,documentId,tabId,terminators})]));
    },
    async recordRejection(){
     rowOrLost(await db.query('UPDATE reading_listening67.web_homework_job SET shared_docs_attempt=NULL WHERE '+lease+' RETURNING id',key));

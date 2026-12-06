@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { assessSharedCta, createClassroomCtaDiscovery } from '../src/reading-listening67/classroom-cta-discovery.js';
+import { assessSharedCta, createClassroomCtaDiscovery, createClassroomCtaInventory } from '../src/reading-listening67/classroom-cta-discovery.js';
 
 const base = 'courses/100/courseWork';
 const doc = 'document_123456789012345';
@@ -105,4 +105,53 @@ test('predicts dispatch without reviving an old ready source or taking a lease',
   assert.equal(assessSharedCta(source, retry, now), 'backoff');
   assert.equal(assessSharedCta(source, retry, now + 1000), 'retry_due');
   assert.equal(assessSharedCta(source, { ...retry, cta_attempts: 8 }, now + 1000), 'retry_exhausted');
+});
+
+test('discovers active managed classes beyond K67 and published student-copy templates before copies exist', async () => {
+  const template = { driveFile: { shareMode: 'STUDENT_COPY', driveFile: { id: doc } } };
+  const share = { driveFile: { shareMode: 'VIEW', driveFile: { id: 'different_template_12345' } } };
+  const read = createClassroomCtaInventory({ get: async (path, params) => {
+    if (path === 'courses') {
+      assert.equal(params.teacherId, 'me');
+      assert.equal(params.courseStates, 'ACTIVE');
+      return !params.pageToken
+        ? { courses: [{ id: '100', name: 'QA Course 56', courseState: 'ACTIVE' }], nextPageToken: 'second' }
+        : { courses: [{ id: '101', name: 'New Course', courseState: 'ACTIVE' }] };
+    }
+    assert.equal(path, base);
+    assert.equal(params.courseWorkStates, 'PUBLISHED');
+    return { courseWork: [
+      { ...work, title: 'Fast Food', workType: 'ASSIGNMENT', materials: [share, template] },
+      { ...work, id: '201', workType: 'ASSIGNMENT', materials: [share] },
+      { ...work, id: '202', workType: 'SHORT_ANSWER_QUESTION', materials: [template] },
+    ] };
+  } });
+  const courses = [];
+  for await (const item of read.managedCourses()) courses.push(item);
+  assert.deepEqual(courses, [
+    { courseId: '100', classroomName: 'QA Course 56' },
+    { courseId: '101', classroomName: 'New Course' },
+  ]);
+  const assignments = [];
+  for await (const item of read.copyAssignments('100')) assignments.push(item);
+  assert.deepEqual(assignments, [{
+    courseId: '100', courseworkId: '200', title: 'Fast Food', sourceVersion: timestamp, templateIds: [doc],
+  }]);
+});
+
+test('rejects duplicate classes, coursework from another class and duplicate copy templates', async () => {
+  const material = { driveFile: { shareMode: 'STUDENT_COPY', driveFile: { id: doc } } };
+  const courseRow = { id: '100', name: 'Test', courseState: 'ACTIVE' };
+  const cases = [
+    [{ courses: [courseRow, courseRow] }, 'managedCourses', 'CLASSROOM_MANAGED_COURSE_INVALID'],
+    [{ courseWork: [{ ...work, courseId: '101' }] }, 'copyAssignments', 'CLASSROOM_COURSEWORK_INVALID'],
+    [{ courseWork: [{ ...work, workType: 'ASSIGNMENT', materials: [material, material] }] },
+      'copyAssignments', 'CLASSROOM_COPY_TEMPLATE_INVALID'],
+  ];
+  for (const [reply, operation, code] of cases) {
+    const read = createClassroomCtaInventory({ get: async () => reply });
+    await assert.rejects(async () => {
+      for await (const _ of read[operation]('100')) { /* Consume the stream. */ }
+    }, { code });
+  }
 });

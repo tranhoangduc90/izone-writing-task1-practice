@@ -7,7 +7,7 @@ const confirmationPath='/izone-ai-team-pages/classroom-confirmation/';
 // Đọc đúng assignment và submission theo ID đã lấy từ Classroom. Không dùng
 // tên Docs, tài khoản trình duyệt, hoặc kết quả mapping để đoán người nộp.
 export function verifyClassroomCopy(auth,{fetcher=fetch}={}) {
-  return async (event,{speakingCode}={})=>{
+  return async (event,{speakingCode,nativeHomework=false}={})=>{
     const {classroom_course_id:course,coursework_id:work,submission_id:submission,
       student_id:google,doc_id:document}=event;
     const access=await auth.getAccessToken();
@@ -17,6 +17,8 @@ export function verifyClassroomCopy(auth,{fetcher=fetch}={}) {
     async function get(url) {
       const response=await fetcher(url,{redirect:'error',signal:AbortSignal.timeout(5000),
         headers:{authorization:'Bearer '+token}});
+      if(nativeHomework&&[403,404].includes(response.status))
+        throw Object.assign(new Error('CLASSROOM_SOURCE_FORBIDDEN'),{code:'CLASSROOM_SOURCE_FORBIDDEN'});
       if(!response.ok) throw Object.assign(new Error('CLASSROOM_SOURCE_UNAVAILABLE'), {code:'CLASSROOM_SOURCE_UNAVAILABLE'});
       return response.json();
     }
@@ -55,6 +57,11 @@ export function verifyClassroomCopy(auth,{fetcher=fetch}={}) {
       (assignment.assigneeMode==='INDIVIDUAL_STUDENTS'&&!assignment.individualStudentsOptions?.studentIds?.includes(google))||
       copy.id!==submission||copy.courseId!==course||copy.courseWorkId!==work||copy.userId!==google||
       attachments.length!==1) throw Object.assign(new Error('CLASSROOM_COPY_NOT_VERIFIED'), {code:'CLASSROOM_COPY_NOT_VERIFIED'});
+    if(nativeHomework){
+      if(assignment.workType!=='ASSIGNMENT'||!Array.isArray(assignment.materials)||templates.length>20)
+        throw Object.assign(new Error('CLASSROOM_COPY_NOT_VERIFIED'),{code:'CLASSROOM_COPY_NOT_VERIFIED'});
+      return {templates};
+    }
     return speakingSnapshot;
   };
 }

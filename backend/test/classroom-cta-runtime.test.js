@@ -47,6 +47,41 @@ test('lịch chỉ chạy lớp đã chuyển quyền và giữ kết quả mộ
   assert.equal((await runtime.workOnce()).status, 'unknown');
 });
 
+test('quét CTA theo mã mỗi phút và giữ lịch K67 khi Google giới hạn lượt đọc', async () => {
+  const calls = [];
+  let now = Date.parse('2026-12-06T01:15:36Z');
+  const runtime = createK67CtaRuntime({
+    clock: () => now,
+    nativeStore: {
+      async withSlot(slot, handle) {
+        calls.push(['legacy', slot.toISOString()]);
+        return handle('legacy-run');
+      },
+      async withAutomaticSlot(slot, handle) {
+        calls.push(['automatic', slot.toISOString()]);
+        return handle('automatic-run');
+      },
+    },
+    async listScope() { return { portalClasses: 0, courses: [], missing: [] }; },
+    async readSpeakingScopes() { return { ok: true, assignments: [] }; },
+    async scanAutomatic({ runId }) {
+      assert.equal(runId, 'automatic-run');
+      return { status: 'partial', rateLimited: true };
+    },
+  });
+  assert.equal((await runtime.tickAutomatic()).rateLimited, true);
+  assert.equal((await runtime.tick()).status, 'done');
+  now += 60_000;
+  assert.equal((await runtime.tickAutomatic()).status, 'cooling_down');
+  now += 120_000;
+  assert.equal((await runtime.tickAutomatic()).rateLimited, true);
+  assert.deepEqual(calls, [
+    ['automatic', '2026-12-06T01:15:00.000Z'],
+    ['legacy', '2026-12-06T01:15:00.000Z'],
+    ['automatic', '2026-12-06T01:18:00.000Z'],
+  ]);
+});
+
 test('route vận hành chỉ nhận token nội bộ, cùng contract danh sách Docs và lái đúng đích', async t => {
   const token = 'fixture-operator-'.repeat(3);
   const doc = 'fixture_document_123456789012345';

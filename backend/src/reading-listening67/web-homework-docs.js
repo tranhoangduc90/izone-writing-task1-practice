@@ -3,6 +3,7 @@
  * Chọn ô bằng cấu trúc bảng và mã bài, giữ chữ/link tay. Google phải khóa revision,
  * đọc lại cùng planner rồi mới công nhận verified; lỗi mơ hồ trả mã để dừng ghi.
  */
+import {isDeepStrictEqual} from 'node:util';
 import {WebGradingError} from './web-grader.js';
 import {planDocsStatus} from './docs-status-format.js';
 
@@ -141,7 +142,8 @@ export function locateReading67Homework(document,binding,contract={}){
   if(!text)continue;
   const offset=span.index+span[0].length-span[0].trimStart().length;
   const start=indexAt(p.runs,offset),end=start+text.length;
-  fragments.push({start,end,chars:charsBetween(p.runs,start,end)});
+  const following=p.runs.find(run=>run.start<=end&&run.end>end&&run.text[end-run.start]==='\n');
+  fragments.push({start,end,chars:charsBetween(p.runs,start,end),followingStyle:following?.style});
  }
  const cta={...labelParagraphs.at(-1),start:fragments[0].start,end:fragments.at(-1).end,fragments};
  let candidates=[];
@@ -159,17 +161,37 @@ export function planReading67HomeworkWrite(document,binding,job,contract={}){
  if(job.kind==='cta'){
   if(!/^https:\/\//.test(job.payload.url||''))fail('DOC_LINK_INVALID');
   const {fragments}=scope.cta;
+  for(const {index,style} of binding.ctaTerminators||[]){
+   const actual=fragments.find(piece=>piece.end===index)?.followingStyle;
+   if(!actual||!isDeepStrictEqual(actual.foregroundColor,style.foregroundColor)||actual.underline!==style.underline)
+    fail('DOC_CTA_BOUNDARY_CHANGED');
+  }
   const existingLinks=new Set(fragments.flatMap(({chars})=>chars.map(({style})=>style.link?.url).filter(Boolean)));
   if(existingLinks.size>1)fail('DOC_CTA_PAIR_INVALID');
+  if(binding.sourceMode==='classroom_homework'&&[...existingLinks].some(url=>url!==job.payload.url))
+   fail('DOC_CTA_LINK_EXISTS');
   const isCurrent=({style})=>{
    const rgb=style.foregroundColor?.color?.rgbColor;
    return style.link?.url===job.payload.url&&style.underline!==true&&rgb?.red===1&&rgb?.green===1&&rgb?.blue===1;
   };
-  const requests=fragments.filter(({chars})=>!chars.every(isCurrent)).map(({start,end})=>({updateTextStyle:{
-   range:{startIndex:start,endIndex:end,tabId},
-   textStyle:{link:{url:job.payload.url},underline:false,foregroundColor:{color:{rgbColor:{red:1,green:1,blue:1}}}},
-   fields:'link,underline,foregroundColor',
-  }}));
+  const requests=[],terminators=[];
+  for(const {start,end,chars,followingStyle} of fragments){
+   if(chars.every(isCurrent))continue;
+   requests.push({updateTextStyle:{
+    range:{startIndex:start,endIndex:end,tabId},
+    textStyle:{link:{url:job.payload.url},underline:false,foregroundColor:{color:{rgbColor:{red:1,green:1,blue:1}}}},
+    fields:'link,underline,foregroundColor',
+   }});
+   if(binding.sourceMode==='classroom_homework'&&followingStyle){
+    // Google Docs can extend a text-style change into the paragraph terminator.
+    const {foregroundColor,underline}=followingStyle;
+    const textStyle={...(foregroundColor?{foregroundColor}:{}),...(underline!==undefined?{underline}:{})};
+    requests.push({updateTextStyle:{range:{startIndex:end,endIndex:end+1,tabId},
+     textStyle,fields:'foregroundColor,underline'}});
+    terminators.push({index:end,style:textStyle});
+   }
+  }
+  if(terminators.length)return {revisionId:document.revisionId,verified:false,requests,terminators};
   return {revisionId:document.revisionId,verified:requests.length===0,requests};
  }
  if(job.kind!=='status')fail('DOC_STATUS_INVALID');
@@ -186,10 +208,11 @@ export function createReading67GoogleDocs(auth,{fetcher=fetch}={}){
  async function call(documentId,suffix,body,timeoutMs=10000){
   const access=await auth.getAccessToken(),token=typeof access==='string'?access:access.token;
   const response=await fetcher('https://docs.googleapis.com/v1/documents/'+encodeURIComponent(documentId)+suffix,{method:body?'POST':'GET',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},...(body?{body:JSON.stringify(body)}:{}),signal:AbortSignal.timeout(Math.min(10000,timeoutMs))});
-  if(!response.ok){const code=[401,403,404,429].includes(response.status)||response.status>=500?'DOC_HTTP_'+response.status:'DOC_RETRY';throw new WebGradingError(code,503);}
+  if(!response.ok){const code=[401,403,404,429].includes(response.status)||response.status>=500?'DOC_HTTP_'+response.status:'DOC_RETRY';throw Object.assign(new WebGradingError(code,503), {retryAfter:response.headers?.get('Retry-After')});}
   return response.json();
  }
- return {read:(id,{timeoutMs}={})=>call(id,'?includeTabsContent=true',undefined,timeoutMs),write:(id,plan)=>{
+ return {read:(id,{timeoutMs,publishedOnly=false}={})=>call(id,'?includeTabsContent=true'
+  +(publishedOnly?'&suggestionsViewMode=PREVIEW_WITHOUT_SUGGESTIONS':''),undefined,timeoutMs),write:(id,plan)=>{
   requireReading67DocsRevision(plan);
   return call(id,':batchUpdate',{requests:plan.requests,writeControl:{requiredRevisionId:plan.revisionId}});
  }};

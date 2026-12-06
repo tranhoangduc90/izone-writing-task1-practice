@@ -13,12 +13,13 @@ const clause='owner_id=$1 AND course_id=$2 AND assignment_code=$3 AND content_ve
 const fail=(code,status=409)=>{throw new WebGradingError(code,status);};
 const scopeFor=b=>({ownerId:b.owner_id,courseId:b.course_id,code:b.assignment_code,version:b.content_version});
 
-export function createReading67Homework({db,metadata,pageBase,owner,docs,managedCodes=[],clock=Date.now,planWrite=planReading67HomeworkWrite,resultSummary=reading67ResultSummary,progressText=reading67ProgressText,completionText,ownerEntry,selectSharedStatusWriter}){
+export function createReading67Homework({db,metadata,pageBase,owner,docs,managedCodes=[],clock=Date.now,planWrite=planReading67HomeworkWrite,resultSummary=reading67ResultSummary,progressText=reading67ProgressText,completionText,ownerEntry,classroomHomework,classroomDocs=docs,selectClassroomWriter,selectSharedStatusWriter}){
  docs=guardReading67HomeworkDocs(docs,managedCodes);
+ classroomDocs=guardReading67HomeworkDocs(classroomDocs,managedCodes);
  const page=new URL(pageBase);if(page.protocol!=='https:')throw Error('HTTPS_PAGE_BASE_REQUIRED');
  page.searchParams.set('server','1');page.searchParams.set('assignmentCode',metadata.code);
  const entryUrl=page.href;
- const entryFor=(s,target)=>ownerEntry?.url(entryUrl,s,target)||entryUrl;
+ const entryFor=(s,target)=>classroomHomework?.url(entryUrl,target)||ownerEntry?.url(entryUrl,s,target)||entryUrl;
  function teacherUrl(s,attemptId){const url=new URL(entryUrl);url.searchParams.set('teacher','1');url.searchParams.set('classId',s.courseId);url.searchParams.set('studentRef',s.ownerId);if(attemptId)url.searchParams.set('attemptId',attemptId);return url.href;}
  async function ensure(tx,s){
   if(s.code!==metadata.code||s.version!==metadata.version)fail('DOC_CODE_MISMATCH');
@@ -73,15 +74,25 @@ export function createReading67Homework({db,metadata,pageBase,owner,docs,managed
   return append(tx,b,'submitted:'+draft.run_no+':'+attemptId,'status',await state(tx,s,b));
  }
  async function outcome(tx,s,jobId){const b=await ensure(tx,s);return append(tx,b,'outcome:'+jobId,'status',await state(tx,s,b));}
+ function planCta(document,s,target){
+  return planWrite(document,{document_id:target.documentId,tab_id:target.tabId,code:s.code,sourceMode:target.sourceMode},
+   {kind:'cta',payload:{url:entryFor(s,target)}});
+ }
+ async function inspectClassroomCta(s,target){
+  planCta(await classroomDocs.read(target.documentId),s,target);
+ }
  async function register(s,target,{documentGuard}={}){
   await ownerEntry?.refresh?.();
   if(target.classId!==s.courseId||target.studentRef!==s.ownerId||target.code!==s.code||target.version!==s.version)fail('DOC_IDENTITY_MISMATCH');
   const verified=await owner.verify(target);
-  const document=await docs.read(verified.documentId);documentGuard?.(document);
-  const ctaPlan=planWrite(document,{document_id:verified.documentId,tab_id:verified.tabId,code:s.code},{kind:'cta',payload:{url:entryFor(s,verified)}});
+  const reader=verified.sourceMode==='classroom_homework'?classroomDocs:docs;
+  const document=await reader.read(verified.documentId);documentGuard?.(document);
+  const ctaPlan=planCta(document,s,verified);
   await db.transaction(async tx=>{
    const b=await ensure(tx,s);
-   if(b.target&&['classId','studentRef','code','version','courseId','courseWorkId','submissionId','documentId','tabId'].some(k=>b.target[k]!==verified[k]))fail('DOC_TARGET_CHANGED');
+   const pinned=['classId','studentRef','code','version','courseId','courseWorkId','submissionId','documentId','tabId'];
+   if(verified.sourceMode==='classroom_homework')pinned.push('authorityClassId','authorityStudentRef');
+   if(b.target&&pinned.some(k=>b.target[k]!==verified[k]))fail('DOC_TARGET_CHANGED');
    await tx.query('UPDATE reading_listening67.web_homework_binding SET target=$2::jsonb WHERE id=$1',[b.id,JSON.stringify(verified)]);
    const cta=await append(tx,b,'cta','cta',{url:entryUrl,code:s.code,version:s.version});
    if(!ctaPlan.verified&&cta.status==='verified')await tx.query("UPDATE reading_listening67.web_homework_job SET status='pending',available_at=now(),attempts=0,verified_at=NULL,error_code=NULL WHERE id=$1 AND status='verified'",[cta.id]);
@@ -110,14 +121,15 @@ export function createReading67Homework({db,metadata,pageBase,owner,docs,managed
   if(!job)return false;
   try{
    const b=(await db.query('SELECT * FROM reading_listening67.web_homework_binding WHERE id=$1',[job.binding_id])).rows[0],s=scopeFor(b);
-   const shared=job.kind==='status'&&selectSharedStatusWriter?.(s);
+   const classroom=classroomHomework?.isScope(s.courseId);
+   const shared=classroom?selectClassroomWriter?.(s):job.kind==='status'&&selectSharedStatusWriter?.(s);
    if(job.shared_docs_attempt&&!shared)fail('DOC_NEEDS_RECONCILIATION',503);
    const target=await owner.resolve(s,b.target,shared?{deferDocumentCheck:true}:undefined);
    await ownerEntry?.refresh?.();
    if(target.classId!==s.courseId||target.studentRef!==s.ownerId||target.code!==s.code||target.version!==s.version)fail('DOC_IDENTITY_MISMATCH');
    if(b.target&&['courseId','courseWorkId','submissionId','documentId','tabId'].some(k=>b.target[k]!==target[k]))fail('DOC_TARGET_CHANGED');
    await db.query('UPDATE reading_listening67.web_homework_binding SET target=$2::jsonb WHERE id=$1',[b.id,JSON.stringify(target)]);
-   const effective={...b,document_id:target.documentId,tab_id:target.tabId,code:s.code};
+   const effective={...b,document_id:target.documentId,tab_id:target.tabId,code:s.code,sourceMode:target.sourceMode};
    const effectiveJob=job.kind==='cta'?{...job,payload:{...job.payload,url:entryFor(s,target)}}:job;
    const acknowledge=sharedAttempt=>db.transaction(async tx=>{
     const clear=sharedAttempt?',shared_docs_attempt=NULL':'';
@@ -132,7 +144,8 @@ export function createReading67Homework({db,metadata,pageBase,owner,docs,managed
     if(!plan.verified){
      requireReading67DocsRevision(plan);
      await docs.write(target.documentId,plan);
-     plan=planWrite(await docs.read(target.documentId),{...effective,last_doc_text:job.kind==='status'?job.payload.text:b.last_doc_text},effectiveJob);
+     plan=planWrite(await docs.read(target.documentId),{...effective,ctaTerminators:plan.terminators,
+      last_doc_text:job.kind==='status'?job.payload.text:b.last_doc_text},effectiveJob);
     }
     if(!plan.verified)fail('DOC_READBACK_FAILED');
     await acknowledge(false);
@@ -141,7 +154,7 @@ export function createReading67Homework({db,metadata,pageBase,owner,docs,managed
    const code=error.name==='TimeoutError'?'DOC_TIMEOUT':typeof error.code==='string'?error.code:'DOC_RETRY';
    const missing=code==='HOMEWORK_NOT_FOUND';
    const recoverable=/^(?:DOC_(?:WRITE_UNAVAILABLE|TIMEOUT|NO_WRITABLE_ACCOUNT|TRANSPORT_UNAVAILABLE|NEEDS_RECONCILIATION|GOOGLE_AUTH_UNAVAILABLE|DOCUMENT_BUSY)|OWNER_SOURCE_UNAVAILABLE|COURSE67_SCOPE_UNAVAILABLE|(?:DOC|HOMEWORK)_HTTP_(?:429|5\d\d)|HOMEWORK_LOOKUP_TIMEOUT)$/.test(code);
-   const hard=/^(?:DOC_(?:IDENTITY|TAB|CODE|STATUS|CTA|MANUAL|LINK|RANGE|TARGET)|OWNER_MISMATCH|DOCUMENT_OWNER_MISMATCH|HOMEWORK_LESSON_MISMATCH|DOC_HTTP_40[134]|HOMEWORK_HTTP_40[134])/.test(code);
+   const hard=/^(?:DOC_(?:IDENTITY|TAB|CODE|STATUS|CTA|MANUAL|LINK|RANGE|TARGET)|CLASSROOM_HOMEWORK_REQUIRES_ERP_REVIEW|OWNER_MISMATCH|DOCUMENT_OWNER_MISMATCH|HOMEWORK_LESSON_MISMATCH|DOC_HTTP_40[134]|HOMEWORK_HTTP_40[134])/.test(code);
    const blocked=hard||(!missing&&!recoverable&&job.attempts>=8);
    const delay=missing?300:recoverable?([60,300,900][job.attempts-1]||3600):Math.min(300,2**job.attempts);
    const updated=await db.query("UPDATE reading_listening67.web_homework_job SET status=$3,error_code=$4,available_at=now()+$5*interval '1 second',lease_until=NULL WHERE id=$1 AND lease_id=$2 AND status='processing' RETURNING id",[job.id,job.leaseId,blocked?'blocked':'pending',code,delay]);
@@ -170,5 +183,5 @@ export function createReading67Homework({db,metadata,pageBase,owner,docs,managed
   });
  }
  async function practiceChanged(tx,s,id,outcome){const b=await ensure(tx,s);return append(tx,b,'practice:'+id+':'+outcome.status,'status',await state(tx,s,b));}
- return {entryUrl,teacherUrl,start,submitted,outcome,register,status,once,previewStatus,refreshStatus,practiceChanged};
+ return {entryUrl,teacherUrl,start,submitted,outcome,register,inspectClassroomCta,status,once,previewStatus,refreshStatus,practiceChanged};
 }

@@ -202,7 +202,7 @@ const practiceVerifier=Object.keys(practiceProducts).length?createPracticeVerifi
   readers:[classroomGet,classroomFallbackGet].filter(Boolean),log}):undefined;
 const scanAutomatic = autoAdapters.length ? createAutomaticClassroomCtaScan({
   get:classroomGet,fallbackGet:classroomFallbackGet,docs:templateDocs,fallbackDocs:fallbackTemplateDocs,
-  adapters:autoAdapters,log,classroomSchedules:practiceReleaseObservation,
+  adapters:autoAdapters,log,classroomSchedules:practiceReleaseObservation,maxScheduleCourses:config.practiceClassroomScheduleCourses ?? 0,
   ...automaticScan,
 }) : undefined;
 const workSignal = createK67CtaWorkSignal();

@@ -23,9 +23,9 @@ function fixture(code=lesson4) {
       attachments:[template,...(hasCopy?[copy]:[])].map(id=>({driveFile:{id,alternateLink:'https://docs.google.com/document/d/'+id+'/edit'}})),
     }}]};
   };
-  const docs={read:async id=>({documentId:id,revisionId:'fixture-template',body:{content:[
-    {paragraph:{elements:[{textRun:{content:marker+'\n'}}]}},
-  ]}})};
+  const docs={read:async id=>({documentId:id,revisionId:'fixture-template',body:{content:[marker].flat().map(code=>
+    ({paragraph:{elements:[{textRun:{content:code+'\n'}}]}})),
+  }})};
   const submit=async event=>{
     calls.push(event);
     if(event.operation==='register_writing'){
@@ -135,4 +135,37 @@ test('Writing with a rollout boundary inspects old copies and registers current 
     const assignment=events.find(event=>event.stage==='automatic_classroom_assignment');
     assert.equal(assignment.writeDeferred,item.readOnly?'before_rollout':undefined);
   }
+});
+
+test('two Writing cards on one copy keep each assignment and its own readback outcome',async()=>{
+  const f=fixture();
+  f.publish();
+  f.makeCopy();
+  f.setMarker([lesson4,lesson9]);
+  const registrations=[];
+  const adapter=createWritingHomeworkCtaAdapter({async submit(input){
+    const isLesson9=input.assignmentCode===lesson9;
+    const version=isLesson9?3:1;
+    const assignmentId=isLesson9?'writing-L9':'writing-L4';
+    registrations.push([input.operation,input.assignmentCode]);
+    if(input.operation==='register_writing'){
+      assert.equal(input.readOnly,true);
+      return {ok:true,assignmentId,contentVersion:version,className:'DEV Writing',status:'eligible',created:false};
+    }
+    assert.equal(input.operation,'inspect_writing_copy');
+    assert.equal(input.assignmentId,assignmentId);
+    assert.equal(input.event.doc_id,copy);
+    assert.equal(input.templateDocumentId,template);
+    assert.equal(input.contentVersion,version);
+    return {ok:true,assignmentId,documentId:copy,assignmentCode:input.assignmentCode,contentVersion:version,
+      status:isLesson9?'eligible':'review',linkStatus:isLesson9?'current':'conflict'};
+  }});
+  const scan=createAutomaticClassroomCtaScan({...f,adapters:[adapter]});
+  const result=await scan({runId:'writing-two-cards'});
+  assert.equal(result.created,0);
+  assert.equal(result.eligible,1);
+  assert.equal(result.review,1);
+  assert.deepEqual(result.writingLinks,{current:1,missing:0,conflict:1});
+  assert.deepEqual(registrations,[['register_writing',lesson4],['inspect_writing_copy',lesson4],
+    ['register_writing',lesson9],['inspect_writing_copy',lesson9]]);
 });

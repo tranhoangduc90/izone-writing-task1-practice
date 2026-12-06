@@ -57,7 +57,7 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
     inventory: createClassroomCtaInventory({ get: accountGet }),
     discover: createClassroomCtaDiscovery({ get: accountGet }),
   }));
-  const offset = new Map(), templates = new Map(), copyOffsets = new Map();
+  const offset = new Map(), latestCoursework = new Map(), templates = new Map(), copyOffsets = new Map();
   let lastCourseId;
   let knownCourses;
   let lastVisitWasRetry = false;
@@ -144,6 +144,9 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
       for (const courseId of interruptedCourses.keys()) {
         if (!managed.has(courseId)) interruptedCourses.delete(courseId);
       }
+      for (const courseId of latestCoursework.keys()) {
+        if (!managed.has(courseId)) latestCoursework.delete(courseId);
+      }
       knownCourses = new Set(managed.keys());
     }
     const courses = [...(result.rateLimited ? [] : managed.values())].sort((a, b) => a.courseId.localeCompare(b.courseId));
@@ -172,7 +175,7 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
       newCourses.delete(course.courseId);
       if (course !== retry && (course === ordinary || !priority.includes(course))) lastCourseId = course.courseId;
       result.courses++;
-      let selectedReader,work,assignmentCursor;
+      let selectedReader,work,assignmentCursor,promoted;
       for (const [index, reader] of course.readers.entries()) {
         try {
           const all = [];
@@ -184,6 +187,15 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
             ? (offset.get(course.courseId) ?? 0) % Math.max(1, all.length)
             : resumeIndex;
           work = all.slice(assignmentCursor).concat(all.slice(0, assignmentCursor)).slice(0, maxAssignments);
+          const [head] = all;
+          const latest = head ? JSON.stringify([head.courseworkId, head.sourceVersion]) : null;
+          const previous = latestCoursework.get(course.courseId);
+          latestCoursework.set(course.courseId, latest);
+          // Publish or update a new head without making it wait for the historical cursor.
+          if (resumeIndex < 0 && head && previous !== undefined && latest !== previous && !work.includes(head)) {
+            promoted = head;
+            work = [head, ...work.slice(0, maxAssignments - 1)];
+          }
           selectedReader = reader;
           const scheduleProducts = classroomSchedules && products.filter(product =>
             product.observesSchedules && product.includes(course.courseId));
@@ -307,7 +319,7 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
             if (throttled(error)) { postpone(error, courseId, courseworkId); break scan; }
           }
         }
-        offset.set(courseId, ++assignmentCursor);
+        if (item !== promoted) offset.set(courseId, ++assignmentCursor);
       }
     }
     emit('automatic_classroom_scan', runId, { ...result, elapsedMs: clock() - started });

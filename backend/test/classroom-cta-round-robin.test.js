@@ -126,3 +126,17 @@ test('An explicitly scoped product gets a scan slot while general discovery cove
   }
   assert.equal(new Set(f.inspected.map(row=>row.courseId)).size,31);
 });
+
+test('Newly published work bypasses the historical coursework cursor without consuming it',async()=>{
+  const f=fixture({count:1,maxCourses:6,maxAssignments:1,pilotCourseId:'1000'});
+  f.works.set('1000',5);
+  for(let n=0;n<3;n++)await f.scan({runId:'old-'+n});
+  assert.deepEqual(f.inspected.map(row=>row.courseWorkId),['100001','100002','100003']);
+  f.newPosts.set('1000',[6]);
+  await f.scan({runId:'just-published'});
+  assert.equal(f.inspected.at(-1).courseWorkId,'100006');
+  const before=f.inspected.length;
+  for(let n=0;n<5;n++)await f.scan({runId:'continue-'+n});
+  assert.ok(f.inspected.slice(before).some(row=>row.courseWorkId==='100004'));
+  assert.ok(f.inspected.slice(before).some(row=>row.courseWorkId==='100005'));
+});

@@ -55,7 +55,8 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
   const offset = new Map(), templates = new Map(), copyOffsets = new Map();
   let lastCourseId;
   let knownCourses;
-  const newCourses = new Set();
+  let lastVisitWasRetry = false;
+  const newCourses = new Set(), interruptedCourses = new Map();
   const emit = (stage, runId, details) => log({ stage, runId, ...details });
 
   async function templateMatches(ids, product, context, reader) {
@@ -98,6 +99,10 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
     const started = clock();
     const result = { status: 'done', courses: 0, assignments: 0, created: 0, verified: 0, pending: 0, deferred: 0, readOnly };
     const managed = new Map();
+    const postpone = (courseId, courseWorkId = null) => {
+      interruptedCourses.set(courseId, courseWorkId);
+      result.rateLimited = true;
+    };
     for (const reader of readers) {
       try {
         const observed = [];
@@ -126,6 +131,9 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
           if (!managed.has(courseId)) newCourses.delete(courseId);
         }
       }
+      for (const courseId of interruptedCourses.keys()) {
+        if (!managed.has(courseId)) interruptedCourses.delete(courseId);
+      }
       knownCourses = new Set(managed.keys());
     }
     const courses = [...(result.rateLimited ? [] : managed.values())].sort((a, b) => a.courseId.localeCompare(b.courseId));
@@ -134,20 +142,35 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
     // Reserve part of the scan for ordinary rotation when many courses open at once.
     const priority = [...newCourses].flatMap(courseId => managed.has(courseId) ? [managed.get(courseId)] : [])
       .slice(0, Math.floor(maxCourses / 2));
-    const selectedCourses = [...new Set([...priority, ...rotation])].slice(0, maxCourses);
+    const retry = courses.length
+      ? managed.get([...interruptedCourses.keys()].find(courseId => managed.has(courseId)))
+      : undefined;
+    // Reserve one ordinary course before resuming a limited course so a repeated
+    // rate limit on one assignment cannot stop the rest of the rotation.
+    const ordinary = retry && (maxCourses > 1 || lastVisitWasRetry)
+      ? rotation.find(course => course !== retry)
+      : undefined;
+    const resume = retry ? (ordinary ? [ordinary, retry] : [retry]) : [];
+    const selectedCourses = [...new Set([...resume, ...priority, ...rotation])].slice(0, maxCourses);
     scan: for (const course of selectedCourses) {
-      if (!newCourses.delete(course.courseId) || !priority.includes(course)) lastCourseId = course.courseId;
+      lastVisitWasRetry = course === retry;
+      const interruptedAssignment = interruptedCourses.get(course.courseId);
+      interruptedCourses.delete(course.courseId);
+      const wasNew = newCourses.delete(course.courseId);
+      if (course !== retry && (course === ordinary || !wasNew || !priority.includes(course))) lastCourseId = course.courseId;
       result.courses++;
-      let selectedReader,work;
+      let selectedReader,work,assignmentCursor;
       for (const [index, reader] of course.readers.entries()) {
         try {
           const all = [];
           for await (const item of reader.inventory.copyAssignments(course.courseId)) {
             if (products.some(product => product.includes(course.courseId,item.courseworkId))) all.push(item);
           }
-          const cursor = (offset.get(course.courseId) ?? 0) % Math.max(1, all.length);
-          work = all.slice(cursor).concat(all.slice(0, cursor)).slice(0, maxAssignments);
-          offset.set(course.courseId, cursor + work.length);
+          const resumeIndex = all.findIndex(item => item.courseworkId === interruptedAssignment);
+          assignmentCursor = resumeIndex < 0
+            ? (offset.get(course.courseId) ?? 0) % Math.max(1, all.length)
+            : resumeIndex;
+          work = all.slice(assignmentCursor).concat(all.slice(0, assignmentCursor)).slice(0, maxAssignments);
           selectedReader = reader;
           if(classroomSchedules&&products.some(product=>product.observesSchedules&&product.includes(course.courseId))) {
             try {
@@ -158,7 +181,7 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
               const errorId=errorCode(error);
               result.status='partial';
               emit('automatic_classroom_release_observation',runId,{courseId:course.courseId,errorCode:errorId});
-              if (throttled(errorId)) { result.rateLimited = true; break scan; }
+              if (throttled(errorId)) { postpone(course.courseId, interruptedAssignment); break scan; }
             }
           }
           break;
@@ -169,7 +192,7 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
           });
           if (['CTA_CLASSROOM_GET_403', 'CTA_CLASSROOM_GET_404'].includes(errorId) && index + 1 < course.readers.length) continue;
           result.status = 'partial';
-          if (throttled(errorId)) { result.rateLimited = true; break scan; }
+          if (throttled(errorId)) { postpone(course.courseId, interruptedAssignment); break scan; }
           break;
         }
       }
@@ -236,7 +259,7 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
                 else {
                   result.status = 'partial';
                   emit('automatic_classroom_copy', runId, { ...logScope, sourceTag, errorCode: errorId });
-                  if (throttled(errorId)) { result.rateLimited = true; break scan; }
+                  if (throttled(errorId)) { postpone(courseId, courseworkId); break scan; }
                 }
               }
             }
@@ -246,9 +269,10 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
             const errorId = errorCode(error);
             result.status = 'partial';
             emit('automatic_classroom_assignment', runId, { ...logScope, errorCode: errorId, readOnly });
-            if (throttled(errorId)) { result.rateLimited = true; break scan; }
+            if (throttled(errorId)) { postpone(courseId, courseworkId); break scan; }
           }
         }
+        offset.set(courseId, ++assignmentCursor);
       }
     }
     emit('automatic_classroom_scan', runId, { ...result, elapsedMs: clock() - started });

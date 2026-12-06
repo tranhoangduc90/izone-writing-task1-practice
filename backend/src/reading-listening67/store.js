@@ -230,19 +230,31 @@ export function createReadingListening67Store({ pool }) {
         await c.query('SELECT pg_advisory_xact_lock(hashtext($1))', ['rl67:request:' + input.requestId]);
         // Khóa giao dịch cùng Docs: ngăn hai request cùng vượt bước tìm lượt đang chạy.
         await c.query('SELECT pg_advisory_xact_lock(hashtext($1))', ['rl67:' + input.documentId]);
+        const requestedTabId = input.tabId || '';
         const existingRequest = (await c.query('SELECT * FROM reading_listening67.job WHERE request_id=$1', [input.requestId])).rows[0];
         if (existingRequest) {
           const unit = (await c.query('SELECT tab_id FROM reading_listening67.document_unit WHERE unit_id=$1', [existingRequest.unit_id])).rows[0];
-          if (existingRequest.document_id !== input.documentId || existingRequest.assignment_code !== input.assignmentCode || unit.tab_id !== (input.tabId || '')) fail('REQUEST_IDENTITY_MISMATCH');
+          if (existingRequest.document_id !== input.documentId || existingRequest.assignment_code !== input.assignmentCode || (requestedTabId && unit.tab_id !== requestedTabId)) fail('REQUEST_IDENTITY_MISMATCH');
           return { jobId: existingRequest.job_id, status: existingRequest.status, replayed: true };
         }
+        // The public link carries document and assignment. Use the tab verified by Classroom registration.
+        const { rows: classroomUnits } = await c.query(`
+          SELECT unit_id, tab_id FROM reading_listening67.document_unit
+          WHERE document_id=$1 AND assignment_code=$2 AND source_kind='classroom' AND tab_id<>''
+        `, [input.documentId, input.assignmentCode]);
+        if (!requestedTabId && classroomUnits.length > 1) fail('CLASSROOM_TAB_AMBIGUOUS');
+        const classroomUnit = requestedTabId
+          ? classroomUnits.find(unit => unit.tab_id === requestedTabId)
+          : classroomUnits[0];
+        if (classroomUnits.length && !classroomUnit) fail('CLASSROOM_TAB_MISMATCH');
+        const tabId = classroomUnit?.tab_id ?? requestedTabId;
         const busy = (await c.query('SELECT * FROM reading_listening67.job WHERE document_id=$1 AND status=ANY($2::text[])', [input.documentId, [...active, 'needs_review']])).rows[0];
         if (busy) {
           const unit = (await c.query('SELECT tab_id FROM reading_listening67.document_unit WHERE unit_id=$1', [busy.unit_id])).rows[0];
-          if (busy.assignment_code !== input.assignmentCode || unit.tab_id !== (input.tabId || '')) fail('DOCUMENT_BUSY');
+          if (busy.assignment_code !== input.assignmentCode || unit.tab_id !== tabId) fail('DOCUMENT_BUSY');
           return { jobId: busy.job_id, status: busy.status, replayed: true };
         }
-        const unit = await ensureUnit(c, input);
+        const unit = classroomUnit || await ensureUnit(c, { ...input, tabId });
         const jobId = input.jobId || randomUUID();
         await c.query('INSERT INTO reading_listening67.job(job_id,request_id,unit_id,document_id,assignment_code) VALUES($1,$2,$3,$4,$5)', [jobId, input.requestId, unit.unit_id, input.documentId, input.assignmentCode]);
         await event(c, jobId, 'accepted');

@@ -44,6 +44,35 @@ function app(module = null) {
   return harness;
 }
 
+test('CTA Classroom không có tab trong URL mở đúng tab của từng mã', async t => {
+  const { store, db } = await database(t);
+  const classroom = { courseId: 'c1', courseworkId: 'cw1', submissionId: 's1', studentId: 'st1', sourceEventId: 'evt1' };
+  await store.register({ documentId: doc, assignmentCode: code, tabId: 't.1', classroom });
+  await store.register({ documentId: doc, assignmentCode: '67-listening-01', tabId: 't.2', classroom });
+  const reading = { documentId: doc, assignmentCode: code, requestId: 'rc1' };
+  const first = await store.accept(reading);
+  assert.deepEqual((await store.accept(reading)).jobId, first.jobId);
+  await assert.rejects(store.accept({ ...reading, tabId: 't.2' }), { code: 'REQUEST_IDENTITY_MISMATCH' });
+  await assert.rejects(store.accept({ ...reading, tabId: 't.2', requestId: 'new' }), { code: 'CLASSROOM_TAB_MISMATCH' });
+  const held = await store.claim({ jobId: first.jobId, executionId: 'e1' });
+  assert.equal(held.tabId, 't.1');
+  await store.executionFailed({ jobId: first.jobId, executionId: 'e1', errorCode: 'QA_FAILURE' });
+  const second = await store.accept({ ...reading, requestId: 'lc1', assignmentCode: '67-listening-01' });
+  assert.equal((await store.claim({ jobId: second.jobId, executionId: 'e2' })).tabId, 't.2');
+  const { rows } = await db.query('SELECT tab_id FROM reading_listening67.document_unit ORDER BY tab_id');
+  assert.deepEqual(rows, [{ tab_id: 't.1' }, { tab_id: 't.2' }]);
+});
+
+test('CTA Classroom mơ hồ dừng trước khi đặt lượt chấm', async t => {
+  const { store, db } = await database(t);
+  const classroom = { courseId: 'c1', courseworkId: 'cw1', submissionId: 's1', studentId: 'st1', sourceEventId: 'evt1' };
+  for (const tabId of ['t.1', 't.2']) {
+    await store.register({ documentId: doc, assignmentCode: code, tabId, classroom });
+  }
+  await assert.rejects(store.accept({ documentId: doc, assignmentCode: code, requestId: 'q1' }), { code: 'CLASSROOM_TAB_AMBIGUOUS' });
+  assert.equal((await db.query('SELECT count(*)::int AS count FROM reading_listening67.job')).rows[0].count, 0);
+});
+
 test('Chỉ lượt đã qua kiểm bài mới chuyển sang ghi; lỗi ghi cần rà lại', async t => {
   const {store}=await database(t);
   await store.accept({documentId:doc,assignmentCode:code,requestId:'q1',jobId:'j1'});

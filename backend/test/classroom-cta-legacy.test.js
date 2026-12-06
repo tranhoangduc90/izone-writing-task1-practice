@@ -83,13 +83,13 @@ test('giữ ba vùng đúng lớp và đúng bài, kiểm readback khi mất ACK
   assert.equal(h.current().revisionId, revision);
 });
 
-test('bài mã sai vào cần rà, không đăng ký một phần và không chạm Docs', async () => {
+test('bài mã sai cần đối soát và giữ nút còn lại đi tiếp', async () => {
   const h = harness([old, '67-reading-01', old, 'mã không hợp lệ']);
   assert.deepEqual(await h.adapter(event, context), {
     documentId, status: 'review', errorCode: 'CTA_2_ASSIGNMENT_CODE_INVALID',
   });
-  assert.deepEqual(h.writes, []);
-  assert.equal(h.units.size, 0);
+  assert.deepEqual(h.writes, [1]);
+  assert.deepEqual([...h.units], ['67-reading-01']);
 });
 
 test('đọc lại chặn cả thay đổi style ngoài CTA dù hyperlink hợp lệ', async () => {
@@ -160,4 +160,27 @@ test('reads a verified personal Reading CTA without registering or writing it ag
   const absent=harness([practice,code],{personalProof:proof});
   await assert.rejects(absent.adapter(event,context),{code:'READING_CTA_PERSONAL_NOT_READ_BACK'});
   assert.deepEqual(absent.writes,[]);
+});
+
+test('two Reading check-now cards and one Listening card use separate links',async()=>{
+  const h=harness([old,'67-reading-01',old,'67-reading-02',old,'67-listening-01','Giữ nguyên phần ngoài nút']);
+  const first=await h.adapter(event,context);
+  assert.equal(first.status,'verified');
+  assert.deepEqual(first.entryUrls.map(url=>new URL(url).searchParams.get('assignmentCode')),
+    ['67-reading-01','67-reading-02','67-listening-01']);
+  assert.deepEqual([...h.units],['67-reading-01','67-reading-02','67-listening-01']);
+  assert.deepEqual(await h.adapter(event,context),first);
+  assert.deepEqual(h.writes,[3]);
+});
+test('a duplicate and a different existing link leave unrelated cards usable',async()=>{
+  const h=harness([old,'67-reading-01',old,'67-reading-01',old,'67-reading-02',old,'67-listening-02']);
+  const conflicting=h.current().tabs[0].documentTab.body.content[4].paragraph.elements[0].textRun;
+  conflicting.textStyle.link={url:'https://example.test/existing'};
+  const outcome=await h.adapter(event,context);
+  assert.equal(outcome.status,'review');
+  assert.match(outcome.errorCode,/CTA_ASSIGNMENT_CODE_DUPLICATE_67_READING_01/);
+  assert.match(outcome.errorCode,/CTA_3_LINK_CONFLICT/);
+  assert.deepEqual([...h.units],['67-listening-02']);
+  assert.equal(conflicting.textStyle.link.url,'https://example.test/existing');
+  assert.deepEqual(h.writes,[1]);
 });

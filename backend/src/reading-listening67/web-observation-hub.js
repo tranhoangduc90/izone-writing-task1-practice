@@ -77,7 +77,7 @@ export function createWebObservationHub({db,clock=Date.now,setTimer=setTimeout,c
   subscribe({scope,guard,document,send:callback}){
    if(closed)throw Object.assign(Error('STATE_CLOSED'),{code:'STATE_UNAVAILABLE',status:503});
    if(members.size>=maxConnections)throw Object.assign(Error('STATE_LIMIT'),{code:'STATE_CONNECTION_LIMIT',status:503});
-   if(!scope?.ownerId||!scope.courseId||!scope.code||!scope.version||!guard?.key||!guard.hash||!['student','teacher'].includes(guard.kind)||typeof guard.verify!=='function'||typeof callback!=='function')throw Error('STATE_OBSERVER_INVALID');
+   if(!scope?.ownerId||!scope.courseId||!scope.code||!scope.version||!guard?.key||!guard.hash||!['student','teacher','classroom'].includes(guard.kind)||typeof guard.verify!=='function'||typeof callback!=='function')throw Error('STATE_OBSERVER_INVALID');
    const member={scope:{...scope},guard,document,send:callback,current:null,checking:false,last:null,error:null,closed:false,close(){if(member.closed)return;member.closed=true;members.delete(member);if(!members.size){clearTimer(timer);timer=null;}}};
    members.add(member);schedule(0);return {close:member.close};
   },

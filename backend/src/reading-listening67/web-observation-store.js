@@ -1,5 +1,6 @@
 /** Đọc gộp trạng thái và phiên đang được theo dõi; không trả đáp án/token ra stream. */
 import {readingPracticeView} from './web-practice-view.js';
+import {readClassroomHomeworkObservationSessions} from './web-classroom-homework.js';
 export const observationKey=s=>JSON.stringify([s.ownerId,s.courseId,s.code,s.version,s.attemptId||null,!!s.practice]);
 export const documentKey=d=>JSON.stringify([d.code,d.version,d.documentId]);
 
@@ -40,9 +41,13 @@ export async function readWebObservations(db,{scopes,guards,documents,now=new Da
   };
   const sessions=async()=>{
     const students=[...new Set(guards.filter(g=>g.kind==='student').map(g=>g.hash))],teachers=[...new Set(guards.filter(g=>g.kind==='teacher').map(g=>g.hash))];
-    if(!students.length&&!teachers.length)return [];
-    return (await db.query(`SELECT 'student' AS kind,token_hash AS hash,to_jsonb(s) AS value FROM reading_listening67.web_student_session s WHERE token_hash=ANY($1::text[]) AND expires_at>$3::timestamptz
-      UNION ALL SELECT 'teacher' AS kind,token_hash AS hash,to_jsonb(t) AS value FROM reading_listening67.web_teacher_session t WHERE token_hash=ANY($2::text[]) AND expires_at>$3::timestamptz AND absolute_expires_at>$3::timestamptz`,[students,teachers,now])).rows;
+    const classroom=[...new Set(guards.filter(g=>g.kind==='classroom').map(g=>g.hash))];
+    const legacy=students.length||teachers.length
+      ?db.query(`SELECT 'student' AS kind,token_hash AS hash,to_jsonb(s) AS value FROM reading_listening67.web_student_session s WHERE token_hash=ANY($1::text[]) AND expires_at>$3::timestamptz
+      UNION ALL SELECT 'teacher' AS kind,token_hash AS hash,to_jsonb(t) AS value FROM reading_listening67.web_teacher_session t WHERE token_hash=ANY($2::text[]) AND expires_at>$3::timestamptz AND absolute_expires_at>$3::timestamptz`,[students,teachers,now]).then(result=>result.rows)
+      :[];
+    const [legacyRows,classroomRows]=await Promise.all([legacy,readClassroomHomeworkObservationSessions(db,classroom,now)]);
+    return [...legacyRows,...classroomRows];
   };
   const bindings=async()=>{
     const input=[...new Map(documents.map(d=>[documentKey(d),{...d,key:documentKey(d)}])).values()];

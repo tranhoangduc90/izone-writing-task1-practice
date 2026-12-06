@@ -138,9 +138,13 @@ export function createReading67WebRouter({store,content,grader,authenticate,iden
   if(observing){
     router.get('/status',route((q,r)=>observedStatus(scope(q),q,r)));
     router.get('/events',route(async(q,r)=>{
-      const guard=identity.observeStudent(q,q.webIdentity),verify=guard.verify;
+      const documentId=q.headers[READING_ENTRY_HEADER];
+      const native=q.webIdentity.classroomHomework===true;
+      const guard=native?classroomHomework.observe(q,documentId,q.webIdentity):identity.observeStudent(q,q.webIdentity);
+      const verify=guard.verify;
       guard.verify=async row=>{requireOpen();return verify(row);};
-      await observedStream(scope(q),q,r,guard,ownerEntry&&q.headers[READING_ENTRY_HEADER]?ownerEntry.observation(q.headers[READING_ENTRY_HEADER],q.webIdentity):undefined);
+      const document=!native&&ownerEntry&&documentId?ownerEntry.observation(documentId,q.webIdentity):undefined;
+      await observedStream(scope(q),q,r,guard,document);
     }));
   }
   if(practice){

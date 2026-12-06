@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import { OAuth2Client } from 'google-auth-library';
 import { Pool } from 'pg';
-import { createClassroomReadOnlyClient } from '../src/reading-listening67/classroom-cta-google.js';
+import { createClassroomReadOnlyClient, createGoogleDocsReadOnlyAuth } from '../src/reading-listening67/classroom-cta-google.js';
 import { createK67InternalClient, createK67MappingReader, createK67PortalClient, createK67SpeakingClient, createK67WritingSocketClient } from '../src/reading-listening67/classroom-cta-clients.js';
 import { createK67CtaStack } from '../src/reading-listening67/classroom-cta-stack.js';
 import { createAutomaticClassroomCtaScan } from '../src/reading-listening67/classroom-cta-automatic.js';
@@ -65,7 +65,7 @@ const getPortal = () => metabase('/api/dataset', { database: config.portal.datab
 const classroomGet = createClassroomReadOnlyClient({ file: config.classroomOAuthFile, account: config.docsAccount,
   onRequest: () => log({ stage: 'google', product: 'classroom', account: 'izone', method: 'GET' }) });
 const classroomFallbackGet = config.classroomFallbackOAuthFile ? createClassroomReadOnlyClient({
-  file: config.classroomFallbackOAuthFile, account: 'tranhoangduc90@gmail.com',
+  file: config.classroomFallbackOAuthFile, account: 'tranhoangduc90@gmail.com', verifyFallbackScopes: true,
   onRequest: () => log({ stage: 'google', product: 'classroom', account: 'fallback', method: 'GET' }),
 }) : undefined;
 async function verifiedDocsAuth(file, account) {
@@ -82,8 +82,9 @@ async function verifiedDocsAuth(file, account) {
 const auth = await verifiedDocsAuth(config.docsOAuthFile, config.docsAccount);
 if (config.classroomFallbackDocsOAuthFile && !classroomFallbackGet) throw Error('CTA_DOCS_FALLBACK_ACCOUNT_REQUIRED');
 const fallbackDocsAuth = config.classroomFallbackDocsOAuthFile
-  ? await verifiedDocsAuth(config.classroomFallbackDocsOAuthFile, 'tranhoangduc90@gmail.com')
+  ? createGoogleDocsReadOnlyAuth({ file: config.classroomFallbackDocsOAuthFile, account: 'tranhoangduc90@gmail.com' })
   : undefined;
+if (fallbackDocsAuth) await fallbackDocsAuth.getAccessToken();
 const traceGoogle = (url, options) => {
   const parsed = new URL(url);
   if (!['docs.googleapis.com', 'classroom.googleapis.com', 'www.googleapis.com'].includes(parsed.hostname)

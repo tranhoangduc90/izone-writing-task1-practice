@@ -1,6 +1,13 @@
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 
+export function practiceSourceHash(product,bindingId,input,entryUrl){
+  const {courseId,courseWorkId,code,version,templateDocumentId,googleUserId,submissionId,documentId,tabId}=input;
+  return createHash('sha256').update(JSON.stringify([
+    product,bindingId,courseId,courseWorkId,code,version,templateDocumentId,googleUserId,submissionId,documentId,tabId,entryUrl,
+  ])).digest('hex');
+}
+
 const allowedFields=['link','underline','foregroundColor'];
 
 // Match the contents of a document when Google splits or merges a run after applying a link.

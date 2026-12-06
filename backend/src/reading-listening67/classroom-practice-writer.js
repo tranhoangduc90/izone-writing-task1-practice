@@ -1,4 +1,4 @@
-import {createHash} from 'node:crypto';
+import {practiceSourceHash} from './classroom-practice-boundary.js';
 import {executeDocsWrite} from '../google-docs-write/execute.js';
 
 const table='reading_listening67.cta_classroom_practice_attempt';
@@ -12,11 +12,9 @@ export function createPracticeWriter({pool,accounts,log}){
   }
 
   async function write({product,input,receipt,previous,inspect,reserve,complete,revalidate}){
-    const {documentId,tabId,courseId,courseWorkId,code,version,templateDocumentId,googleUserId,submissionId}=input;
+    const {documentId,tabId,code,version}=input;
     const bindingId=receipt.bindingId;
-    const sourceHash=createHash('sha256').update(JSON.stringify([
-      product,bindingId,courseId,courseWorkId,code,version,templateDocumentId,googleUserId,submissionId,documentId,tabId,receipt.entryUrl,
-    ])).digest('hex');
+    const sourceHash=practiceSourceHash(product,bindingId,input,receipt.entryUrl);
     if(previous&&(previous.product!==product||previous.binding_id!==bindingId||previous.attempt?.sourceHash!==sourceHash))
       fail('CTA_PRACTICE_WRITE_ATTEMPT_TARGET_CHANGED');
 
@@ -56,7 +54,7 @@ export function createPracticeWriter({pool,accounts,log}){
         armed=await reserve(patch.boundary,revisionId);
         const {rows:[saved]}=await pool.query('INSERT INTO '+table+
           '(document_id,product,binding_id,attempt) VALUES($1,$2,$3,$4::jsonb) ON CONFLICT DO NOTHING RETURNING document_id',
-          [documentId,product,bindingId,JSON.stringify({sourceHash,accountRole,revisionId,boundary:patch.boundary,
+          [documentId,product,bindingId,JSON.stringify({sourceHash,assignmentCode:code,accountRole,revisionId,boundary:patch.boundary,
             terminators:patch.terminators??[]})]);
         if(!saved)fail('CTA_PRACTICE_WRITE_ATTEMPT_EXISTS');
       },

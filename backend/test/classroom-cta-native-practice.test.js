@@ -1,0 +1,499 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { Readable } from 'node:stream';
+import { PGlite } from '@electric-sql/pglite';
+import { createPracticeCtaInventoryAdapter } from '../src/reading-listening67/classroom-cta-native-practice.js';
+import { createClassroomReleaseObservation } from '../src/reading-listening67/classroom-cta-release-observation.js';
+import { createGoogleDocsAccount, docsAccountEmails } from '../src/google-docs-write/google.js';
+import { createPracticeWriter } from '../src/reading-listening67/classroom-practice-writer.js';
+import { locateReading67Homework } from '../src/reading-listening67/web-homework-docs.js';
+import { practiceBoundaryDigest } from '../src/reading-listening67/classroom-practice-boundary.js';
+import { createPracticeVerifier } from '../src/reading-listening67/classroom-practice-verifier.js';
+import { createAutomaticClassroomCtaScan } from '../src/reading-listening67/classroom-cta-automatic.js';
+
+const codes={
+  reading_practice:'67-practice-reading_c19_t4_p2_deep_sea_mining',
+  listening_practice:'67-practice-listening_c20_t3_p4_inclusive_design',
+};
+const courseId='892026875384',courseWorkId='894050000001',googleUserId='1100000000000000001';
+const templateId='fixture-practice-template-100',docId='fixture-practice-personal-100';
+const sourceVersion='2026-12-05T12:01:00Z',submissionId='fixture-submission-PRACTICE';
+const coursePath='courses/'+courseId+'/courseWork', workPath=coursePath+'/'+courseWorkId;
+const release='2026-12-05T12:24:32.000Z';
+const person={courseId,userId:googleUserId,profile:{id:googleUserId,emailAddress:'learner@example.test'}};
+const className='DEV outside K67';
+
+function doc(id,definitions=codes) {
+  let offset=1;
+  const lines=text=>text.split('\n').map(value=>{
+    const content=value+'\n',startIndex=offset;offset+=content.length;
+    return {paragraph:{elements:[{startIndex,endIndex:offset,textRun:{content}}]}};
+  });
+  function table(label,code,status){
+    return {table:{tableRows:[label+'\n'+code,status,'Visible fixture text'].map(text=>({tableCells:[{content:lines(text)}]}))}};
+  }
+  const content=[];
+  if(definitions.reading_practice)content.push(table('NHẤN VÀO ĐÂY ĐỂ LUYỆN TẬP READING',definitions.reading_practice,'TÌNH TRẠNG NỘP BÀI READING'));
+  if(definitions.listening_practice)content.push(table('NHẤN VÀO ĐÂY ĐỂ LUYỆN TẬP LISTENING',definitions.listening_practice,'TÌNH TRẠNG NỘP BÀI THỰC CHIẾN'));
+  return {documentId:id,revisionId:'fixture-revision',tabs:[{tabProperties:{tabId:'t.0'},documentTab:{body:{content}}}]};
+}
+
+function fixture(releaseObservations,clock){
+  const template=doc(templateId);
+  delete template.revisionId;
+  const state={person:{...person},work:{courseId,id:courseWorkId,state:'PUBLISHED',workType:'ASSIGNMENT',title:'Any title',
+    scheduledTime:'2026-12-05T19:24:32+07:00',updateTime:sourceVersion,assigneeMode:'INDIVIDUAL_STUDENTS',
+    individualStudentsOptions:{studentIds:[googleUserId]},materials:[{driveFile:{shareMode:'STUDENT_COPY',driveFile:{id:templateId}}}]},
+    copy:{courseId,courseWorkId,id:submissionId,userId:googleUserId,assignmentSubmission:{
+      attachments:[{driveFile:{id:docId,alternateLink:'https://docs.google.com/document/d/'+docId+'/edit'}}],
+    }},hasCopy:true,fileOwner:'learner@example.test',docs:new Map([[templateId,template],[docId,doc(docId)]])};
+  const get=async (path,params)=>{
+    if(path==='courses')return {courses:[{id:courseId,name:className,courseState:'ACTIVE'}]};
+    if(path===coursePath)return {courseWork:state.work.state===params.courseWorkStates?[state.work]:[]};
+    if(path===workPath)return state.work;
+    if(path===workPath+'/studentSubmissions')return {studentSubmissions:state.hasCopy?[state.copy]:[]};
+    if(path===workPath+'/studentSubmissions/'+submissionId)return state.copy;
+    if(path==='courses/'+courseId+'/students/'+googleUserId)return state.person;
+    assert.fail('Unexpected source read');
+  };
+  const docs={read:async id=>state.docs.get(id)??null,
+    file:async id=>({id,mimeType:'application/vnd.google-apps.document',owners:[{emailAddress:state.fileOwner}]})};
+  const requests=[];
+  const adapters=Object.entries(codes).map(([name,code])=>createPracticeCtaInventoryAdapter({name,docs,releaseObservations,
+    request:async(path,input)=>{
+      assert.equal(input.code,code);
+      assert.equal(path,'/api/admin/classroom-practice/assignment');
+      assert.equal(input.checkOnly,true);
+      requests.push({name,input});
+      return {...input,ok:true,status:'eligible',created:false,version:name+'-approved-v1',digest:'a'.repeat(64)};
+    },
+  }));
+  const logs=[];
+  return {state,get,docs,requests,adapters,logs, scan:createAutomaticClassroomCtaScan({get,docs,adapters,classroomSchedules:releaseObservations,clock,log:event=>logs.push(event)})};
+}
+
+test('Scheduled practice inventory reads both native editions and the personal Docs from the selected teacher account',async()=>{
+  const f=fixture();
+  f.state.work.state='DRAFT';
+  assert.equal((await f.scan({runId:'draft'})).assignments,0);
+  f.state.work.state='PUBLISHED';
+  const [personalFile]=f.state.copy.assignmentSubmission.attachments;
+  f.state.copy.assignmentSubmission.attachments=[];
+  const waiting=await f.scan({runId:'published-before-copy'});
+  assert.equal(waiting.eligible,undefined);
+  assert.equal(waiting.waitingForDocs,2);
+  assert.equal(f.requests.length,2);
+  assert.equal(f.requests.every(row=>row.input.classroomReleaseAt===release),true);
+  assert.ok(f.logs.filter(row=>row.stage==='automatic_classroom_assignment'&&row.runId==='published-before-copy')
+    .every(row=>row.submissions===1&&row.waitingForDocs===1&&row.attemptedCopies===0));
+  f.state.copy.assignmentSubmission.attachments=[
+    {driveFile:{id:templateId,alternateLink:'https://docs.google.com/document/d/'+templateId+'/edit'}},
+  ];
+  const sharedTemplate=await f.scan({runId:'shared-template-only'});
+  assert.equal(sharedTemplate.eligible,undefined);
+  assert.equal(sharedTemplate.waitingForDocs,0);
+  assert.equal(sharedTemplate.attachedTemplateOnly,2);
+  f.state.copy.assignmentSubmission.attachments=[personalFile];
+  const actual=await f.scan({runId:'published-copy'});
+  assert.equal(actual.status,'done');
+  assert.equal(actual.eligible,2);
+  assert.equal(actual.waitingForDocs,0);
+  assert.equal(actual.attachedTemplateOnly,0);
+  assert.equal(actual.verified,0);
+  assert.equal(actual.created,0);
+  assert.deepEqual(f.logs.filter(row=>row.stage==='automatic_classroom_copy'&&row.runId==='published-copy').map(row=>row.product),
+    ['reading_practice','listening_practice']);
+});
+
+test('Practice checks the real owner and rejects two matching personal copies',async()=>{
+  const f=fixture();
+  f.state.fileOwner='unrelated@example.test';
+  assert.equal((await f.scan({runId:'wrong-owner'})).status,'partial');
+  assert.equal(f.logs.filter(row=>row.errorCode==='CTA_PRACTICE_COPY_OWNER_CHANGED').length,2);
+  f.state.fileOwner=person.profile.emailAddress;
+  const another='alternative-practice-copy-200';
+  f.state.docs.set(another,doc(another));
+  f.state.copy.assignmentSubmission.attachments.push({driveFile:{id:another,alternateLink:'https://docs.google.com/document/d/'+another+'/edit'}});
+  assert.equal((await f.scan({runId:'ambiguous-copy'})).status,'partial');
+  assert.ok(f.logs.some(row=>row.errorCode==='CTA_PRACTICE_COPY_AMBIGUOUS'));
+});
+
+test('Practice stops if the published release changes between the assignment and personal-copy checks',async()=>{
+  const f=fixture();
+  const scope={courseId,courseWorkId,assignmentCode:codes.reading_practice,templateDocumentId:templateId,
+    sourceVersion,course:{classroomName:className},readClassroom:f.get};
+  const reading=f.adapters[0];
+  const registered=await reading.registerAssignment(scope);
+  const input={doc_id:docId,classroom_course_id:courseId,coursework_id:courseWorkId,
+    submission_id:submissionId,student_id:googleUserId};
+  f.state.work.scheduledTime='2026-12-05T20:24:32+07:00';
+  await assert.rejects(reading.inspectCopy(input,scope.assignmentCode,registered,{readClassroom:f.get}),
+    {code:'CTA_PRACTICE_SOURCE_CHANGED'});
+  f.state.work.scheduledTime='invalid timestamp';
+  await assert.rejects(reading.registerAssignment(scope),{code:'CTA_PRACTICE_CLASSROOM_RELEASE_INVALID'});
+});
+
+test('Practice verifies both read-only Docs through the selected Classroom account',async()=>{
+  const f=fixture();
+  const personal=f.state.docs.get(docId);
+  delete personal.revisionId;
+  const calls=[];
+  const accessDenied=code=>Object.assign(Error(code),{code});
+  const primaryDocs={
+    read:async id=>{calls.push(['primary','read',id]);throw accessDenied('CTA_TEMPLATE_HTTP_403');},
+    file:async id=>{calls.push(['primary','file',id]);throw accessDenied('CTA_TEMPLATE_HTTP_403');},
+  };
+  const alternateDocs={
+    read:async id=>{calls.push(['alternate','read',id]);return f.docs.read(id);},
+    file:async id=>{calls.push(['alternate','file',id]);return f.docs.file(id);},
+  };
+  const readAlternate=async (path,params)=>{
+    if(path==='courses/'+courseId)return {id:courseId,courseState:'ACTIVE'};
+    if(path==='courses/'+courseId+'/teachers/me')return {courseId,userId:'10111111111111'};
+    const row=await f.get(path,params);
+    return path.endsWith('/students/'+googleUserId)
+      ?{...row,profile:{...row.profile,name:{fullName:'QA learner'}}}:row;
+  };
+  const key='practice-fixture-key'.repeat(2);
+  const entryUrl='https://example.test/practice/';
+  for(const [index,[name,code]] of Object.entries(codes).entries()){
+    const cta=personal.tabs[0].documentTab.body.content[index].table.tableRows[0].tableCells[0].content[0];
+    cta.paragraph.elements[0].textRun.textStyle={link:{url:entryUrl}};
+    const request=async path=>assert.fail('Unexpected registry call: '+path);
+    const authorizeSource=async()=>({state:'unmapped'});
+    const adapter=createPracticeCtaInventoryAdapter({name,docs:primaryDocs,fallbackDocs:alternateDocs,request,authorizeSource});
+    const proof=await adapter.inspectCopy({doc_id:docId,classroom_course_id:courseId,coursework_id:courseWorkId,
+      submission_id:submissionId,student_id:googleUserId},code,{templateDocumentId:templateId,version:'fixture-v1'},
+      {readClassroom:readAlternate,accountIndex:1});
+    assert.equal(proof.revisionId,null);
+    const verify=createPracticeVerifier({products:{[name]:{key,adapter}},
+      readers:[async()=>{throw accessDenied('CTA_CLASSROOM_GET_404');},readAlternate]});
+    const target={documentId:docId,templateDocumentId:templateId,courseId,courseWorkId,submissionId,
+      googleUserId,code,tabId:'t.0',entryUrl};
+    const check=()=>{
+      const payload=JSON.stringify({target,account:{sub:googleUserId,email:person.profile.emailAddress}});
+      const incoming=Object.assign(Readable.from([Buffer.from(payload)]),{method:'POST',headers:{authorization:'Bearer '+key}});
+      return verify(incoming,(status,body)=>({status,body}),name);
+    };
+    assert.deepEqual(await check(),{status:200,body:{ok:true,name:'QA learner'}});
+    assert.equal(calls.some(([role])=>role==='primary'),false);
+    f.state.fileOwner='different@example.test';
+    assert.deepEqual(await check(),{status:403,body:{ok:false,error:'CTA_PRACTICE_COPY_OWNER_CHANGED'}});
+    assert.equal(calls.some(([role])=>role==='primary'),false);
+    f.state.fileOwner=person.profile.emailAddress;
+
+    const writableDocs={...alternateDocs,write:async()=>assert.fail('Write without revision')};
+    const writer=createPracticeCtaInventoryAdapter({name,docs:writableDocs,request,authorizeSource,
+      readOnly:false,writeAllScopes:true,pageBase:'https://example.test/'+name.replace('_','-')+'/',
+      lockDocument:async(id,fn)=>{assert.equal(id,docId);return fn();}});
+    await assert.rejects(writer.registerCopy({doc_id:docId,classroom_course_id:courseId,coursework_id:courseWorkId,
+      submission_id:submissionId,student_id:googleUserId},code,{templateDocumentId:templateId},
+      {readClassroom:readAlternate}),{code:'DOC_WRITE_UNAVAILABLE'});
+  }
+});
+
+test('Existing practice link is inspected without reserving a new copy',async()=>{
+  for(const [position,[name,code]] of Object.entries(codes).entries()){
+    const f=fixture();
+    const doc=f.state.docs.get(docId);
+    const item=doc.tabs[0].documentTab.body.content[position].table.tableRows[0].tableCells[0].content[0];
+    const existing='https://example.test/classroom-confirmation/#00000000-0000-4000-8000-000000000001';
+    const bindingId='00000000-0000-4000-8000-000000000002';
+    const pageBase='https://example.test/'+name.replace('_','-')+'/';
+    const entryUrl=pageBase+'?lesson='+code+'#classroom='+bindingId;
+    const calls=[];
+    let reserved=0;
+    const putLink=url=>{item.paragraph.elements[0].textRun.textStyle={
+      link:{url},foregroundColor:{color:{rgbColor:{red:1,green:1,blue:1}}},underline:false,
+    };};
+    const adapter=createPracticeCtaInventoryAdapter({
+      name,readOnly:false,writeAllScopes:true,pageBase,lockDocument:async(_id,action)=>action(),
+      authorizeSource:async()=>({state:'unmapped'}),
+      docs:{...f.docs,write:async()=>assert.fail('Existing CTA must not be written')},
+      async request(path,input){
+        assert.equal(path,'/api/admin/classroom-practice/copy');
+        calls.push(input);
+        if(!input.checkOnly)reserved++;
+        if(input.checkOnly&&input.observedUrl!==entryUrl)
+          throw Object.assign(Error('No verified copy matches this link'),{code:'CLASSROOM_PRACTICE_COPY_UNRESERVED'});
+        return {...input,ok:true,status:input.checkOnly?'verified':'reserved',created:!input.checkOnly,bindingId,entryUrl};
+      },
+    });
+    const event={doc_id:docId,classroom_course_id:courseId,coursework_id:courseWorkId,
+      submission_id:submissionId,student_id:googleUserId};
+    const register=()=>adapter.registerCopy(event,code,{templateDocumentId:templateId,version:'v1'},{readClassroom:f.get});
+    putLink(existing);
+    await assert.rejects(register);
+    assert.equal(reserved,0,'A foreign link must not create a reservation');
+    assert.equal(calls.at(-1).checkOnly,true);
+    assert.equal(calls.at(-1).observedUrl,existing);
+    putLink(entryUrl);
+    assert.equal((await register()).status,'verified');
+    assert.equal(reserved,0);
+    assert.equal(calls.at(-1).observedUrl,entryUrl);
+  }
+});
+
+test('Practice holds a second CTA during lost Google ACK and reads back through the selected writer after restart',async t=>{
+  const db=new PGlite();
+  t.after(()=>db.close());
+  await db.exec('CREATE SCHEMA reading_listening67; CREATE ROLE reading_listening67_api;'+
+    'GRANT USAGE ON SCHEMA reading_listening67 TO reading_listening67_api;');
+  const migration=await readFile(new URL('../../docs/migrations/2026-12-06-cta-classroom-practice-attempt.sql',import.meta.url),'utf8');
+  await db.exec(migration);
+  await db.exec(migration);
+  await db.exec('SET ROLE reading_listening67_api;');
+  const f=fixture();
+  const document=f.state.docs.get(docId);
+  const buttonRanges=Object.entries(codes).flatMap(([product,code])=>locateReading67Homework(document,
+    {document_id:docId,tab_id:'t.0',code},product==='listening_practice'?
+      {cta:'NHẤN VÀO ĐÂY ĐỂ LUYỆN TẬP LISTENING',status:'TÌNH TRẠNG NỘP BÀI THỰC CHIẾN'}:{}).cta.fragments);
+  const outsideBefore=practiceBoundaryDigest(document,'t.0',buttonRanges);
+  const calls=[],writes=[];
+  let readsFail=false,lostAck=true,locked=false,failCleanup=false,changeOwnerOnWriterRead=false;
+  const pool={async query(sql,params){
+    if(failCleanup&&sql.startsWith('DELETE')){
+      failCleanup=false;
+      throw Object.assign(Error('Connection reset after the product receipt committed'),{code:'FIXTURE_DB_DISCONNECTED'});
+    }
+    return db.query(sql,params);
+  }};
+  const accounts=Object.fromEntries(['primary','fallback'].map(role=>[role,createGoogleDocsAccount({
+    role,getToken:async()=>role,publishedOnly:true,fetcher:async(url,options)=>{
+      assert.equal(options.headers.authorization,'Bearer '+role);
+      calls.push([role,options.method,url]);
+      if(url.includes('/drive/v3/about'))return Response.json({user:{emailAddress:docsAccountEmails[role]}});
+      if(role==='primary')return Response.json({error:{status:'NOT_FOUND'}},{status:404});
+      assert.equal(url.startsWith('https://docs.googleapis.com/v1/documents/'+docId),true);
+      if(options.method==='GET'){
+        assert.match(url,/includeTabsContent=true&suggestionsViewMode=PREVIEW_WITHOUT_SUGGESTIONS$/);
+        if(readsFail)return Response.json({error:{status:'UNAVAILABLE'}},{status:503});
+        if(changeOwnerOnWriterRead){
+          changeOwnerOnWriterRead=false;
+          f.state.fileOwner='another-fixture-owner@example.test';
+        }
+        return Response.json(document);
+      }
+      assert.match(url,/:batchUpdate$/);
+      const body=JSON.parse(options.body);
+      assert.equal(body.writeControl.requiredRevisionId,document.revisionId);
+      const active=(await db.query('SELECT product,attempt FROM reading_listening67.cta_classroom_practice_attempt')).rows;
+      assert.equal(active.length,1);
+      assert.equal(active[0].attempt.accountRole,role);
+      assert.equal(active[0].attempt.revisionId,document.revisionId);
+      assert.equal(locked,true);
+      writes.push(active[0].product);
+      for(const {updateTextStyle:change} of body.requests){
+        assert.equal(change.range.tabId,'t.0');
+        const {startIndex:start,endIndex:end}=change.range;
+        const nodes=document.tabs[0].documentTab.body.content.flatMap(node=>
+          node.table.tableRows.flatMap(row=>row.tableCells).flatMap(cell=>cell.content));
+        const paragraph=nodes.find(node=>node.paragraph.elements.some(run=>run.startIndex<=start&&run.endIndex>=end)).paragraph;
+        paragraph.elements=paragraph.elements.flatMap(run=>{
+          if(run.startIndex>start||run.endIndex<end)return [run];
+          const bounds=[...new Set([run.startIndex,start,end,run.endIndex])];
+          return bounds.slice(1).map((to,i)=>{
+            const from=bounds[i],style={...run.textRun.textStyle};
+            if(from===start&&to===end){
+              for(const field of change.fields.split(',')){
+                if(Object.hasOwn(change.textStyle,field))style[field]=change.textStyle[field];
+                else delete style[field];
+              }
+            }
+            return {startIndex:from,endIndex:to,textRun:{content:run.textRun.content.slice(from-run.startIndex,to-run.startIndex),
+              ...(Object.keys(style).length?{textStyle:style}:{})}};
+          });
+        });
+      }
+      document.revisionId='google-revision-'+writes.length;
+      if(lostAck){
+        lostAck=false;
+        readsFail=true;
+        throw Error('Google committed the CTA before the response was lost');
+      }
+      return Response.json({documentId:docId});
+    },
+  })]));
+  const registries=new Map(),base='https://example.test/';
+  const adapters=writer=>Object.entries(codes).map(([name,code],i)=>{
+    const bindingId='00000000-0000-0000-0000-00000000000'+(i+1);
+    const pageBase=base+name.replace('_','-')+'/';
+    const entryUrl=pageBase+'?lesson='+code+'#classroom='+bindingId;
+    const request=async(path,input)=>{
+      assert.equal(path,'/api/admin/classroom-practice/copy');
+      assert.equal(locked,true);
+      for(const [field,value] of Object.entries({code,documentId:docId,tabId:'t.0',courseId,courseWorkId,submissionId,
+        googleUserId,templateDocumentId:templateId}))assert.equal(input[field],value);
+      const entry=registries.get(name)??{status:'reserved'};
+      if(input.boundary){
+        assert.ok(!entry.boundary||entry.boundary===input.boundary);
+        if(input.observedUrl){
+          assert.equal(entry.boundary,input.boundary);
+          assert.equal(input.observedUrl,entryUrl);
+          entry.status='verified';
+        }
+        entry.boundary=input.boundary;
+        entry.revision=input.revision;
+      }
+      registries.set(name,entry);
+      return {...input,...entry,ok:true,created:false,bindingId,entryUrl};
+    };
+    return createPracticeCtaInventoryAdapter({name,request,docs:f.docs,sharedWriter:writer,readOnly:false,writeAllScopes:true,
+      pageBase,authorizeSource:async()=>({state:'unmapped'}),async lockDocument(id,action){
+        assert.equal(id,docId);
+        assert.equal(locked,false);
+        locked=true;
+        try{return await action();}finally{locked=false;}
+      }});
+  });
+  const source={doc_id:docId,classroom_course_id:courseId,coursework_id:courseWorkId,
+    submission_id:submissionId,student_id:googleUserId};
+  const register=(adapter,version='v1')=>adapter.registerCopy(source,codes[adapter.name],{templateDocumentId:templateId,version},
+    {readClassroom:f.get});
+  const [reading,listening]=adapters(createPracticeWriter({pool,accounts}));
+  assert.equal((await register(reading)).status,'pending');
+  assert.deepEqual(writes,['reading_practice']);
+  assert.equal(registries.get('reading_practice').status,'reserved');
+  const [stored]=(await db.query('SELECT product,binding_id,attempt FROM reading_listening67.cta_classroom_practice_attempt')).rows;
+  assert.equal(stored.attempt.accountRole,'fallback');
+  assert.equal(stored.attempt.revisionId,'fixture-revision');
+  assert.equal((await register(listening)).status,'pending');
+  assert.equal(registries.has('listening_practice'),false);
+
+  readsFail=false;
+  const [newReading,newListening]=adapters(createPracticeWriter({pool,accounts}));
+  const beforeReadback=calls.length;
+  await assert.rejects(register(newReading,'unexpected-edition'),{code:'CTA_PRACTICE_WRITE_ATTEMPT_TARGET_CHANGED'});
+  assert.equal(calls.length,beforeReadback);
+  assert.equal((await register(newReading)).status,'verified');
+  assert.deepEqual(calls.slice(beforeReadback).map(([role,method])=>[role,method]),[['fallback','GET']]);
+  assert.deepEqual(writes,['reading_practice']);
+  assert.equal(registries.get('reading_practice').revision,'google-revision-1');
+  assert.equal((await db.query('SELECT count(*)::int AS count FROM reading_listening67.cta_classroom_practice_attempt')).rows[0].count,0);
+  changeOwnerOnWriterRead=true;
+  await assert.rejects(register(newListening),{code:'CTA_PRACTICE_COPY_OWNER_CHANGED'});
+  assert.deepEqual(writes,['reading_practice']);
+  assert.equal((await db.query('SELECT count(*)::int AS count FROM reading_listening67.cta_classroom_practice_attempt')).rows[0].count,0);
+  f.state.fileOwner=person.profile.emailAddress;
+
+  failCleanup=true;
+  await assert.rejects(register(newListening),{code:'FIXTURE_DB_DISCONNECTED'});
+  assert.equal(registries.get('listening_practice').status,'verified');
+  assert.deepEqual(writes,['reading_practice','listening_practice']);
+  assert.equal((await register(newReading)).status,'pending');
+  const [restartedReading,restartedListening]=adapters(createPracticeWriter({pool,accounts}));
+  const afterReceipt=calls.length;
+  assert.equal((await register(restartedListening)).status,'verified');
+  assert.deepEqual(calls.slice(afterReceipt).map(([role,method])=>[role,method]),[['fallback','GET']]);
+  assert.equal((await register(restartedReading)).status,'verified');
+  assert.equal((await register(restartedListening)).status,'verified');
+  assert.deepEqual(writes,['reading_practice','listening_practice']);
+  assert.equal(practiceBoundaryDigest(document,'t.0',buttonRanges),outsideBefore);
+});
+
+test('Draft schedule storage is limited to supported practice CTA templates',async()=>{
+  const pool=new PGlite();
+  try{
+    await pool.exec('CREATE SCHEMA reading_listening67; CREATE ROLE reading_listening67_api;');
+    await pool.exec(await readFile(new URL('../../docs/migrations/2026-12-05-cta-classroom-release-observation.sql',import.meta.url),'utf8'));
+    const observed=createClassroomReleaseObservation({pool});
+    let now=0;
+    const f=fixture(observed,()=>now);
+    const table='reading_listening67.cta_classroom_release_observation';
+    const count=async()=>Number((await pool.query('SELECT count(*) FROM '+table)).rows[0].count);
+    f.state.work.state='DRAFT';
+    const template=f.state.docs.get(templateId);
+    f.state.docs.set(templateId,doc(templateId,{}));
+    await f.scan({runId:'unrelated-draft'});
+    assert.equal(await count(),0,'Unrelated schedules must not enter the CTA store');
+
+    f.state.docs.set(templateId,template);
+    now+=60_001;
+    assert.equal((await f.scan({runId:'supported-draft'})).status,'done');
+    assert.equal(await count(),1);
+
+    f.state.work.updateTime='2026-12-05T12:25:00.000Z';
+    delete f.state.work.scheduledTime;
+    await f.scan({runId:'schedule-removed'});
+    const source={courseId,courseWorkId,sourceVersion:'2026-12-05T12:26:00.000Z',templateIds:[templateId]};
+    assert.equal(await observed.lookup(source),null);
+
+    f.state.work.updateTime='2026-12-05T12:26:00.000Z';
+    f.state.work.scheduledTime='2026-12-05T19:30:00+07:00';
+    await f.scan({runId:'rescheduled'});
+    assert.equal(await observed.lookup({...source,sourceVersion:'2026-12-05T12:31:00.000Z'}),'2026-12-05T12:30:00.000Z');
+
+    now+=60_001;
+    f.state.work.updateTime='2026-12-05T12:27:00.000Z';
+    f.state.docs.set(templateId,doc(templateId,{}));
+    await f.scan({runId:'out-of-scope-again'});
+    assert.equal(await observed.lookup({...source,sourceVersion:'2026-12-05T12:31:00.000Z'}),null);
+  }finally{
+    await pool.close();
+  }
+});
+
+test('Observed draft schedule survives publication and stops at changed scope or conflicting snapshots',async()=>{
+  const pool=new PGlite();
+  try{
+    await pool.exec('CREATE SCHEMA reading_listening67; CREATE ROLE reading_listening67_api;');
+    await pool.exec(await readFile(new URL('../../docs/migrations/2026-12-05-cta-classroom-release-observation.sql',import.meta.url),'utf8'));
+    const observed=createClassroomReleaseObservation({pool});
+    const f=fixture(observed);
+    f.state.work.state='DRAFT';
+    assert.equal((await f.scan({runId:'draft-with-release'})).assignments,0);
+    assert.equal(f.requests.length,0);
+
+    f.state.work.state='PUBLISHED';
+    f.state.work.updateTime='2026-12-05T12:26:00.000Z';
+    delete f.state.work.scheduledTime;
+    const result=await f.scan({runId:'published-without-field'});
+    assert.equal(result.eligible,2);
+    assert.equal(result.created,0);
+    assert.equal(f.requests.every(row=>row.input.classroomReleaseAt===release),true);
+
+    const sameWork={courseId,courseWorkId,sourceVersion:f.state.work.updateTime,templateIds:[templateId]};
+    const readAgain=createClassroomReleaseObservation({pool});
+    assert.equal(await readAgain.lookup(sameWork),release);
+    assert.equal(await readAgain.lookup({...sameWork,sourceVersion}),null);
+    assert.equal(await readAgain.lookup({...sameWork,templateIds:[docId]}),null);
+    assert.equal(await readAgain.lookup({...sameWork,courseWorkId:'894050000002'}),null);
+
+    await assert.rejects(observed.capture({...sameWork,sourceVersion,scheduledAt:null}),
+      {code:'CTA_PRACTICE_DRAFT_RELEASE_CONFLICT'});
+    assert.equal(await readAgain.lookup(sameWork),null);
+
+    await observed.capture({...sameWork,scheduledAt:null});
+    await observed.capture({...sameWork,sourceVersion,scheduledAt:release});
+    assert.equal(await readAgain.lookup(sameWork),null);
+  }finally{
+    await pool.close();
+  }
+});
+
+
+test('Reading and Listening practice keep pre-rollout Coursework on the check-only native path', async () => {
+  const f=fixture(), calls=[], events=[];
+  const adapters=Object.entries(codes).map(([name,code])=>createPracticeCtaInventoryAdapter({
+    name,docs:f.docs,readOnly:false,writeAllScopes:true,writeNotBefore:'2026-12-05T12:01:00.001Z',
+    pageBase:'https://pages.example.test/'+name.replace('_','-')+'/',
+    lockDocument:()=>assert.fail('Historical work cannot take a document write lock'),
+    authorizeSource:()=>({state:'unmapped'}),
+    sharedWriter:()=>assert.fail('Historical work cannot write to Google Docs'),
+    request:async(path,input)=>{
+      calls.push({name,path,input});
+      assert.equal(path,'/api/admin/classroom-practice/assignment');
+      assert.equal(input.code,code);
+      assert.equal(input.checkOnly,true);
+      return {...input,ok:true,status:'eligible',created:false,version:name+'-approved-v1',digest:'a'.repeat(64)};
+    },
+  }));
+  const scan=createAutomaticClassroomCtaScan({get:f.get,docs:f.docs,adapters,log:event=>events.push(event)});
+  const result=await scan({runId:'pre-rollout-practice'});
+  assert.equal(result.status,'done',JSON.stringify(calls));
+  assert.equal(result.eligible,2);
+  assert.equal(result.created,0);
+  assert.deepEqual(calls.map(row=>row.input.classroomReleaseAt),[release,release]);
+  assert.equal(events.filter(row=>row.readOnly&&row.writeDeferred==='before_rollout').length,2);
+});

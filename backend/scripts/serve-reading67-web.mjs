@@ -67,7 +67,7 @@ const allowedClassIds=config.allowedClassIds||initial.classes.map(c=>c.erp_cours
 if(allowedClassIds.some(id=>!initial.classes.some(c=>c.erp_course_class_id===String(id))))throw Error('LESSON_CLASSES_INVALID');
 const ownerSource=config.homework?.owner?.kind==='http'?createReading67OwnerSource({context,allowedClassIds,url:config.homework.owner.url,key:(await fs.readFile(config.homework.owner.keyFile,'utf8')).trim()}):null;
 const identity=createReading67WebIdentity({db,context,allowedClassIds,verifyGoogle,ownerSource,cookiePath:publicPath+'/api/reading-skills67',includeEmptyClasses:!!config.homework?.ownerEntry});
-const homeworkRuntime=config.homework?.enabled?await createReading67HomeworkRuntime({config:config.homework,db,content,identity,ownerSource,managedCodes,sharedDocs}):null;
+const homeworkRuntime=config.homework?.enabled?await createReading67HomeworkRuntime({config:config.homework,db,content,identity,ownerSource,verifyGoogle,managedCodes,sharedDocs}):null;
 const store=createReading67WebStore({db,grader,homework:homeworkRuntime?.homework,jobScope:{code:content.code,version:content.version}});await store.recoverExpired();
 // Demo phát lại output AI thật đã lưu; qua cùng validator, không giả một kết quả mới.
 if(demo&&config.seed){
@@ -96,11 +96,11 @@ app.use((q,r,next)=>{
 });
 app.use('/api',rateLimit({windowMs:60000,limit:1200,standardHeaders:'draft-8',legacyHeaders:false}));
 for(const lesson of additionalLessons)app.use('/api/reading-skills67'+lesson.route,lesson.router);
-app.use('/api/reading-skills67',createReading67WebRouter({store,content,grader,identity,authenticate:identity.authenticate,ownerEntry:homeworkRuntime?.ownerEntry,homework:homeworkRuntime?.homework,registerCta,adminKey:homeworkRuntime?.adminKey,config:{studentsOpen:classroom?config.studentsOpen===true:true,homeworkEnabled:!!homeworkRuntime,homeworkMode:homeworkRuntime?.mode,demo,demoGoogle:fixtureAuthority,googleClientId,authority:fixtureAuthority?'fixture':config.demoStudentFixture?'Student fixtures; teacher live Reading V1':'Reading context V1',...(demo?{demoStudent:{classId:config.seed.classId,studentRef:config.seed.studentRef}}:{})}}));
+app.use('/api/reading-skills67',createReading67WebRouter({store,content,grader,identity,authenticate:identity.authenticate,ownerEntry:homeworkRuntime?.ownerEntry,classroomHomework:homeworkRuntime?.classroomHomework,registerClassroomCopy:homeworkRuntime?.registerClassroomCopy,homework:homeworkRuntime?.homework,registerCta,adminKey:homeworkRuntime?.adminKey,config:{studentsOpen:classroom?config.studentsOpen===true:true,homeworkEnabled:!!homeworkRuntime,homeworkMode:homeworkRuntime?.mode,demo,demoGoogle:fixtureAuthority,googleClientId,authority:fixtureAuthority?'fixture':config.demoStudentFixture?'Student fixtures; teacher live Reading V1':'Reading context V1',...(demo?{demoStudent:{classId:config.seed.classId,studentRef:config.seed.studentRef}}:{})}}));
 const pages=path.resolve(config.pagesPath);
 app.get('/reading-skills67/',(_q,r)=>r.sendFile(path.join(pages,'reading-skills67/index.html')));
 app.use('/reading-skills67',express.static(path.join(pages,'reading-skills67'),{dotfiles:'deny',index:false}));
-for(const name of ['student-identity.js','student-identity-client.js','student-identity-migration.js','course-student-identity.js'])app.get('/shared/'+name,(_q,r)=>r.sendFile(path.join(pages,'shared',name)));
+for(const name of ['student-identity.js','student-identity-client.js','student-identity-migration.js','course-student-identity.js','classroom-homework-entry.mjs'])app.get('/shared/'+name,(_q,r)=>r.sendFile(path.join(pages,'shared',name)));
 for(const name of ['styles.css','annotations.js','explanation-dialog.css','term-style/computer-based.css'])app.get('/reading-practice/'+name,(_q,r)=>r.sendFile(path.join(pages,'reading-practice',name)));
 app.use('/reading-practice/fonts',express.static(path.join(pages,'reading-practice/fonts'),{dotfiles:'deny',index:false}));
 app.get('/health',async(_q,r)=>{try{await db.query('SELECT 1');r.json({ok:true,demo,studentsOpen:classroom?config.studentsOpen===true:true,authority:fixtureAuthority?'fixture':config.demoStudentFixture?'student_fixture_teacher_live':'live_context_read_only',homework:homeworkRuntime?.mode||'disabled',deployment:classroom?'IC2304 Lesson 10':'preview'});}catch{r.sendStatus(503);}});

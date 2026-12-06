@@ -35,10 +35,11 @@ if(!classIds.length)throw Error('NO_COURSE67_CLASSES');
 const allowedClassIds=local?config.allowedClassIds:classIds;
 const ownerSource=config.owner?createReading67OwnerSource({context,allowedClassIds,url:config.owner.url,key:(await fs.readFile(config.owner.keyFile,'utf8')).trim()}):undefined;
 const google=new OAuth2Client(config.googleClientId);
+const verifyGoogle=local?async credential=>{if(credential!=='fixture-teacher-allowed')throw Error('INVALID_FIXTURE');return {email:'teacher@example.test',sub:'fixture-google',email_verified:true};}:async credential=>(await google.verifyIdToken({idToken:credential,audience:config.googleClientId})).getPayload();
 // Native study access uses approved UUID/ERP membership. A missing Classroom
 // owner binding must not deny a valid learner the independent homework page;
 // the Docs worker still verifies the stricter Google owner before every write.
-const identity=createReading67WebIdentity({db,context,allowedClassIds,cookieName:'listening_homework_teacher',cookiePath:(config.publicPath||'')+'/api/listening-homework67',verifyGoogle:local?async credential=>{if(credential!=='fixture-teacher-allowed')throw Error('INVALID_FIXTURE');return {email:'teacher@example.test',sub:'fixture-google',email_verified:true};}:async credential=>(await google.verifyIdToken({idToken:credential,audience:config.googleClientId})).getPayload()});
+const identity=createReading67WebIdentity({db,context,allowedClassIds,cookieName:'listening_homework_teacher',cookiePath:(config.publicPath||'')+'/api/listening-homework67',verifyGoogle});
 const definitions=[{lesson,audio:JSON.parse(await fs.readFile(config.audioPath,'utf8')),homework:config.homework}];
 for(const extra of config.additionalLessons||[]){
  if(!path.isAbsolute(extra.lessonPath)||!path.isAbsolute(extra.audioPath))throw Error('LESSON_PATH_INVALID');
@@ -52,9 +53,9 @@ const provider=async({prompt,operationId})=>{const response=await fetch(config.a
 const runtimes=[];
 for(const definition of definitions){
  const lessonContext=definition.allowedClassIds&&!local?createListeningContext({url:config.authority.url,key:(await fs.readFile(config.authority.keyFile,'utf8')).trim(),allowedClassIds:definition.allowedClassIds,classScope:definition.autoOpenCourse67===false?null:classScope}):context;
- const lessonIdentity=definition.allowedClassIds?createReading67WebIdentity({db,context:lessonContext,allowedClassIds:definition.allowedClassIds,cookieName:'listening_homework_teacher',cookiePath:(config.publicPath||'')+'/api/listening-homework67',verifyGoogle:local?async credential=>{if(credential!=='fixture-teacher-allowed')throw Error('INVALID_FIXTURE');return {email:'teacher@example.test',sub:'fixture-google',email_verified:true};}:async credential=>(await google.verifyIdToken({idToken:credential,audience:config.googleClientId})).getPayload()}):identity;
+ const lessonIdentity=definition.allowedClassIds?createReading67WebIdentity({db,context:lessonContext,allowedClassIds:definition.allowedClassIds,cookieName:'listening_homework_teacher',cookiePath:(config.publicPath||'')+'/api/listening-homework67',verifyGoogle}):identity;
  const lessonOwner=definition.allowedClassIds&&config.owner?createReading67OwnerSource({context:lessonContext,allowedClassIds:definition.allowedClassIds,url:config.owner.url,key:(await fs.readFile(config.owner.keyFile,'utf8')).trim()}):ownerSource;
- const homeworkRuntime=definition.homework?.enabled?await createReading67HomeworkRuntime({config:definition.homework,db,content:definition.lesson,identity:lessonIdentity,ownerSource:lessonOwner,contract:DOC_CONTRACT,resultSummary:listeningSummary,progressText:listeningProgressText,completionText:listeningCompletionText,sharedDocs}):null;
+ const homeworkRuntime=definition.homework?.enabled?await createReading67HomeworkRuntime({config:definition.homework,db,content:definition.lesson,identity:lessonIdentity,ownerSource:lessonOwner,verifyGoogle,contract:DOC_CONTRACT,resultSummary:listeningSummary,progressText:listeningProgressText,completionText:listeningCompletionText,managedCodes:definitions.map(row=>row.lesson.code),sharedDocs}):null;
  if(!local&&!homeworkRuntime)throw Error('LESSON_HOMEWORK_REQUIRED');
  const runtime=createListeningHomeworkApp({db,lesson:definition.lesson,provider,model:config.ai.model||'gemini-3.5-flash',identity:lessonIdentity,homeworkRuntime,audio:definition.audio,origins:config.origins,studentsOpen:definition.studentsOpen??config.studentsOpen,googleClientId:config.googleClientId,fixture:local,ssoBridge:config.sso?async q=>fetch(config.sso.bridgeUrl,{method:'POST',headers:{'Content-Type':'application/json',Origin:q.headers.origin,'X-Izone-Csrf':'1',Cookie:q.headers.cookie||''},body:JSON.stringify(q.body||{}),signal:AbortSignal.timeout(10000)}):null});
  runtimes.push({...runtime,code:definition.lesson.code,homeworkRuntime});

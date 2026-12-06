@@ -1,14 +1,17 @@
 import { randomUUID } from 'node:crypto';
 import { parseK67SpeakingScopes } from './classroom-cta-speaking.js';
 
-const period = 15 * 60_000;
+export const legacyCtaPeriod = 15 * 60_000;
+export const automaticCtaPeriod = 60_000;
+const googleCooldownMs = 3 * automaticCtaPeriod;
+const slotAt = (clock, period) => new Date(Math.floor(clock() / period) * period);
 function requireRuntime(condition, code) {
   if (!condition) throw Object.assign(new Error(code), { code });
 }
 const codeOf = (error, fallback) => /^[A-Z0-9_]{1,100}$/.test(error?.code || '') ? error.code : fallback;
 
 export function createK67CtaRuntime({ nativeStore, listScope, resolveSpeakingCourse, readSpeakingScopes, produce,
-  reconcileSpeaking, processJob, autoEnroll = false, onWorkAvailable = () => {}, log = () => {}, clock = Date.now }) {
+  reconcileSpeaking, processJob, scanAutomatic, autoEnroll = false, onWorkAvailable = () => {}, log = () => {}, clock = Date.now }) {
   async function run({ request = {}, runId, trigger }) {
     const main = await listScope({ classCode: request.classCode });
     const scopes = parseK67SpeakingScopes(await readSpeakingScopes())
@@ -82,11 +85,27 @@ export function createK67CtaRuntime({ nativeStore, listScope, resolveSpeakingCou
     return { runId, trigger, status, portalClasses: main.portalClasses, missing, results };
   }
 
+  let automaticPausedUntil = 0;
+  const tickAutomatic = scanAutomatic && (async () => {
+    if (clock() < automaticPausedUntil) return { status: 'cooling_down' };
+    return nativeStore.withAutomaticSlot(slotAt(clock, automaticCtaPeriod), async runId => {
+      try {
+        const result = await scanAutomatic({ runId });
+        if (!result.rateLimited) return result;
+        automaticPausedUntil = Math.max(clock() + googleCooldownMs, result.googleRetryAt ?? 0);
+        log({ stage: 'automatic_classroom_schedule', runId, status: 'rate_limited',
+          rateLimitUntil: new Date(automaticPausedUntil).toISOString() });
+        return { ...result, rateLimitUntil: automaticPausedUntil };
+      } catch (error) {
+        log({ stage: 'automatic_classroom_scan', runId, status: 'failure',
+          errorCode: codeOf(error, 'CTA_AUTOMATIC_SCAN_FAILED') });
+        throw error;
+      }
+    });
+  });
   return {
-    async tick() {
-      const slot = new Date(Math.floor(clock() / period) * period);
-      return nativeStore.withSlot(slot, async runId => run({ runId, trigger: 'schedule' }));
-    },
+    tick: () => nativeStore.withSlot(slotAt(clock, legacyCtaPeriod), runId => run({ runId, trigger: 'schedule' })),
+    tickAutomatic,
     async manual(request) {
       requireRuntime(request && /^IC[0-9]+$/.test(request.classCode)
         && (!request.courseWorkId || /^[1-9][0-9]{0,19}$/.test(request.courseWorkId)), 'CTA_MANUAL_SCOPE_INVALID');

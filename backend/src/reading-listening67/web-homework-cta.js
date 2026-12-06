@@ -56,6 +56,12 @@ export function createReading67CtaRegistrar({homework,owner,docs,identity,metada
   const scope={ownerId:source.studentRef,courseId:source.classId,code:metadata.code,version:metadata.version};
   const target={classId:source.classId,studentRef:source.studentRef,code:metadata.code,version:metadata.version,courseId:event.classroom_course_id,courseWorkId:event.coursework_id,submissionId:event.submission_id,documentId:event.doc_id,tabId};
   await homework.register(scope,target,{documentGuard});
+  return waitForReading67Cta({scope,event,tabId,homework,metadata,docs,planWrite,waitMs,sleep});
+ };
+}
+
+export async function waitForReading67Cta({scope,event,tabId,homework,metadata,docs,planWrite,waitMs=12000,
+  sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms))}){
   const deadline=Date.now()+waitMs;
   do{
    const state=await homework.status(scope);
@@ -64,11 +70,10 @@ export function createReading67CtaRegistrar({homework,owner,docs,identity,metada
     const entryUrl=state.entryUrl||homework.entryUrl;
     const readback=planWrite(await docs.read(event.doc_id),{document_id:event.doc_id,tab_id:tabId,code:metadata.code},{kind:'cta',payload:{url:entryUrl}});
     if(!readback.verified)fail('DOC_READBACK_FAILED',503);
-    return {documentId:event.doc_id,status:'verified',assignmentCode:metadata.code,entryUrl,studentRef:source.studentRef};
+    return {documentId:event.doc_id,status:'verified',assignmentCode:metadata.code,entryUrl,studentRef:scope.ownerId};
    }
    if(Date.now()>=deadline)break;
    await sleep(250);
   }while(true);
   fail('CTA_PENDING',503);
- };
 }

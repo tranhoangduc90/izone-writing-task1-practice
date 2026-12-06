@@ -29,30 +29,100 @@ export function assessSharedCta(source, stored, now) {
   return changed || upgrade ? 'version_pending' : 'retry_due';
 }
 
+async function* pages(get, maxPages, path, collection, query, onPage = () => {}) {
+  const tokens = new Set();
+  let token;
+  for (let index = 0; index < maxPages; index++) {
+    const page = await get(path, { pageSize: '100', ...query, ...(token ? { pageToken: token } : {}) });
+    requireSource(page && typeof page === 'object' && !Array.isArray(page)
+      && (page[collection] === undefined || Array.isArray(page[collection])),
+      'CLASSROOM_PAGE_INVALID');
+    onPage(page);
+    yield* page[collection] ?? [];
+    token = page.nextPageToken;
+    if (token === undefined || token === '') return;
+    requireSource(typeof token === 'string' && !tokens.has(token), 'CLASSROOM_PAGE_TOKEN_INVALID');
+    tokens.add(token);
+  }
+  requireSource(false, 'CLASSROOM_PAGE_LIMIT');
+}
+
+// Use the same verified teacher account for every page in one inventory read.
+export function createClassroomCtaInventory({ get, maxPages = 100 }) {
+  requireSource(typeof get === 'function' && Number.isSafeInteger(maxPages) && maxPages > 0,
+    'CLASSROOM_READER_CONFIGURATION_INVALID');
+
+  async function* managedCourses() {
+    const seen = new Set();
+    for await (const course of pages(get, maxPages, 'courses', 'courses', {
+      teacherId: 'me', courseStates: 'ACTIVE', fields: 'nextPageToken,courses(id,name,courseState)',
+    })) {
+      requireSource(numericId(course?.id) && course.courseState === 'ACTIVE'
+        && typeof course.name === 'string' && course.name.trim() && !seen.has(course.id),
+      'CLASSROOM_MANAGED_COURSE_INVALID');
+      seen.add(course.id);
+      yield { courseId: course.id, classroomName: course.name };
+    }
+  }
+
+  async function* copyAssignments(courseId) {
+    requireSource(numericId(courseId), 'CLASSROOM_SCOPE_INVALID');
+    const path = 'courses/' + courseId + '/courseWork';
+    const seen = new Set();
+    for await (const work of pages(get, maxPages, path, 'courseWork', {
+      courseWorkStates: 'PUBLISHED', orderBy: 'updateTime desc',
+      fields: 'nextPageToken,courseWork(id,courseId,title,state,workType,updateTime,materials(driveFile(shareMode,driveFile(id))))',
+    })) {
+      requireSource(work?.courseId === courseId && numericId(work.id)
+        && work.state === 'PUBLISHED' && versioned(work.updateTime) && !seen.has(work.id),
+      'CLASSROOM_COURSEWORK_INVALID');
+      seen.add(work.id);
+      if (work.workType !== 'ASSIGNMENT') continue;
+      const copies = (work.materials ?? []).map(item => item.driveFile)
+        .filter(material => material?.shareMode === 'STUDENT_COPY');
+      if (!copies.length) continue;
+      const templateIds = copies.map(material => material.driveFile?.id);
+      requireSource(templateIds.every(id => typeof id === 'string' && /^[A-Za-z0-9_-]{20,200}$/.test(id))
+        && new Set(templateIds).size === templateIds.length, 'CLASSROOM_COPY_TEMPLATE_INVALID');
+      yield {
+        courseId, courseworkId: work.id, title: String(work.title ?? ''),
+        sourceVersion: work.updateTime, templateIds,
+      };
+    }
+  }
+
+  async function* draftSchedules(courseId) {
+    requireSource(numericId(courseId),'CLASSROOM_SCOPE_INVALID');
+    const seen=new Set();
+    const path='courses/'+courseId+'/courseWork';
+    for await(const work of pages(get,maxPages,path,'courseWork',{
+      courseWorkStates:'DRAFT',orderBy:'updateTime desc',
+      fields:'nextPageToken,courseWork(id,courseId,state,workType,updateTime,scheduledTime,materials(driveFile(shareMode,driveFile(id))))',
+    })){
+      requireSource(work?.courseId===courseId&&numericId(work.id)&&work.state==='DRAFT'&&
+        versioned(work.updateTime)&&!seen.has(work.id),'CLASSROOM_COURSEWORK_INVALID');
+      seen.add(work.id);
+      if(work.workType!=='ASSIGNMENT')continue;
+      const templateIds=(work.materials||[]).map(item=>item.driveFile)
+        .filter(material=>material?.shareMode==='STUDENT_COPY').map(material=>material.driveFile?.id);
+      if(!templateIds.length)continue;
+      requireSource(templateIds.every(id=>typeof id==='string'&&/^[A-Za-z0-9_-]{20,200}$/.test(id))&&
+        new Set(templateIds).size===templateIds.length,'CLASSROOM_COPY_TEMPLATE_INVALID');
+      requireSource(work.scheduledTime==null||versioned(work.scheduledTime),'CTA_PRACTICE_CLASSROOM_RELEASE_INVALID');
+      yield {courseId,courseWorkId:work.id,sourceVersion:work.updateTime,scheduledAt:work.scheduledTime??null,templateIds};
+    }
+  }
+
+  return { managedCourses, copyAssignments, draftSchedules };
+}
+
 // A scan is scoped to one Classroom course and one verified Google account.
 // This reader has no state store, queue or product registrar.
 export function createClassroomCtaDiscovery({ get, maxPages = 100 }) {
   requireSource(typeof get === 'function' && Number.isSafeInteger(maxPages) && maxPages > 0,
     'CLASSROOM_READER_CONFIGURATION_INVALID');
 
-  async function* pages(path, collection, query, onPage) {
-    const tokens = new Set();
-    let token;
-    for (let index = 0; index < maxPages; index++) {
-      const page = await get(path, { pageSize: '100', ...query, ...(token ? { pageToken: token } : {}) });
-      requireSource(page && (page[collection] === undefined || Array.isArray(page[collection])),
-        'CLASSROOM_PAGE_INVALID');
-      onPage(page);
-      yield* page[collection] ?? [];
-      token = page.nextPageToken;
-      if (token === undefined || token === '') return;
-      requireSource(typeof token === 'string' && !tokens.has(token), 'CLASSROOM_PAGE_TOKEN_INVALID');
-      tokens.add(token);
-    }
-    requireSource(false, 'CLASSROOM_PAGE_LIMIT');
-  }
-
-  return async ({ courseId, classCode, classroomName, shared, speaking = [], courseWorkId }) => {
+  return async ({ courseId, classCode, classroomName, shared, speaking = [], courseWorkId, templateIds }) => {
     requireSource(numericId(courseId) && typeof shared === 'boolean'
       && typeof classCode === 'string' && classCode.length > 0
       && (!courseWorkId || numericId(courseWorkId)), 'CLASSROOM_SCOPE_INVALID');
@@ -62,6 +132,11 @@ export function createClassroomCtaDiscovery({ get, maxPages = 100 }) {
     const scopes = new Map();
     const sources = new Map();
     const speakingResults = [];
+    const copyInventory = templateIds
+      ? { submissions: 0, waitingForDocs: 0, attachedTemplateOnly: 0 }
+      : undefined;
+    const templates = new Set(templateIds);
+    const seenSubmissions = new Set();
     const counts = { courseworkPages: 0, courseworkReads: 0, submissionPages: 0 };
 
     for (const scope of speaking) {
@@ -72,7 +147,7 @@ export function createClassroomCtaDiscovery({ get, maxPages = 100 }) {
       if (selected(scope.courseWorkId)) scopes.set(scope.courseWorkId, scope);
     }
     if (shared && !courseWorkId) {
-      for await (const row of pages(path, 'courseWork', {
+      for await (const row of pages(get, maxPages, path, 'courseWork', {
         courseWorkStates: 'PUBLISHED', orderBy: 'updateTime desc', fields: courseworkFields,
       }, () => counts.courseworkPages++)) {
         requireSource(row?.courseId === courseId && numericId(row.id)
@@ -106,7 +181,7 @@ export function createClassroomCtaDiscovery({ get, maxPages = 100 }) {
       const speakingDocuments = new Set();
       const beforePages = counts.submissionPages;
       let speakingError;
-      for await (const row of pages(path + '/' + id + '/studentSubmissions', 'studentSubmissions', {
+      for await (const row of pages(get, maxPages, path + '/' + id + '/studentSubmissions', 'studentSubmissions', {
         fields: submissionFields,
       }, page => {
         counts.submissionPages++;
@@ -119,10 +194,17 @@ export function createClassroomCtaDiscovery({ get, maxPages = 100 }) {
         'CLASSROOM_SUBMISSION_IDENTITY');
         const files = (row.assignmentSubmission?.attachments || []).map(value => value.driveFile).filter(Boolean);
         if (collectShared) {
+          let personalDocs = 0;
+          let attachedTemplate = false;
           for (const file of files) {
             const documentId = String(file.alternateLink || '').match(documentUrl)?.[1];
             if (!documentId) continue;
             requireSource(!file.id || file.id === documentId, 'CLASSROOM_ATTACHMENT_IDENTITY');
+            if (templates.has(documentId)) {
+              attachedTemplate = true;
+              continue;
+            }
+            personalDocs++;
             const source = { documentId, classroom: {
               courseId, courseworkId: id, submissionId: row.id, studentId: row.userId, classCode, classroomName,
               homeworkTitle: String(assignment.title || '').slice(0, 300),
@@ -132,6 +214,15 @@ export function createClassroomCtaDiscovery({ get, maxPages = 100 }) {
             const prior = sources.get(key);
             requireSource(!prior || prior.classroom.studentId === row.userId, 'CLASSROOM_SOURCE_OWNER_CONFLICT');
             sources.set(key, source);
+          }
+          if (copyInventory) {
+            requireSource(!seenSubmissions.has(row.id), 'CLASSROOM_SUBMISSION_DUPLICATE');
+            seenSubmissions.add(row.id);
+            copyInventory.submissions++;
+            if (!personalDocs) {
+              if (attachedTemplate) copyInventory.attachedTemplateOnly++;
+              else copyInventory.waitingForDocs++;
+            }
           }
         }
         if (collectSpeaking && !speakingError) {
@@ -153,6 +244,6 @@ export function createClassroomCtaDiscovery({ get, maxPages = 100 }) {
         else result.submissions = [...speakingSubmissions.values()];
       }
     }
-    return { courseId, sources: [...sources.values()], speaking: speakingResults, counts };
+    return { courseId, sources: [...sources.values()], speaking: speakingResults, counts, ...(copyInventory ? { copyInventory } : {}) };
   };
 }

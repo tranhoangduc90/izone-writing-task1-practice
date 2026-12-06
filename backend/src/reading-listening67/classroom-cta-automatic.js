@@ -1,0 +1,405 @@
+import { createHash } from 'node:crypto';
+import { classroomSourceKey, createClassroomCtaDiscovery, createClassroomCtaInventory } from './classroom-cta-discovery.js';
+
+import { googleRetryAfterAt } from './classroom-cta-google.js';
+
+const id = value => typeof value === 'string' && /^[1-9][0-9]{0,19}$/.test(value);
+const errorCode = error => /^[A-Z0-9_]{1,100}$/.test(error?.code || '') ? error.code : 'CTA_AUTOMATIC_UNKNOWN';
+const throttled = error => error?.status === 429 || /(?:RATE_LIMITED|_429)$/.test(errorCode(error));
+const draftTemplateCacheMs = 60_000;
+const publishedTemplateCacheMs = 15 * 60_000;
+const maxDraftCourseReadsPerRun = 240;
+const draftConcurrentCourses = 8;
+const draftPassBudgetMs = 22_000;
+const templateAccessError = code => /^(?:CTA_TEMPLATE|DOC)_HTTP_(403|404)$/.test(code);
+
+async function readTemplate(docs, id) {
+  const document = await docs.read(id);
+  if (document === null) return null;
+  if (document?.documentId !== id)
+    throw Object.assign(Error('CTA_DOC_IDENTITY_MISMATCH'), {code:'CTA_DOC_IDENTITY_MISMATCH'});
+  if (!(Array.isArray(document.tabs) && document.tabs.length) && !Array.isArray(document.body?.content))
+    throw Object.assign(Error('CTA_TEMPLATE_CONTENT_UNAVAILABLE'), {code:'CTA_TEMPLATE_CONTENT_UNAVAILABLE'});
+  return document;
+}
+
+function productScope(adapter) {
+  const {name, findCode, registerAssignment, registerCopy, inspectCopy, readOnly = true, writeNotBefore, scopes = [], excludedCourseIds = []} = adapter;
+  const invalid = adapter.invalidScope || 'CTA_AUTOMATIC_SCOPE_INVALID';
+  const writeNotBeforeMs = typeof writeNotBefore === 'string' ? Date.parse(writeNotBefore) : NaN;
+  if (writeNotBefore !== undefined &&
+      (!Number.isFinite(writeNotBeforeMs) || new Date(writeNotBeforeMs).toISOString() !== writeNotBefore))
+    throw Error(invalid);
+  if (!name || ![findCode, registerAssignment].every(fn => typeof fn === 'function') ||
+      (!readOnly && typeof registerCopy !== 'function') || (inspectCopy !== undefined && typeof inspectCopy !== 'function') ||
+      typeof readOnly !== 'boolean' || !Array.isArray(scopes) || !Array.isArray(excludedCourseIds) ||
+      !excludedCourseIds.every(id) || new Set(excludedCourseIds).size !== excludedCourseIds.length ||
+      !scopes.every(scope => id(scope?.courseId) && id(scope.courseWorkId) && !excludedCourseIds.includes(scope.courseId)))
+    throw Error(invalid);
+  const excluded = new Set(excludedCourseIds), wanted = new Map();
+  for (const scope of scopes) {
+    if (!wanted.has(scope.courseId)) wanted.set(scope.courseId, new Set());
+    wanted.get(scope.courseId).add(scope.courseWorkId);
+  }
+  return {...adapter, readOnly, writeNotBeforeMs,
+    includes(courseId, workId) {
+      if (excluded.has(courseId)) return false;
+      return !wanted.size || (wanted.has(courseId) && (!workId || wanted.get(courseId).has(workId)));
+    },
+  };
+}
+
+export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallbackDocs, adapters,
+  maxCourses = 12, maxAssignments = 12, maxCopies = 4, maxScheduleCourses = 0,
+  log = () => {}, clock = Date.now, classroomSchedules }) {
+  if ((fallbackGet !== undefined && typeof fallbackGet !== 'function') ||
+      (fallbackDocs !== undefined && (typeof fallbackGet !== 'function' || typeof fallbackDocs?.read !== 'function')) ||
+      ![maxCourses, maxAssignments, maxCopies].every(limit => Number.isSafeInteger(limit) && limit > 0) ||
+      !Number.isSafeInteger(maxScheduleCourses) || maxScheduleCourses < 0 || maxScheduleCourses > maxDraftCourseReadsPerRun ||
+      (maxScheduleCourses > 0 && !classroomSchedules) ||
+      !Array.isArray(adapters) || !adapters.length || new Set(adapters.map(adapter => adapter.name)).size !== adapters.length)
+    throw Error('CTA_AUTOMATIC_SCOPE_INVALID');
+  const products = adapters.map(productScope);
+  const scopedCourses = new Set(products.flatMap(product => (product.scopes ?? []).map(scope => scope.courseId)));
+  const readOnly = products.every(product => product.readOnly);
+  const scheduleObservers = products.filter(product => product.observesSchedules);
+  const readers = [get, fallbackGet].filter(Boolean).map((accountGet, accountIndex) => ({
+    accountIndex,readClassroom:accountGet,docs:accountIndex === 1 && fallbackDocs ? fallbackDocs : docs,
+    inventory: createClassroomCtaInventory({ get: accountGet }),
+    discover: createClassroomCtaDiscovery({ get: accountGet }),
+  }));
+  const offset = new Map(), latestCoursework = new Map(), templates = new Map(), copyOffsets = new Map();
+  let lastCourseId, lastScheduleCourseId, lastPriorityScheduleCourseId;
+  let knownCourses;
+  let lastVisitWasRetry = false;
+  const newCourses = new Set(), interruptedCourses = new Map();
+  const emit = (stage, runId, details) => log({ stage, runId, ...details });
+
+  async function templateMatches(ids, product, context, reader, maxAge = publishedTemplateCacheMs) {
+    const matches = [];
+    for (const id of ids) {
+      const cacheKey = reader.accountIndex + ':' + id;
+      let memo = templates.get(cacheKey);
+      if (!memo || clock() - memo.readAt >= maxAge) {
+        let doc, templateAccountIndex = reader.accountIndex;
+        try {
+          doc = await readTemplate(reader.docs, id);
+        } catch (error) {
+          if (!fallbackDocs || !templateAccessError(errorCode(error))) throw error;
+          templateAccountIndex = reader.accountIndex === 0 ? 1 : 0;
+          doc = await readTemplate(templateAccountIndex === 1 ? fallbackDocs : docs, id);
+        }
+        if (doc === null) {
+          memo = { markers: new Map(), readAt: clock() };
+        } else {
+          const markers = new Map();
+          for (const adapter of products) {
+            try { markers.set(adapter.name, {code:adapter.findCode(doc)}); }
+            catch (error) { markers.set(adapter.name, {errorCode:errorCode(error)}); }
+          }
+          memo = { markers, templateAccountIndex, readAt: clock() };
+        }
+        if (templates.size >= 512) templates.delete(templates.keys().next().value);
+        templates.set(cacheKey, memo);
+      }
+      const marker = memo.markers.get(product.name);
+      if (marker?.errorCode) throw Object.assign(Error(marker.errorCode), {code:marker.errorCode});
+      if (marker?.code && (!product.accepts || product.accepts(marker.code, context)))
+        matches.push({code:marker.code,id,templateAccountIndex:memo.templateAccountIndex});
+    }
+    if (matches.length > 1) throw Object.assign(Error('CTA_TEMPLATE_AMBIGUOUS'), {code:'CTA_TEMPLATE_AMBIGUOUS'});
+    return matches[0];
+  }
+
+  function reportScheduleError(course, reader, runId, result, error, courseWorkId) {
+    result.status = 'partial';
+    emit('automatic_classroom_release_observation', runId, {
+      courseId:course.courseId, accountIndex:reader.accountIndex, errorCode:errorCode(error),
+      ...(courseWorkId ? {courseWorkId} : {}),
+    });
+  }
+
+  async function observeDrafts(course, reader, runId, result) {
+    const permitted = scheduleObservers.filter(product => product.includes(course.courseId));
+    if (!permitted.length) return;
+    for await (const observed of reader.inventory.draftSchedules(course.courseId)) {
+      const candidates = permitted.filter(product => product.includes(course.courseId, observed.courseWorkId));
+      if (!candidates.length) continue;
+      try {
+        let supported = false;
+        if (observed.scheduledAt !== null) {
+          for (const product of candidates) {
+            if (await templateMatches(observed.templateIds, product, observed, reader, draftTemplateCacheMs)) {
+              supported = true;
+              break;
+            }
+          }
+        }
+        if (supported) await classroomSchedules.capture(observed);
+        else await classroomSchedules.clearIfObserved(observed);
+      } catch (error) {
+        if (throttled(error)) throw error;
+        reportScheduleError(course, reader, runId, result, error, observed.courseWorkId);
+      }
+    }
+  }
+
+  async function observeCourseSchedules(course, runId, result) {
+    for (const [index, reader] of course.readers.entries()) {
+      try {
+        await observeDrafts(course, reader, runId, result);
+        return null;
+      } catch (error) {
+        if (['CTA_CLASSROOM_GET_403', 'CTA_CLASSROOM_GET_404'].includes(errorCode(error)) &&
+            index + 1 < course.readers.length) continue;
+        reportScheduleError(course, reader, runId, result, error);
+        return throttled(error) ? error : null;
+      }
+    }
+    return null;
+  }
+
+  async function sweepDrafts(courses, runId, result, recordRateLimit) {
+    const eligible = courses.filter(course => scheduleObservers.some(product => product.includes(course.courseId)));
+    const anchor = eligible.findIndex(course => course.courseId === lastScheduleCourseId) + 1;
+    const selected = eligible.slice(anchor).concat(eligible.slice(0, anchor)).slice(0, maxScheduleCourses);
+    const began = clock();
+    let visited = 0;
+    for (let start = 0; start < selected.length && clock() - began < draftPassBudgetMs; start += draftConcurrentCourses) {
+      const batch = selected.slice(start, start + draftConcurrentCourses);
+      const outcomes = await Promise.all(batch.map(course => observeCourseSchedules(course, runId, result)));
+      const blocked = outcomes.findIndex(Boolean);
+      visited += batch.length;
+      // Let the next slot visit the rest of the inventory even if one course is repeatedly limited.
+      lastScheduleCourseId = batch.at(-1).courseId;
+      if (blocked >= 0) {
+        recordRateLimit(outcomes[blocked]);
+        break;
+      }
+    }
+    emit('automatic_classroom_schedule_pass', runId, {
+      scheduledCourseReads:visited, eligibleCourses:eligible.length, elapsedMs:clock() - began,
+      rateLimited:result.rateLimited === true,
+    });
+  }
+
+  return async ({ runId }) => {
+    const started = clock();
+    const result = { status: 'done', courses: 0, assignments: 0, created: 0, verified: 0, pending: 0, deferred: 0, readOnly };
+    const managed = new Map();
+    const recordRateLimit = error => {
+      result.rateLimited = true;
+      const retryAt = googleRetryAfterAt(error.retryAfter, clock());
+      if (retryAt !== undefined) result.googleRetryAt = retryAt;
+    };
+    const postpone = (error, courseId, courseWorkId = null) => {
+      interruptedCourses.set(courseId, courseWorkId);
+      recordRateLimit(error);
+    };
+    for (const reader of readers) {
+      try {
+        const observed = [];
+        for await (const course of reader.inventory.managedCourses()) {
+          if (products.some(product => product.includes(course.courseId))) observed.push(course);
+        }
+        // Commit an account's inventory only after completing all of its pages.
+        for (const course of observed) {
+          const entry = managed.get(course.courseId);
+          if (entry) entry.readers.push(reader);
+          else managed.set(course.courseId, { ...course, readers: [reader] });
+        }
+      } catch (error) {
+        const errorId = errorCode(error);
+        result.status = 'partial';
+        emit('automatic_classroom_inventory', runId, { accountIndex: reader.accountIndex, errorCode: errorId });
+        if (throttled(error)) { recordRateLimit(error); break; }
+      }
+    }
+    if (result.status === 'done') {
+      if (knownCourses) {
+        for (const courseId of managed.keys()) {
+          if (!knownCourses.has(courseId)) newCourses.add(courseId);
+        }
+        for (const courseId of newCourses) {
+          if (!managed.has(courseId)) newCourses.delete(courseId);
+        }
+      }
+      for (const courseId of interruptedCourses.keys()) {
+        if (!managed.has(courseId)) interruptedCourses.delete(courseId);
+      }
+      for (const courseId of latestCoursework.keys()) {
+        if (!managed.has(courseId)) latestCoursework.delete(courseId);
+      }
+      knownCourses = new Set(managed.keys());
+    }
+    const courses = [...(result.rateLimited ? [] : managed.values())].sort((a, b) => a.courseId.localeCompare(b.courseId));
+    if (maxScheduleCourses && courses.length && scheduleObservers.length)
+      await sweepDrafts(courses, runId, result, recordRateLimit);
+    const anchor = courses.findIndex(course => course.courseId === lastCourseId) + 1;
+    const rotation = courses.slice(anchor).concat(courses.slice(0, anchor));
+    // Give scoped pilots a bounded share and keep capacity for ordinary discovery.
+    const priorityLimit = Math.floor(maxCourses / 2);
+    const scoped = rotation.filter(course => scopedCourses.has(course.courseId))
+      .slice(0, Math.min(priorityLimit, Math.max(1, Math.floor(maxCourses / 4))));
+    const recentlyAdded = [...newCourses].flatMap(courseId => managed.has(courseId) ? [managed.get(courseId)] : []);
+    let dueCourse;
+    if (priorityLimit && maxScheduleCourses && scheduleObservers.length && !result.rateLimited &&
+        typeof classroomSchedules.recentlyReleasedCourses === 'function') {
+      try {
+        const due = (await classroomSchedules.recentlyReleasedCourses(clock()))
+          .filter(courseId => managed.has(courseId) && scheduleObservers.some(product => product.includes(courseId)));
+        const previous = due.indexOf(lastPriorityScheduleCourseId);
+        const next = due[(previous + 1) % due.length];
+        dueCourse = managed.get(next);
+      } catch (error) {
+        result.status = 'partial';
+        emit('automatic_classroom_schedule_priority', runId, {errorCode:errorCode(error)});
+      }
+    }
+    const priority = [...new Set([...scoped, dueCourse, ...recentlyAdded].filter(Boolean))].slice(0, priorityLimit);
+    const retry = courses.length
+      ? managed.get([...interruptedCourses.keys()].find(courseId => managed.has(courseId)))
+      : undefined;
+    // Reserve one ordinary course before resuming a limited course so a repeated
+    // rate limit on one assignment cannot stop the rest of the rotation.
+    const ordinary = retry && (maxCourses > 1 || lastVisitWasRetry)
+      ? rotation.find(course => course !== retry)
+      : undefined;
+    const resume = retry ? (ordinary ? [ordinary, retry] : [retry]) : [];
+    const selectedCourses = [...new Set([...resume, ...priority, ...rotation])].slice(0, maxCourses);
+    scan: for (const course of result.rateLimited ? [] : selectedCourses) {
+      if (course === dueCourse) lastPriorityScheduleCourseId = course.courseId;
+      lastVisitWasRetry = course === retry;
+      const interruptedAssignment = interruptedCourses.get(course.courseId);
+      interruptedCourses.delete(course.courseId);
+      newCourses.delete(course.courseId);
+      if (course !== retry && (course === ordinary || !priority.includes(course))) lastCourseId = course.courseId;
+      result.courses++;
+      let selectedReader,work,assignmentCursor,promoted;
+      for (const [index, reader] of course.readers.entries()) {
+        try {
+          const all = [];
+          for await (const item of reader.inventory.copyAssignments(course.courseId)) {
+            if (products.some(product => product.includes(course.courseId,item.courseworkId))) all.push(item);
+          }
+          const resumeIndex = all.findIndex(item => item.courseworkId === interruptedAssignment);
+          assignmentCursor = resumeIndex < 0
+            ? (offset.get(course.courseId) ?? 0) % Math.max(1, all.length)
+            : resumeIndex;
+          work = all.slice(assignmentCursor).concat(all.slice(0, assignmentCursor)).slice(0, maxAssignments);
+          const [head] = all;
+          const latest = head ? JSON.stringify([head.courseworkId, head.sourceVersion]) : null;
+          const previous = latestCoursework.get(course.courseId);
+          latestCoursework.set(course.courseId, latest);
+          // Publish or update a new head without making it wait for the historical cursor.
+          if (resumeIndex < 0 && head && previous !== undefined && latest !== previous && !work.includes(head)) {
+            promoted = head;
+            work = [head, ...work.slice(0, maxAssignments - 1)];
+          }
+          selectedReader = reader;
+          if (!maxScheduleCourses && classroomSchedules) {
+            try {
+              await observeDrafts(course, reader, runId, result);
+            } catch (error) {
+              reportScheduleError(course, reader, runId, result, error);
+              if (throttled(error)) { postpone(error, course.courseId, interruptedAssignment); break scan; }
+            }
+          }
+          break;
+        } catch (error) {
+          const errorId = errorCode(error);
+          emit('automatic_classroom_course', runId, {
+            courseId: course.courseId, accountIndex: reader.accountIndex, errorCode: errorId,
+          });
+          if (['CTA_CLASSROOM_GET_403', 'CTA_CLASSROOM_GET_404'].includes(errorId) && index + 1 < course.readers.length) continue;
+          result.status = 'partial';
+          if (throttled(error)) { postpone(error, course.courseId, interruptedAssignment); break scan; }
+          break;
+        }
+      }
+      if (!work) continue;
+      const { discover, readClassroom, accountIndex } = selectedReader;
+      for (const item of work) {
+        const { courseId, courseworkId, sourceVersion, templateIds } = item;
+        const scope = { courseId, courseWorkId: courseworkId };
+        let native;
+        for (const product of products.filter(adapter => adapter.includes(courseId,courseworkId))) {
+          const logScope = {...scope,product:product.name,accountIndex};
+          const beforeRollout = Number.isFinite(product.writeNotBeforeMs) &&
+            !(Date.parse(sourceVersion) >= product.writeNotBeforeMs);
+          const readOnly = product.readOnly || beforeRollout;
+          try {
+            const match = await templateMatches(templateIds,product,item,selectedReader);
+            if (!match) continue;
+            logScope.assignmentCode=match.code;
+            if (!product.readOnly && beforeRollout) logScope.writeDeferred = 'before_rollout';
+            logScope.templateAccountIndex=match.templateAccountIndex;
+            result.assignments++;
+            const receipt = await product.registerAssignment({...scope,sourceVersion,readOnly,
+              assignmentCode:match.code,templateDocumentId:match.id,course,readClassroom,accountIndex});
+            if (receipt?.ok !== true || !['registered', 'eligible'].includes(receipt.status)
+              || typeof receipt.className !== 'string' || !receipt.className || (readOnly && receipt.created)) {
+              throw Object.assign(Error('CTA_ASSIGNMENT_REGISTRATION_UNVERIFIED'), {code:'CTA_ASSIGNMENT_REGISTRATION_UNVERIFIED'});
+            }
+            if (receipt.created) result.created++;
+            native ||= await discover({ ...scope, shared: true, classroomName: course.classroomName,
+              classCode: course.classroomName, templateIds });
+            const { submissions, waitingForDocs, attachedTemplateOnly } = native.copyInventory;
+            result.waitingForDocs = (result.waitingForDocs ?? 0) + waitingForDocs;
+            result.attachedTemplateOnly = (result.attachedTemplateOnly ?? 0) + attachedTemplateOnly;
+            const copies = native.sources.sort((left, right) => classroomSourceKey(left).localeCompare(classroomSourceKey(right)));
+            const key = JSON.stringify([courseId, courseworkId, product.name, match.code]);
+            const cursor = (copyOffsets.get(key) ?? 0) % Math.max(1, copies.length);
+            const copyAction = readOnly ? product.inspectCopy : product.registerCopy;
+            const batch = copyAction ? copies.slice(cursor).concat(copies.slice(0, cursor)).slice(0, maxCopies) : [];
+            if (copyAction) result.deferred += copies.length - batch.length;
+            for (const [index, source] of batch.entries()) {
+              const { documentId, classroom } = source;
+              const sourceTag = createHash('sha256').update(classroomSourceKey(source)).digest('hex').slice(0, 24);
+              // Advance per copy so a limited or conflicted document cannot starve the rest of the class.
+              copyOffsets.delete(key);
+              if (copyOffsets.size >= 2048) copyOffsets.delete(copyOffsets.keys().next().value);
+              copyOffsets.set(key, cursor + index + 1);
+              try {
+                const proof = await copyAction.call(product, { doc_id: documentId, classroom_course_id: courseId, coursework_id: courseworkId,
+                  submission_id: classroom.submissionId, student_id: classroom.studentId, class_name: receipt.className },match.code,receipt,{readClassroom,accountIndex,templateDocumentId:match.id});
+                const permitted = readOnly ? ['eligible', 'review'] : ['pending', 'verified'];
+                if (proof?.documentId !== documentId || !permitted.includes(proof.status)) {
+                  throw Object.assign(Error('CTA_DOC_RECEIPT_UNVERIFIED'), { code: 'CTA_DOC_RECEIPT_UNVERIFIED' });
+                }
+                result[proof.status] = (result[proof.status] ?? 0) + 1;
+                if (proof.status === 'review') result.status = 'partial';
+                const linkStatus = readOnly && proof.linkStatus;
+                if (['current','missing','conflict'].includes(linkStatus)) {
+                  result.writingLinks ??= {current:0,missing:0,conflict:0};
+                  result.writingLinks[linkStatus]++;
+                  if (linkStatus === 'conflict') result.status = 'partial';
+                }
+                emit('automatic_classroom_copy', runId, { ...logScope, sourceTag, status: proof.status,
+                  ...(linkStatus ? {linkStatus} : {}) });
+              } catch (error) {
+                const errorId = errorCode(error);
+                if (errorId === 'CTA_PENDING') result.pending++;
+                else {
+                  result.status = 'partial';
+                  emit('automatic_classroom_copy', runId, { ...logScope, sourceTag, errorCode: errorId });
+                  if (throttled(error)) { postpone(error, courseId, courseworkId); break scan; }
+                }
+              }
+            }
+            emit('automatic_classroom_assignment', runId, { ...logScope, status: receipt.status, created: receipt.created,
+              submissions, waitingForDocs, attachedTemplateOnly, copyCount: copies.length, attemptedCopies: batch.length, readOnly });
+          } catch (error) {
+            const errorId = errorCode(error);
+            result.status = 'partial';
+            emit('automatic_classroom_assignment', runId, { ...logScope, errorCode: errorId, readOnly });
+            if (throttled(error)) { postpone(error, courseId, courseworkId); break scan; }
+          }
+        }
+        if (item !== promoted) offset.set(courseId, ++assignmentCursor);
+      }
+    }
+    emit('automatic_classroom_scan', runId, { ...result, elapsedMs: clock() - started });
+    return result;
+  };
+}

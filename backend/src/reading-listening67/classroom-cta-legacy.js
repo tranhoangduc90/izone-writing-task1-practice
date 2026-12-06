@@ -75,7 +75,16 @@ function linkFor(paragraph, url, offset, finish) {
   }
   requireLegacy(startIndex !== null && endIndex - startIndex === finish - offset, 'CTA_LEGACY_RANGE_INVALID');
   const range = { startIndex, endIndex, ...(paragraph.tabId ? { tabId: paragraph.tabId } : {}) };
-  return { range, url, correct, existing, request: { updateTextStyle: {
+  const following = paragraph.runs.find(run =>
+    run.startIndex <= endIndex && run.endIndex > endIndex && run.textRun?.content[endIndex - run.startIndex] === '\n');
+  // Google also changes the paragraph terminator's color when the link reaches the end of its text.
+  const terminator = following && { updateTextStyle: {
+    range: { ...range, startIndex: endIndex, endIndex: endIndex + 1 },
+    fields: 'foregroundColor',
+    textStyle: following.textRun.textStyle?.foregroundColor
+      ? { foregroundColor: following.textRun.textStyle.foregroundColor } : {},
+  } };
+  return { range, url, correct, existing, terminator, request: { updateTextStyle: {
     range, fields: styleKeys.join(','), textStyle: {
       link: { url }, underline: false, foregroundColor: { color: { rgbColor: { red: 1, green: 1, blue: 1 } } },
     },
@@ -252,7 +261,8 @@ export function createK67LegacyCta({ docs, register, practiceProof }) {
         && result.assignmentCode === destination.assignmentCode && (result.tabId || '') === (destination.tabId || ''),
       'RL67_CTA_REGISTER_IDENTITY_MISMATCH');
     }
-    const requests = links.filter(link => !link.correct).map(link => link.request);
+    const requests = links.filter(link => !link.correct).flatMap(link =>
+      link.terminator ? [link.request, link.terminator] : [link.request]);
     let after = before;
     if (requests.length) {
       await context.assertOwnership();

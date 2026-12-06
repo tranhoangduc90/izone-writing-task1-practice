@@ -19,6 +19,15 @@ export function createClassroomReleaseObservation({pool}) {
       throw Object.assign(Error('CTA_PRACTICE_DRAFT_RELEASE_CONFLICT'),{code:'CTA_PRACTICE_DRAFT_RELEASE_CONFLICT'});
   }
 
+  async function clearIfObserved({courseId,courseWorkId,sourceVersion}) {
+    await pool.query(
+      'UPDATE reading_listening67.cta_classroom_release_observation AS previous '+
+      'SET source_updated_at=$3,scheduled_at=NULL,source_conflict=previous.source_updated_at=$3 '+
+      'WHERE course_id=$1 AND coursework_id=$2 AND (previous.source_updated_at<$3 OR '+
+      '(previous.source_updated_at=$3 AND previous.scheduled_at IS NOT NULL))',
+      [courseId,courseWorkId,iso(sourceVersion)]);
+  }
+
   async function lookup({courseId,courseWorkId,sourceVersion,templateIds}) {
     const {rows:[observed]}=await pool.query(
       'SELECT scheduled_at,template_ids FROM reading_listening67.cta_classroom_release_observation '+
@@ -28,5 +37,5 @@ export function createClassroomReleaseObservation({pool}) {
     return iso(observed.scheduled_at);
   }
 
-  return {capture,lookup};
+  return {capture,clearIfObserved,lookup};
 }

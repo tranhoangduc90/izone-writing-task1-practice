@@ -6,6 +6,8 @@ import { googleRetryAfterAt } from './classroom-cta-google.js';
 const id = value => typeof value === 'string' && /^[1-9][0-9]{0,19}$/.test(value);
 const errorCode = error => /^[A-Z0-9_]{1,100}$/.test(error?.code || '') ? error.code : 'CTA_AUTOMATIC_UNKNOWN';
 const throttled = error => error?.status === 429 || /(?:RATE_LIMITED|_429)$/.test(errorCode(error));
+const draftTemplateCacheMs = 60_000;
+const publishedTemplateCacheMs = 15 * 60_000;
 const templateAccessError = code => /^(?:CTA_TEMPLATE|DOC)_HTTP_(403|404)$/.test(code);
 
 async function readTemplate(docs, id) {
@@ -61,12 +63,12 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
   const newCourses = new Set(), interruptedCourses = new Map();
   const emit = (stage, runId, details) => log({ stage, runId, ...details });
 
-  async function templateMatches(ids, product, context, reader) {
+  async function templateMatches(ids, product, context, reader, maxAge = publishedTemplateCacheMs) {
     const matches = [];
     for (const id of ids) {
       const cacheKey = reader.accountIndex + ':' + id;
       let memo = templates.get(cacheKey);
-      if (!memo || memo.until <= clock()) {
+      if (!memo || clock() - memo.readAt >= maxAge) {
         let doc, templateAccountIndex = reader.accountIndex;
         try {
           doc = await readTemplate(reader.docs, id);
@@ -76,14 +78,14 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
           doc = await readTemplate(templateAccountIndex === 1 ? fallbackDocs : docs, id);
         }
         if (doc === null) {
-          memo = { markers: new Map(), until: clock() + 15 * 60_000 };
+          memo = { markers: new Map(), readAt: clock() };
         } else {
           const markers = new Map();
           for (const adapter of products) {
             try { markers.set(adapter.name, {code:adapter.findCode(doc)}); }
             catch (error) { markers.set(adapter.name, {errorCode:errorCode(error)}); }
           }
-          memo = { markers, templateAccountIndex, until: clock() + 15 * 60_000 };
+          memo = { markers, templateAccountIndex, readAt: clock() };
         }
         if (templates.size >= 512) templates.delete(templates.keys().next().value);
         templates.set(cacheKey, memo);
@@ -179,11 +181,33 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
             : resumeIndex;
           work = all.slice(assignmentCursor).concat(all.slice(0, assignmentCursor)).slice(0, maxAssignments);
           selectedReader = reader;
-          if(classroomSchedules&&products.some(product=>product.observesSchedules&&product.includes(course.courseId))) {
+          const scheduleProducts = classroomSchedules && products.filter(product =>
+            product.observesSchedules && product.includes(course.courseId));
+          if (scheduleProducts?.length) {
             try {
-              for await(const observed of reader.inventory.draftSchedules(course.courseId))
-                if(products.some(product=>product.observesSchedules&&product.includes(course.courseId,observed.courseWorkId)))
-                  await classroomSchedules.capture(observed);
+              for await (const observed of reader.inventory.draftSchedules(course.courseId)) {
+                const candidates = scheduleProducts.filter(product => product.includes(course.courseId, observed.courseWorkId));
+                if (!candidates.length) continue;
+                try {
+                  let supported = false;
+                  if (observed.scheduledAt != null) {
+                    for (const product of candidates) {
+                      if (await templateMatches(observed.templateIds, product, observed, reader, draftTemplateCacheMs)) {
+                        supported = true;
+                        break;
+                      }
+                    }
+                  }
+                  if (supported) await classroomSchedules.capture(observed);
+                  else await classroomSchedules.clearIfObserved(observed);
+                } catch (error) {
+                  if (throttled(error)) throw error;
+                  result.status = 'partial';
+                  emit('automatic_classroom_release_observation', runId, {
+                    courseId: course.courseId, courseWorkId: observed.courseWorkId, errorCode: errorCode(error),
+                  });
+                }
+              }
             } catch(error) {
               const errorId=errorCode(error);
               result.status='partial';

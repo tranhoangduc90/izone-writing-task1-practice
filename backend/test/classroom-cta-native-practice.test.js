@@ -39,7 +39,7 @@ function doc(id,definitions=codes) {
   return {documentId:id,revisionId:'fixture-revision',tabs:[{tabProperties:{tabId:'t.0'},documentTab:{body:{content}}}]};
 }
 
-function fixture(releaseObservations){
+function fixture(releaseObservations,clock){
   const template=doc(templateId);
   delete template.revisionId;
   const state={person:{...person},work:{courseId,id:courseWorkId,state:'PUBLISHED',workType:'ASSIGNMENT',title:'Any title',
@@ -70,7 +70,7 @@ function fixture(releaseObservations){
     },
   }));
   const logs=[];
-  return {state,get,docs,requests,adapters,logs, scan:createAutomaticClassroomCtaScan({get,docs,adapters,classroomSchedules:releaseObservations,log:event=>logs.push(event)})};
+  return {state,get,docs,requests,adapters,logs, scan:createAutomaticClassroomCtaScan({get,docs,adapters,classroomSchedules:releaseObservations,clock,log:event=>logs.push(event)})};
 }
 
 test('Scheduled practice inventory reads both native editions and the personal Docs from the selected teacher account',async()=>{
@@ -390,6 +390,48 @@ test('Practice holds a second CTA during lost Google ACK and reads back through 
   assert.equal((await register(restartedListening)).status,'verified');
   assert.deepEqual(writes,['reading_practice','listening_practice']);
   assert.equal(practiceBoundaryDigest(document,'t.0',buttonRanges),outsideBefore);
+});
+
+test('Draft schedule storage is limited to supported practice CTA templates',async()=>{
+  const pool=new PGlite();
+  try{
+    await pool.exec('CREATE SCHEMA reading_listening67; CREATE ROLE reading_listening67_api;');
+    await pool.exec(await readFile(new URL('../../docs/migrations/2026-12-05-cta-classroom-release-observation.sql',import.meta.url),'utf8'));
+    const observed=createClassroomReleaseObservation({pool});
+    let now=0;
+    const f=fixture(observed,()=>now);
+    const table='reading_listening67.cta_classroom_release_observation';
+    const count=async()=>Number((await pool.query('SELECT count(*) FROM '+table)).rows[0].count);
+    f.state.work.state='DRAFT';
+    const template=f.state.docs.get(templateId);
+    f.state.docs.set(templateId,doc(templateId,{}));
+    await f.scan({runId:'unrelated-draft'});
+    assert.equal(await count(),0,'Unrelated schedules must not enter the CTA store');
+
+    f.state.docs.set(templateId,template);
+    now+=60_001;
+    assert.equal((await f.scan({runId:'supported-draft'})).status,'done');
+    assert.equal(await count(),1);
+
+    f.state.work.updateTime='2026-12-05T12:25:00.000Z';
+    delete f.state.work.scheduledTime;
+    await f.scan({runId:'schedule-removed'});
+    const source={courseId,courseWorkId,sourceVersion:'2026-12-05T12:26:00.000Z',templateIds:[templateId]};
+    assert.equal(await observed.lookup(source),null);
+
+    f.state.work.updateTime='2026-12-05T12:26:00.000Z';
+    f.state.work.scheduledTime='2026-12-05T19:30:00+07:00';
+    await f.scan({runId:'rescheduled'});
+    assert.equal(await observed.lookup({...source,sourceVersion:'2026-12-05T12:31:00.000Z'}),'2026-12-05T12:30:00.000Z');
+
+    now+=60_001;
+    f.state.work.updateTime='2026-12-05T12:27:00.000Z';
+    f.state.docs.set(templateId,doc(templateId,{}));
+    await f.scan({runId:'out-of-scope-again'});
+    assert.equal(await observed.lookup({...source,sourceVersion:'2026-12-05T12:31:00.000Z'}),null);
+  }finally{
+    await pool.close();
+  }
 });
 
 test('Observed draft schedule survives publication and stops at changed scope or conflicting snapshots',async()=>{

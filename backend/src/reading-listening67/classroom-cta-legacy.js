@@ -75,7 +75,16 @@ function linkFor(paragraph, url, offset, finish) {
   }
   requireLegacy(startIndex !== null && endIndex - startIndex === finish - offset, 'CTA_LEGACY_RANGE_INVALID');
   const range = { startIndex, endIndex, ...(paragraph.tabId ? { tabId: paragraph.tabId } : {}) };
-  return { range, url, correct, existing, request: { updateTextStyle: {
+  const following = paragraph.runs.find(run =>
+    run.startIndex <= endIndex && run.endIndex > endIndex && run.textRun?.content[endIndex - run.startIndex] === '\n');
+  // Google also changes the paragraph terminator's color when the link reaches the end of its text.
+  const terminator = following && { updateTextStyle: {
+    range: { ...range, startIndex: endIndex, endIndex: endIndex + 1 },
+    fields: 'foregroundColor',
+    textStyle: following.textRun.textStyle?.foregroundColor
+      ? { foregroundColor: following.textRun.textStyle.foregroundColor } : {},
+  } };
+  return { range, url, correct, existing, terminator, request: { updateTextStyle: {
     range, fields: styleKeys.join(','), textStyle: {
       link: { url }, underline: false, foregroundColor: { color: { rgbColor: { red: 1, green: 1, blue: 1 } } },
     },
@@ -99,36 +108,39 @@ function linksFor(paragraphs, url) {
 const normalizedCode = value => value?.text.normalize('NFKC').toLowerCase();
 
 function planOldLinks(paragraphs, event) {
-  const registrations = [], links = [], errors = [];
-  const codes = new Set(), skills = new Set();
-  let position = 0;
+  const candidates = [], registrations = [], links = [], errors = [];
+  const counts = new Map();
   for (const [index, cta] of paragraphs.entries()) {
     const label = ctaParagraphsEndingAt(paragraphs, index, legacyAnchor);
     if (!label.length) continue;
-    position++;
     const next = paragraphs[index + 1];
     const code = normalizedCode(next);
-    let skill;
-    if (/^67-reading-0[1-6]$/.test(code || '')) skill = 'reading';
-    if (/^67-listening-0[1-5]$/.test(code || '')) skill = 'listening';
-    if (!skill || next.tabId !== cta.tabId) errors.push('CTA_' + position + '_ASSIGNMENT_CODE_INVALID');
-    else if (codes.has(code)) errors.push('CTA_ASSIGNMENT_CODE_DUPLICATE_' + code.replaceAll('-', '_').toUpperCase());
-    else if (skills.has(skill)) errors.push('CTA_SKILL_DUPLICATE_' + skill.toUpperCase());
-    else {
+    const valid = /^67-(?:reading-0[1-6]|listening-0[1-5])$/.test(code || '') && next.tabId === cta.tabId;
+    candidates.push({ label, code, valid, tabId: cta.tabId });
+    if (valid) counts.set(code, (counts.get(code) ?? 0) + 1);
+  }
+  for (const [index, card] of candidates.entries()) {
+    const {label,code,valid,tabId}=card, position=index+1;
+    if (!valid) {
+      errors.push('CTA_' + position + '_ASSIGNMENT_CODE_INVALID');
+    } else if (counts.get(code) !== 1) {
+      const duplicate='CTA_ASSIGNMENT_CODE_DUPLICATE_' + code.replaceAll('-', '_').toUpperCase();
+      if (!errors.includes(duplicate)) errors.push(duplicate);
+    } else {
       const query = new URLSearchParams({ documentId: event.doc_id, assignmentCode: code });
+      const url = root + 'check-now.html?' + query;
       try {
-        links.push(...linksFor(label, root + 'check-now.html?' + query));
+        const planned = linksFor(label, url);
+        requireLegacy(planned.every(link => [...link.existing].every(href => href === url)), 'CTA_LEGACY_LINK_CONFLICT');
+        links.push(...planned);
+        registrations.push({ assignmentCode: code, ...(tabId ? { tabId } : {}) });
       } catch (error) {
         if (!['CTA_LEGACY_RANGE_INVALID', 'CTA_LEGACY_LINK_CONFLICT'].includes(error.code)) throw error;
         errors.push('CTA_' + position + (error.code.endsWith('LINK_CONFLICT') ? '_LINK_CONFLICT' : '_RANGE_INVALID'));
-        continue;
       }
-      registrations.push({ assignmentCode: code, ...(cta.tabId ? { tabId: cta.tabId } : {}) });
-      codes.add(code);
-      skills.add(skill);
     }
   }
-  return { links, registrations, errorCode: errors.join('|').slice(0, 200) };
+  return { links, registrations, errors };
 }
 
 function planPracticeLink(paragraphs, event, proof) {
@@ -228,20 +240,29 @@ export function createK67LegacyCta({ docs, register, practiceProof }) {
     requireLegacy(before?.documentId === event.doc_id && before.revisionId, 'CTA_LEGACY_DOC_IDENTITY_INVALID');
     const paragraphs = walkDocument(before);
     const hasPractice = paragraphs.some(p => practiceCodes.some(code => normalizedCode(p).includes(code)));
-    const special = hasPractice ? planPracticeLink(paragraphs, event, await practiceProof(event, context)) : null;
     const old = planOldLinks(paragraphs, event);
-    const links = [...(special ?? []), ...(old.errorCode ? [] : old.links)];
+    let special;
+    if (hasPractice) {
+      try { special = planPracticeLink(paragraphs, event, await practiceProof(event, context)); }
+      catch (error) {
+        if (!old.links.length || !/^READING(?:9|11)?_CTA_/.test(error.code || '')) throw error;
+        old.errors.push(error.code);
+      }
+    }
+    const errorCode = old.errors.join('|').slice(0, 200);
+    const links = [...(special ?? []), ...old.links];
     if (!links.length) return { documentId: event.doc_id,
-      ...(old.errorCode ? { status: 'review', errorCode: old.errorCode } : { status: 'not_applicable' }) };
+      ...(errorCode ? { status: 'review', errorCode } : { status: 'not_applicable' }) };
     const expected = canonicalSpans(before, links, false);
     await context.assertOwnership();
-    for (const destination of old.errorCode ? [] : old.registrations) {
+    for (const destination of old.registrations) {
       const result = await register(event, destination, context);
       requireLegacy(result?.ok === true && result.documentId === event.doc_id && result.unitId
         && result.assignmentCode === destination.assignmentCode && (result.tabId || '') === (destination.tabId || ''),
       'RL67_CTA_REGISTER_IDENTITY_MISMATCH');
     }
-    const requests = links.filter(link => !link.correct).map(link => link.request);
+    const requests = links.filter(link => !link.correct).flatMap(link =>
+      link.terminator ? [link.request, link.terminator] : [link.request]);
     let after = before;
     if (requests.length) {
       await context.assertOwnership();
@@ -253,7 +274,7 @@ export function createK67LegacyCta({ docs, register, practiceProof }) {
     requireLegacy(after?.documentId === event.doc_id && after.revisionId, 'CTA_LEGACY_READBACK_IDENTITY');
     requireLegacy(isDeepStrictEqual(expected, canonicalSpans(after, links, true)), 'CTA_LEGACY_CONTENT_OR_STYLE_CHANGED');
     return { documentId: event.doc_id,
-      ...(old.errorCode ? { status: 'review', errorCode: old.errorCode }
+      ...(errorCode ? { status: 'review', errorCode }
         : { status: 'verified', entryUrls: [...new Set(links.map(link => link.url))] }) };
   };
 }

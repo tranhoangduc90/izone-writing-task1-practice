@@ -41,19 +41,30 @@ function harness(rows, { changeOtherStyle = false, loseAck = false, personalProo
       writes.push(plan.requests.length);
       const content = current.tabs[0].documentTab.body.content;
       for (const request of plan.requests) {
-        const { range, textStyle } = request.updateTextStyle;
+        const { range, textStyle, fields } = request.updateTextStyle;
         assert.equal(range.tabId, 't.1');
-        const entry = content.find(row => row.paragraph.elements[0].startIndex === range.startIndex);
-        const [run] = entry.paragraph.elements;
-        const n = range.endIndex - range.startIndex;
-        entry.paragraph.elements = [
-          { startIndex: range.startIndex, endIndex: range.endIndex, textRun: {
-            content: run.textRun.content.slice(0, n), textStyle: { ...run.textRun.textStyle, ...textStyle },
-          } },
-          { startIndex: range.endIndex, endIndex: run.endIndex, textRun: {
-            content: run.textRun.content.slice(n), textStyle: run.textRun.textStyle,
-          } },
-        ];
+        const entry = content.find(row => row.paragraph.elements.some(run =>
+          run.startIndex <= range.startIndex && run.endIndex >= range.endIndex));
+        const [run] = entry.paragraph.elements.filter(run =>
+          run.startIndex <= range.startIndex && run.endIndex >= range.endIndex);
+        const text = run.textRun.content;
+        const from = range.startIndex - run.startIndex, to = range.endIndex - run.startIndex;
+        const style = { ...run.textRun.textStyle };
+        for (const field of fields.split(',')) {
+          if (Object.hasOwn(textStyle, field)) style[field] = textStyle[field];
+          else delete style[field];
+        }
+        const parts = [];
+        const part = (start, end, ownStyle) => {
+          if (end > start) parts.push({ startIndex: run.startIndex + start, endIndex: run.startIndex + end,
+            textRun: { content: text.slice(start, end), textStyle: ownStyle } });
+        };
+        part(0, from, run.textRun.textStyle);
+        part(from, to, style);
+        const trailing = textStyle.link && text[to] === '\n'
+          ? { ...run.textRun.textStyle, foregroundColor: style.foregroundColor } : run.textRun.textStyle;
+        part(to, text.length, trailing);
+        entry.paragraph.elements.splice(entry.paragraph.elements.indexOf(run), 1, ...parts);
       }
       if (changeOtherStyle) content.at(-1).paragraph.elements[0].textRun.textStyle.bold = false;
       current.revisionId = 'r' + (1 + writes.length);
@@ -75,21 +86,21 @@ function harness(rows, { changeOtherStyle = false, loseAck = false, personalProo
 test('giữ ba vùng đúng lớp và đúng bài, kiểm readback khi mất ACK và ghi 0 khi replay', async () => {
   const h = harness([practice, code, old, '67-reading-01', old, '67-listening-02', 'Văn bản ngoài CTA'], { loseAck: true });
   assert.equal((await h.adapter(event, context)).status, 'verified');
-  assert.deepEqual(h.writes, [3]);
+  assert.deepEqual(h.writes, [6]);
   assert.deepEqual([...h.units], ['67-reading-01', '67-listening-02']);
   const revision = h.current().revisionId;
   assert.equal((await h.adapter(event, context)).status, 'verified');
-  assert.deepEqual(h.writes, [3]);
+  assert.deepEqual(h.writes, [6]);
   assert.equal(h.current().revisionId, revision);
 });
 
-test('bài mã sai vào cần rà, không đăng ký một phần và không chạm Docs', async () => {
+test('bài mã sai cần đối soát và giữ nút còn lại đi tiếp', async () => {
   const h = harness([old, '67-reading-01', old, 'mã không hợp lệ']);
   assert.deepEqual(await h.adapter(event, context), {
     documentId, status: 'review', errorCode: 'CTA_2_ASSIGNMENT_CODE_INVALID',
   });
-  assert.deepEqual(h.writes, []);
-  assert.equal(h.units.size, 0);
+  assert.deepEqual(h.writes, [2]);
+  assert.deepEqual([...h.units], ['67-reading-01']);
 });
 
 test('đọc lại chặn cả thay đổi style ngoài CTA dù hyperlink hợp lệ', async () => {
@@ -103,12 +114,12 @@ test('Legacy K67 và proof Reading cùng nhận nhãn tách đoạn, đọc lạ
   const firstResult=await h.adapter(event,context);
   assert.equal(firstResult.status,'verified');
   assert.equal(firstResult.entryUrls.length,3);
-  assert.deepEqual(h.writes,[5]);
+  assert.deepEqual(h.writes,[10]);
   assert.deepEqual([...h.units],['67-reading-01','67-listening-02']);
   const revision=h.current().revisionId;
   const secondResult=await h.adapter(event,context);
   assert.deepEqual(secondResult,firstResult);
-  assert.deepEqual(h.writes,[5]);
+  assert.deepEqual(h.writes,[10]);
   assert.equal(h.current().revisionId,revision);
 });
 
@@ -160,4 +171,27 @@ test('reads a verified personal Reading CTA without registering or writing it ag
   const absent=harness([practice,code],{personalProof:proof});
   await assert.rejects(absent.adapter(event,context),{code:'READING_CTA_PERSONAL_NOT_READ_BACK'});
   assert.deepEqual(absent.writes,[]);
+});
+
+test('two Reading check-now cards and one Listening card use separate links',async()=>{
+  const h=harness([old,'67-reading-01',old,'67-reading-02',old,'67-listening-01','Giữ nguyên phần ngoài nút']);
+  const first=await h.adapter(event,context);
+  assert.equal(first.status,'verified');
+  assert.deepEqual(first.entryUrls.map(url=>new URL(url).searchParams.get('assignmentCode')),
+    ['67-reading-01','67-reading-02','67-listening-01']);
+  assert.deepEqual([...h.units],['67-reading-01','67-reading-02','67-listening-01']);
+  assert.deepEqual(await h.adapter(event,context),first);
+  assert.deepEqual(h.writes,[6]);
+});
+test('a duplicate and a different existing link leave unrelated cards usable',async()=>{
+  const h=harness([old,'67-reading-01',old,'67-reading-01',old,'67-reading-02',old,'67-listening-02']);
+  const conflicting=h.current().tabs[0].documentTab.body.content[4].paragraph.elements[0].textRun;
+  conflicting.textStyle.link={url:'https://example.test/existing'};
+  const outcome=await h.adapter(event,context);
+  assert.equal(outcome.status,'review');
+  assert.match(outcome.errorCode,/CTA_ASSIGNMENT_CODE_DUPLICATE_67_READING_01/);
+  assert.match(outcome.errorCode,/CTA_3_LINK_CONFLICT/);
+  assert.deepEqual([...h.units],['67-listening-02']);
+  assert.equal(conflicting.textStyle.link.url,'https://example.test/existing');
+  assert.deepEqual(h.writes,[2]);
 });

@@ -497,3 +497,61 @@ test('Reading and Listening practice keep pre-rollout Coursework on the check-on
   assert.deepEqual(calls.map(row=>row.input.classroomReleaseAt),[release,release]);
   assert.equal(events.filter(row=>row.readOnly&&row.writeDeferred==='before_rollout').length,2);
 });
+
+test('practice scope selects the exact card among two Reading and one Listening card',async()=>{
+  const f=fixture();
+  const first=codes.reading_practice;
+  const other='67-practice-reading_qa_second';
+  function appendCard(id){
+    const both=doc(id);
+    const second=doc(id,{reading_practice:other}).tabs[0].documentTab.body.content[0];
+    for(const row of second.table.tableRows)for(const cell of row.tableCells)
+      for(const paragraph of cell.content)for(const run of paragraph.paragraph.elements){
+        run.startIndex+=1000;
+        run.endIndex+=1000;
+      }
+    both.tabs[0].documentTab.body.content.push(second);
+    return both;
+  }
+  f.state.docs.set(templateId,appendCard(templateId));
+  f.state.docs.set(docId,appendCard(docId));
+  const registrations=[];
+  const reading=createPracticeCtaInventoryAdapter({name:'reading_practice',docs:f.docs,
+    async request(path,input){
+      assert.equal(path,'/api/admin/classroom-practice/assignment');
+      assert.ok([first,other].includes(input.code));
+      assert.equal(input.courseWorkId,courseWorkId);
+      assert.equal(input.classroomReleaseAt,release);
+      registrations.push(input.code);
+      return {...input,ok:true,status:'eligible',created:false,version:input.code+'-version',digest:'a'.repeat(64)};
+    }});
+  const scan=createAutomaticClassroomCtaScan({get:f.get,docs:f.docs,adapters:[reading,f.adapters[1]]});
+  const proof=await scan({runId:'practice-two-reading-one-listening'});
+  assert.deepEqual(registrations,[first,other]);
+  assert.equal(proof.status,'done');
+  assert.equal(proof.eligible,3);
+  assert.equal(proof.created,0);
+});
+
+test('a sibling of an unconfirmed same-product practice write cannot reserve a second destination',async()=>{
+  const other='67-practice-reading_qa_second';
+  const f=fixture();
+  f.state.docs.set(docId,doc(docId,{reading_practice:other}));
+  const template=doc(templateId,{reading_practice:other});
+  f.state.docs.set(templateId,template);
+  const adapter=createPracticeCtaInventoryAdapter({name:'reading_practice',docs:f.docs,readOnly:false,writeAllScopes:true,
+    pageBase:'https://example.test/reading-practice/',authorizeSource:async()=>({state:'unmapped'}),
+    lockDocument:(_id,fn)=>fn(),sharedWriter:{
+      current:async id=>{
+        assert.equal(id,docId);
+        return {product:'reading_practice',binding_id:'00000000-0000-4000-8000-000000000001',attempt:{sourceHash:'a'.repeat(64)}};
+      },
+      write:async()=>assert.fail('Sibling must wait for readback'),
+    },
+    request:async()=>assert.fail('Sibling must not reserve a binding'),
+  });
+  const event={doc_id:docId,classroom_course_id:courseId,coursework_id:courseWorkId,
+    submission_id:submissionId,student_id:googleUserId};
+  assert.deepEqual(await adapter.registerCopy(event,other,{templateDocumentId:templateId,version:other+'-version'}, {readClassroom:f.get,accountIndex:0}),
+    {documentId:docId,status:'pending'});
+});

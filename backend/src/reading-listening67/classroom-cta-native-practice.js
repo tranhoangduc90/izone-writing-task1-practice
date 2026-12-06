@@ -1,5 +1,5 @@
 import { locateReading67Homework,planReading67HomeworkWrite } from './web-homework-docs.js';
-import { practiceBoundaryDigest } from './classroom-practice-boundary.js';
+import { practiceBoundaryDigest,practiceSourceHash } from './classroom-practice-boundary.js';
 
 const contracts={
   reading_practice:{
@@ -37,8 +37,9 @@ function *markers(tabs,pattern) {
   }
 }
 
-function locate(document,contract) {
-  const matches=[...markers(document?.tabs,contract.code)];
+function locate(document,contract,expected) {
+  const matches=[...markers(document?.tabs,contract.code)]
+    .filter(marker=>expected===undefined || marker.code===expected);
   if(!matches.length)return null;
   if(matches.length!==1 || !matches[0].tabId || !document.documentId)
     fail('CTA_PRACTICE_CODE_AMBIGUOUS');
@@ -114,7 +115,7 @@ export function createPracticeCtaInventoryAdapter({name,request,docs,fallbackDoc
       const doc=await readWithFallback(reader=>reader.read(id),accountIndex);
       if(doc===null)continue;
       if(doc?.documentId!==id)fail('CTA_PRACTICE_SOURCE_CHANGED');
-      if(locate(doc,contract)?.code===code)found.push(id);
+      if(locate(doc,contract,code))found.push(id);
     }
     if(found.length!==1)fail('CTA_PRACTICE_TEMPLATE_INVALID');
     return found[0];
@@ -154,11 +155,11 @@ export function createPracticeCtaInventoryAdapter({name,request,docs,fallbackDoc
         file.owners?.length!==1||file.owners[0].emailAddress?.toLowerCase()!==email)
         fail('CTA_PRACTICE_COPY_OWNER_CHANGED');
       const document=await reader.read(documentId);
-      const target=locate(document,contract);
+      const target=locate(document,contract,code);
       if(document?.documentId!==documentId||target?.code!==code)fail('CTA_PRACTICE_CODE_MISMATCH');
       for(const otherId of attachments.filter(id=>id!==documentId&&!templates.includes(id))) {
         const other=await reader.read(otherId);
-        if(other!==null&&(other?.documentId!==otherId||locate(other,contract)?.code===code))
+        if(other!==null&&(other?.documentId!==otherId||locate(other,contract,code)))
           fail('CTA_PRACTICE_COPY_AMBIGUOUS');
       }
       return {document,target};
@@ -182,14 +183,21 @@ export function createPracticeCtaInventoryAdapter({name,request,docs,fallbackDoc
       googleUserId:event.student_id,submissionId:event.submission_id};
     const route='/api/admin/classroom-practice/copy';
     const fields=['documentId','tabId','code','courseId','courseWorkId','version','submissionId'];
+    function entryUrl(bindingId){
+      const url=new URL(page);
+      url.searchParams.set('lesson',code);
+      url.hash='classroom='+bindingId;
+      return url.href;
+    }
+    if(previous&&previous.attempt?.sourceHash!==practiceSourceHash(name,previous.binding_id,input,entryUrl(previous.binding_id))){
+      if(previous.attempt?.assignmentCode===code)fail('CTA_PRACTICE_WRITE_ATTEMPT_TARGET_CHANGED');
+      return {documentId,status:'pending'};
+    }
     function checked(receipt){
       if(receipt?.ok!==true||fields.some(field=>receipt[field]!==input[field])||
         !['reserved','verified'].includes(receipt.status)||!/^[0-9a-f-]{36}$/i.test(receipt.bindingId||''))
         fail('CTA_PRACTICE_COPY_RECEIPT_INVALID');
-      const expected=new URL(page);
-      expected.searchParams.set('lesson',code);
-      expected.hash='classroom='+receipt.bindingId;
-      if(receipt.entryUrl!==expected.href)fail('CTA_PRACTICE_COPY_RECEIPT_INVALID');
+      if(receipt.entryUrl!==entryUrl(receipt.bindingId))fail('CTA_PRACTICE_COPY_RECEIPT_INVALID');
       return receipt;
     }
     const binding={document_id:documentId,tab_id:tabId,code,sourceMode:'classroom_homework'};
@@ -255,6 +263,7 @@ export function createPracticeCtaInventoryAdapter({name,request,docs,fallbackDoc
   return {
     name,readOnly,writeNotBefore,scopes,excludedCourseIds,observesSchedules:true,
     findCode:document=>locate(document,contract)?.code??null,
+    findCodes:document=>[...new Set([...markers(document?.tabs,contract.code)].map(marker=>marker.code))],
     accepts:code=>contract.code.test(code),
     async registerAssignment({courseId,courseWorkId,assignmentCode,templateDocumentId,sourceVersion,course,readClassroom,accountIndex,readOnly:checkOnly=readOnly}) {
       const {work,templates}=await coursework(readClassroom,courseId,courseWorkId);

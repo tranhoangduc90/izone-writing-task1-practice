@@ -21,8 +21,12 @@ async function readTemplate(docs, id) {
 }
 
 function productScope(adapter) {
-  const {name, findCode, registerAssignment, registerCopy, inspectCopy, readOnly = true, scopes = [], excludedCourseIds = []} = adapter;
+  const {name, findCode, registerAssignment, registerCopy, inspectCopy, readOnly = true, writeNotBefore, scopes = [], excludedCourseIds = []} = adapter;
   const invalid = adapter.invalidScope || 'CTA_AUTOMATIC_SCOPE_INVALID';
+  const writeNotBeforeMs = typeof writeNotBefore === 'string' ? Date.parse(writeNotBefore) : NaN;
+  if (writeNotBefore !== undefined &&
+      (!Number.isFinite(writeNotBeforeMs) || new Date(writeNotBeforeMs).toISOString() !== writeNotBefore))
+    throw Error(invalid);
   if (!name || ![findCode, registerAssignment].every(fn => typeof fn === 'function') ||
       (!readOnly && typeof registerCopy !== 'function') || (inspectCopy !== undefined && typeof inspectCopy !== 'function') ||
       typeof readOnly !== 'boolean' || !Array.isArray(scopes) || !Array.isArray(excludedCourseIds) ||
@@ -34,7 +38,7 @@ function productScope(adapter) {
     if (!wanted.has(scope.courseId)) wanted.set(scope.courseId, new Set());
     wanted.get(scope.courseId).add(scope.courseWorkId);
   }
-  return {...adapter, readOnly,
+  return {...adapter, readOnly, writeNotBeforeMs,
     includes(courseId, workId) {
       if (excluded.has(courseId)) return false;
       return !wanted.size || (wanted.has(courseId) && (!workId || wanted.get(courseId).has(workId)));
@@ -251,11 +255,14 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
         let native;
         for (const product of products.filter(adapter => adapter.includes(courseId,courseworkId))) {
           const logScope = {...scope,product:product.name,accountIndex};
-          const readOnly = product.readOnly;
+          const beforeRollout = Number.isFinite(product.writeNotBeforeMs) &&
+            !(Date.parse(sourceVersion) >= product.writeNotBeforeMs);
+          const readOnly = product.readOnly || beforeRollout;
           try {
             const match = await templateMatches(templateIds,product,item,selectedReader);
             if (!match) continue;
             logScope.assignmentCode=match.code;
+            if (!product.readOnly && beforeRollout) logScope.writeDeferred = 'before_rollout';
             logScope.templateAccountIndex=match.templateAccountIndex;
             result.assignments++;
             const receipt = await product.registerAssignment({...scope,sourceVersion,readOnly,

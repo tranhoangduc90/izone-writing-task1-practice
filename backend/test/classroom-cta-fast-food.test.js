@@ -386,3 +386,52 @@ test('Speaking canary writes only after registration and requires the matching n
   destination='wrong-copy';
   await assert.rejects(adapter.registerCopy(event,assignmentCode,registered),{code:'SPEAKING_CLASSROOM_COPY_RECEIPT_INVALID'});
 });
+
+
+test('Speaking and native homework inspect personal Docs of historical Coursework with writes enabled', async () => {
+  const cases = [
+    ['speaking_homework','67-speaking-ly_do_hanh_vi'],
+    ['reading_homework','67-reading-homework-butterflies-britain-tfng'],
+    ['listening_homework','67-listening-horton-castle'],
+  ];
+  for (const [name,assignmentCode] of cases) {
+    const f=fixture(), calls=[], events=[];
+    const version='a'.repeat(64);
+    f.makeCopy();
+    const boundary={readOnly:false,writeAllScopes:true,writeNotBefore:'2026-12-05T06:00:00.001Z'};
+    const request=async(path,input)=>{
+      calls.push({path,input});
+      if(name==='speaking_homework') {
+        assert.equal(input.checkOnly,true);
+        if(path.endsWith('/assignment'))
+          return {ok:true,result:{courseId,courseWorkId,assignmentCode,templateDocumentId:template,
+            sourceVersion,version,className,created:false,status:'eligible'}};
+        assert.ok(path.endsWith('/copy/check'));
+        return {ok:true,result:{documentId:copy,assignmentCode,version,tabId:'t.0',revisionId:'copy-revision',status:'eligible'}};
+      }
+      assert.equal(input.check_only,true);
+      if(path.endsWith('/classroom-assignment'))
+        return {ok:true,className,courseId,courseWorkId,code:assignmentCode,version,templateDocumentId:template,
+          status:'eligible',created:false};
+      return {ok:true,status:'eligible',documentId:copy,assignmentCode,version};
+    };
+    const lesson=name==='reading_homework'?{code:assignmentCode,route:'/lesson12'}:{code:assignmentCode};
+    const adapter=name==='speaking_homework'?createSpeakingCtaInventoryAdapter({...boundary,request}):
+      createNativeHomeworkCtaAdapter({name,request,settings:{...boundary,lessons:[lesson]}});
+    const docs={async read(id) {
+      const doc=await f.docs.read(id);
+      doc.body.content[0].paragraph.elements[0].textRun.content=assignmentCode+'\n';
+      if(name==='listening_homework')doc.body.content.push({
+        paragraph:{elements:[{textRun:{content:'NHẤN VÀO ĐÂY ĐỂ LUYỆN TẬP LISTENING\n'}}]},
+      });
+      return doc;
+    }};
+    const scan=createAutomaticClassroomCtaScan({...f,docs,adapters:[adapter],log:event=>events.push(event)});
+    const result=await scan({runId:'existing-homework'});
+    assert.equal(result.status,'done',name+': '+JSON.stringify(calls));
+    assert.equal(result.eligible,1,name+" "+JSON.stringify(events));
+    assert.equal(result.created,0);
+    assert.equal(calls.length,2);
+    assert.ok(events.some(row=>row.product===name&&row.readOnly&&row.writeDeferred==='before_rollout'));
+  }
+});

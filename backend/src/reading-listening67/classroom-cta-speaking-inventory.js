@@ -8,18 +8,18 @@ function check(condition, code) {
   if (!condition) throw Object.assign(Error(code), {code});
 }
 
-export function createSpeakingCtaInventoryAdapter({ request, scopes = [], excludedCourseIds = [], readOnly = true, writeAllScopes = false }) {
+export function createSpeakingCtaInventoryAdapter({ request, scopes = [], excludedCourseIds = [], readOnly = true, writeAllScopes = false, writeNotBefore }) {
   check(readOnly === true || scopes.length || writeAllScopes === true, 'SPEAKING_CLASSROOM_WRITE_SCOPE_REQUIRED');
   check(typeof request === 'function', 'SPEAKING_CLASSROOM_READ_CONFIGURATION_INVALID');
   return {
-    name: 'speaking_homework', readOnly, scopes, excludedCourseIds,
+    name: 'speaking_homework', readOnly, writeNotBefore, scopes, excludedCourseIds,
     findCode: findK67SpeakingCode,
     accepts: code => speakingCode.test(code),
-    async registerAssignment({ courseId, courseWorkId, assignmentCode, templateDocumentId, sourceVersion }) {
+    async registerAssignment({ courseId, courseWorkId, assignmentCode, templateDocumentId, sourceVersion, readOnly: checkOnly = readOnly }) {
       const { ok, result } = await request(prefix + 'assignment', {
-        courseId, courseWorkId, assignmentCode, templateDocumentId, sourceVersion, checkOnly: readOnly,
+        courseId, courseWorkId, assignmentCode, templateDocumentId, sourceVersion, checkOnly,
       });
-      check(ok === true && (readOnly ? ['eligible','registered'].includes(result?.status) && result.created === false : result?.status === 'registered') &&
+      check(ok === true && (checkOnly ? ['eligible','registered'].includes(result?.status) && result.created === false : result?.status === 'registered') &&
         result.courseId === courseId && result.courseWorkId === courseWorkId && result.assignmentCode === assignmentCode &&
         result.templateDocumentId === templateDocumentId && digest.test(result.version) &&
         (result.status === 'registered' || result.sourceVersion === sourceVersion),

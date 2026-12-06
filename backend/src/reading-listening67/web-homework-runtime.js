@@ -122,7 +122,10 @@ export async function createReading67HomeworkRuntime({config,db,content,identity
  async function tick(){if(stopped)return;running=homework.once();try{await running;}catch(error){console.error(JSON.stringify({event:'reading67_homework_error',code:error.code||'DOC_RETRY'}));}finally{running=null;if(!stopped)timer=setTimeout(tick,500);}}
  const registerClassroomCopy=classroomHomework&&async function registerClassroomCopy(event){
   const {target,scope}=await classroomHomework.bindCopy(event,homework.register);
-  if(event.check_only)return {documentId:target.documentId,assignmentCode:metadata.code,version:metadata.version,status:'eligible'};
+  if(event.check_only){
+   await homework.inspectClassroomCta(scope,target);
+   return {documentId:target.documentId,assignmentCode:metadata.code,version:metadata.version,status:'eligible'};
+  }
   const receipt=await waitForReading67Cta({scope,event,tabId:target.tabId,homework,metadata,docs:classroomDocs,planWrite});
   return {...receipt,version:metadata.version};
  };

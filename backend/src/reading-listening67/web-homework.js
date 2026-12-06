@@ -74,13 +74,20 @@ export function createReading67Homework({db,metadata,pageBase,owner,docs,managed
   return append(tx,b,'submitted:'+draft.run_no+':'+attemptId,'status',await state(tx,s,b));
  }
  async function outcome(tx,s,jobId){const b=await ensure(tx,s);return append(tx,b,'outcome:'+jobId,'status',await state(tx,s,b));}
+ function planCta(document,s,target){
+  return planWrite(document,{document_id:target.documentId,tab_id:target.tabId,code:s.code,sourceMode:target.sourceMode},
+   {kind:'cta',payload:{url:entryFor(s,target)}});
+ }
+ async function inspectClassroomCta(s,target){
+  planCta(await classroomDocs.read(target.documentId),s,target);
+ }
  async function register(s,target,{documentGuard}={}){
   await ownerEntry?.refresh?.();
   if(target.classId!==s.courseId||target.studentRef!==s.ownerId||target.code!==s.code||target.version!==s.version)fail('DOC_IDENTITY_MISMATCH');
   const verified=await owner.verify(target);
   const reader=verified.sourceMode==='classroom_homework'?classroomDocs:docs;
   const document=await reader.read(verified.documentId);documentGuard?.(document);
-  const ctaPlan=planWrite(document,{document_id:verified.documentId,tab_id:verified.tabId,code:s.code,sourceMode:verified.sourceMode},{kind:'cta',payload:{url:entryFor(s,verified)}});
+  const ctaPlan=planCta(document,s,verified);
   await db.transaction(async tx=>{
    const b=await ensure(tx,s);
    const pinned=['classId','studentRef','code','version','courseId','courseWorkId','submissionId','documentId','tabId'];
@@ -176,5 +183,5 @@ export function createReading67Homework({db,metadata,pageBase,owner,docs,managed
   });
  }
  async function practiceChanged(tx,s,id,outcome){const b=await ensure(tx,s);return append(tx,b,'practice:'+id+':'+outcome.status,'status',await state(tx,s,b));}
- return {entryUrl,teacherUrl,start,submitted,outcome,register,status,once,previewStatus,refreshStatus,practiceChanged};
+ return {entryUrl,teacherUrl,start,submitted,outcome,register,inspectClassroomCta,status,once,previewStatus,refreshStatus,practiceChanged};
 }

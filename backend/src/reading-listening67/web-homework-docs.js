@@ -168,6 +168,8 @@ export function planReading67HomeworkWrite(document,binding,job,contract={}){
   }
   const existingLinks=new Set(fragments.flatMap(({chars})=>chars.map(({style})=>style.link?.url).filter(Boolean)));
   if(existingLinks.size>1)fail('DOC_CTA_PAIR_INVALID');
+  if(binding.sourceMode==='classroom_homework'&&[...existingLinks].some(url=>url!==job.payload.url))
+   fail('DOC_CTA_LINK_EXISTS');
   const isCurrent=({style})=>{
    const rgb=style.foregroundColor?.color?.rgbColor;
    return style.link?.url===job.payload.url&&style.underline!==true&&rgb?.red===1&&rgb?.green===1&&rgb?.blue===1;

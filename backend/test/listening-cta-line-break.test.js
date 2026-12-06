@@ -72,6 +72,28 @@ test('Hai phần nhãn trỏ hai URL khác nhau phải dừng trước khi gắn
   assert.throws(() => planReading67HomeworkWrite(doc, binding, cta, DOC_CONTRACT), { code: 'DOC_CTA_PAIR_INVALID' });
 });
 
+test('Existing confirmation link is preserved by Classroom Homework without changing legacy link handling', async () => {
+  const confirmation = 'https://fixture.test/classroom-confirmation/#00000000-0000-4000-8000-000000000001';
+  const document = fixture({ links: [confirmation, confirmation] });
+  const classroom = { ...binding, sourceMode: 'classroom_homework' };
+  const plan = doc => planReading67HomeworkWrite(doc, classroom, cta, DOC_CONTRACT);
+  assert.throws(() => plan(document), { code: 'DOC_CTA_LINK_EXISTS' });
+  assert.ok(plan(fixture()).requests.some(request => request.updateTextStyle.textStyle.link?.url === target));
+  assert.deepEqual(plan(fixture({ links: [target, target] })).requests, []);
+  assert.ok(planReading67HomeworkWrite(document, binding, cta, DOC_CONTRACT).requests.length > 0);
+
+  const homework = createReading67Homework({
+    db: { query: () => assert.fail('Read-only inspection must not access storage') },
+    metadata: { code, version: 'fixture-v1' },
+    pageBase: 'https://fixture.test/listening-horton/',
+    docs: { read: async id => { assert.equal(id, documentId); return document; } },
+    planWrite: (doc, row, job) => planReading67HomeworkWrite(doc, row, job, DOC_CONTRACT),
+  });
+  const scope = { code, version: 'fixture-v1' };
+  const targetCopy = { documentId, tabId: classroom.tab_id, sourceMode: classroom.sourceMode };
+  await assert.rejects(() => homework.inspectClassroomCta(scope, targetCopy), { code: 'DOC_CTA_LINK_EXISTS' });
+});
+
 test('Horton Castle qua scanner, xác minh Classroom, worker Docs, đọc lại và HTTP mở đúng chủ', async t => {
   const db = new PGlite();
   t.after(() => db.close());

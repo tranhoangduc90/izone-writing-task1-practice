@@ -336,3 +336,57 @@ for (const listening of [false,true]) {
     assert.equal(await homework.once(),false);
   });
 }
+
+test('Classroom Homework read-only mode proves the source and refuses both writes before accessing it',async()=>{
+  const target={courseId:'431',courseWorkId:'987',code:'67-reading-pilot',version:'v1',documentId:'fixture-document'};
+  const scope={code:target.code,version:target.version,ownerId:'qa',courseId:'classroom-431'};
+  const calls=[];
+  const service=createClassroomHomework({readOnly:true,metadata:{},db:{
+    async query(sql){
+      assert.ok(sql.startsWith('SELECT '));
+      calls.push('select');
+      return {rows:[]};
+    },
+  },source:{
+    async inspectAssignment(){calls.push('assignment');return target;},
+    async attest(){calls.push('copy');return {target,scope};},
+  }});
+  const register=()=>assert.fail('read-only copy must not reserve a binding');
+  for(const run of [()=>service.registerAssignment({}),()=>service.bindCopy({},register)]){
+    await assert.rejects(run,e=>e.code==='CLASSROOM_HOMEWORK_REGISTRATION_DISABLED'&&e.status===503);
+  }
+  assert.deepEqual(calls,[]);
+  assert.deepEqual(await service.registerAssignment({check_only:true}),{status:'eligible',created:false,...target});
+  assert.deepEqual(await service.bindCopy({check_only:true},register),{target,scope});
+  assert.deepEqual(calls,['assignment','select','copy','select','select']);
+});
+
+test('Classroom Homework canary allows writes only for the exact course and Coursework',async()=>{
+  const target={courseId:'431',courseWorkId:'987',code:'67-reading-pilot',version:'v1',documentId:'fixture-document'};
+  const scope={code:target.code,version:target.version,ownerId:'qa',courseId:'classroom-431'};
+  const calls=[];
+  const source={async inspectAssignment(){calls.push('assignment');return target;},
+    async attest(){calls.push('copy');return {target,scope};}};
+  let inserted=false;
+  const db={async query(sql){
+    if(sql.startsWith('INSERT ')){inserted=true;calls.push('insert');return {rows:[{}]};}
+    if(sql.startsWith('SELECT content_version'))return {rows:inserted?[{content_version:target.version}]:[]};
+    return {rows:[]};
+  }};
+  assert.throws(()=>createClassroomHomework({writeScopes:[{courseId:431,courseWorkId:'987'}]}),
+    /CLASSROOM_HOMEWORK_WRITE_SCOPES_INVALID/);
+  const service=createClassroomHomework({db,source,metadata:{},writeScopes:[{courseId:'431',courseWorkId:'987'}]});
+  const register=()=>calls.push('bind');
+  const matched={classroom_course_id:'431',coursework_id:'987'};
+  for(const event of [{...matched,classroom_course_id:'432'},{...matched,coursework_id:'988'}]){
+    for(const run of [()=>service.registerAssignment(event),()=>service.bindCopy(event,register)])
+      await assert.rejects(run,error=>error.code==='CLASSROOM_HOMEWORK_SCOPE_NOT_ENABLED'&&error.status===403);
+  }
+  assert.deepEqual(calls,[]);
+  const readonly=await service.registerAssignment({...matched,coursework_id:'988',check_only:true});
+  assert.equal(readonly.status,'eligible');
+  const assignment=await service.registerAssignment(matched);
+  assert.equal(assignment.created,true);
+  await service.bindCopy(matched,register);
+  assert.deepEqual(calls,['assignment','assignment','insert','copy','bind']);
+});

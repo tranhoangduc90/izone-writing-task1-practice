@@ -14,7 +14,32 @@ const sessionTable = 'reading_listening67.web_classroom_homework_session';
 const bindingTable = 'reading_listening67.web_homework_binding';
 const jobTable = 'reading_listening67.web_homework_job';
 
-export function createClassroomHomework({db, source, metadata, verifyGoogle, clock = Date.now, log = () => {}}) {
+export async function readClassroomHomeworkObservationSessions(db, hashes, now) {
+  if (!hashes.length) return [];
+  const {rows} = await db.query(
+    `SELECT 'classroom' AS kind, s.token_hash AS hash,
+       jsonb_build_object('bindingId', s.binding_id, 'target', b.target) AS value
+     FROM ${sessionTable} s JOIN ${bindingTable} b ON b.id=s.binding_id
+     WHERE s.token_hash=ANY($1::text[]) AND s.expires_at>$2::timestamptz
+       AND ${scopedBinding} AND EXISTS(SELECT 1 FROM ${jobTable} j WHERE ${verifiedJob})`,
+    [hashes, now],
+  );
+  return rows;
+}
+
+export function createClassroomHomework({db, source, metadata, verifyGoogle, readOnly = false, writeScopes, clock = Date.now, log = () => {}}) {
+  if (typeof readOnly !== 'boolean') throw Error('CLASSROOM_HOMEWORK_READ_ONLY_INVALID');
+  const validClassroomId = value => typeof value === 'string' && /^[1-9][0-9]{0,19}$/.test(value);
+  if (writeScopes !== undefined && (!Array.isArray(writeScopes) || writeScopes.some(scope =>
+    !validClassroomId(scope?.courseId) || !validClassroomId(scope?.courseWorkId))))
+    throw Error('CLASSROOM_HOMEWORK_WRITE_SCOPES_INVALID');
+  const allowed = writeScopes && new Set(writeScopes.map(({courseId, courseWorkId}) => `${courseId}/${courseWorkId}`));
+  function requireWritePermission(event) {
+    if (event.check_only === true) return;
+    if (readOnly) fail('CLASSROOM_HOMEWORK_REGISTRATION_DISABLED', 503);
+    if (allowed && !allowed.has(`${event.classroom_course_id}/${event.coursework_id}`))
+      fail('CLASSROOM_HOMEWORK_SCOPE_NOT_ENABLED', 403);
+  }
   async function registration(target) {
     const {rows} = await db.query(
       'SELECT content_version,template_document_id FROM ' + assignmentTable +
@@ -28,6 +53,7 @@ export function createClassroomHomework({db, source, metadata, verifyGoogle, clo
   }
 
   async function registerAssignment(event) {
+    requireWritePermission(event);
     const candidate = await source.inspectAssignment(event);
     if (await registration(candidate)) return {status: 'registered', created: false, ...candidate};
     if (event.check_only) return {status: 'eligible', created: false, ...candidate};
@@ -52,6 +78,7 @@ export function createClassroomHomework({db, source, metadata, verifyGoogle, clo
   }
 
   async function bindCopy(event, register) {
+    requireWritePermission(event);
     const {target, scope} = await source.attest(event);
     if (!await registration(target) && !event.check_only) fail('DOC_TARGET_CHANGED');
     const existing = await db.query(
@@ -140,13 +167,39 @@ export function createClassroomHomework({db, source, metadata, verifyGoogle, clo
     return {ownerId: target.studentRef, courseId: target.classId, erpId: null, classroomHomework: true};
   }
 
+  function observe(request, documentId, identity) {
+    const token = bearer(request);
+    if (!token || !validDocId(documentId) || identity?.classroomHomework !== true) fail('WEB_UNAUTHORIZED', 401);
+    const hash = sha256(token);
+    function current(row) {
+      const target = row?.target;
+      if (!row?.bindingId || target?.documentId !== documentId || target.code !== metadata.code ||
+          target.version !== metadata.version || target.studentRef !== identity.ownerId ||
+          target.classId !== identity.courseId) fail('WEB_UNAUTHORIZED', 401);
+      return target;
+    }
+    return {
+      kind: 'classroom', hash, key: 'classroom:' + hash,
+      async verify(row) {
+        const target = current(row);
+        await source.assertTargetAuthority(target);
+        return {bindingId: row.bindingId, targetDigest: sha256(JSON.stringify(target))};
+      },
+      assertCurrent(row, verified) {
+        const target = current(row);
+        if (row.bindingId !== verified.bindingId || sha256(JSON.stringify(target)) !== verified.targetDigest)
+          fail('WEB_UNAUTHORIZED', 401);
+      },
+    };
+  }
+
   async function logout(request) {
     const token = bearer(request);
     if (token) await db.query('DELETE FROM ' + sessionTable + ' WHERE token_hash=$1', [sha256(token)]);
   }
 
   return {
-    registerAssignment, bindCopy, entry, challenge, login, authenticate, logout,
+    registerAssignment, bindCopy, entry, challenge, login, authenticate, observe, logout,
     isScope: isClassroomHomeworkScope,
     async verify(target) { return requireRegistration((await source.verify(target)).target); },
     url(base, target) {

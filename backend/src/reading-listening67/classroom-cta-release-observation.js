@@ -37,5 +37,15 @@ export function createClassroomReleaseObservation({pool}) {
     return iso(observed.scheduled_at);
   }
 
-  return {capture,clearIfObserved,lookup};
+  async function recentlyReleasedCourses(now) {
+    const past = new Date(now - 20 * 60_000).toISOString();
+    const through = new Date(now).toISOString();
+    const {rows} = await pool.query(
+      'SELECT DISTINCT course_id FROM reading_listening67.cta_classroom_release_observation '+
+      'WHERE NOT source_conflict AND scheduled_at > $1 AND scheduled_at <= $2 ORDER BY course_id',
+      [past, through]);
+    return rows.map(row => row.course_id);
+  }
+
+  return {capture,clearIfObserved,lookup,recentlyReleasedCourses};
 }

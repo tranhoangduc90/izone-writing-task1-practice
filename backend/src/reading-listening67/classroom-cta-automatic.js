@@ -69,7 +69,7 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
     discover: createClassroomCtaDiscovery({ get: accountGet }),
   }));
   const offset = new Map(), latestCoursework = new Map(), templates = new Map(), copyOffsets = new Map();
-  let lastCourseId, lastScheduleCourseId;
+  let lastCourseId, lastScheduleCourseId, lastPriorityScheduleCourseId;
   let knownCourses;
   let lastVisitWasRetry = false;
   const newCourses = new Set(), interruptedCourses = new Map();
@@ -242,7 +242,21 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
     const scoped = rotation.filter(course => scopedCourses.has(course.courseId))
       .slice(0, Math.min(priorityLimit, Math.max(1, Math.floor(maxCourses / 4))));
     const recentlyAdded = [...newCourses].flatMap(courseId => managed.has(courseId) ? [managed.get(courseId)] : []);
-    const priority = [...new Set([...scoped, ...recentlyAdded])].slice(0, priorityLimit);
+    let dueCourse;
+    if (priorityLimit && maxScheduleCourses && scheduleObservers.length && !result.rateLimited &&
+        typeof classroomSchedules.recentlyReleasedCourses === 'function') {
+      try {
+        const due = (await classroomSchedules.recentlyReleasedCourses(clock()))
+          .filter(courseId => managed.has(courseId) && scheduleObservers.some(product => product.includes(courseId)));
+        const previous = due.indexOf(lastPriorityScheduleCourseId);
+        const next = due[(previous + 1) % due.length];
+        dueCourse = managed.get(next);
+      } catch (error) {
+        result.status = 'partial';
+        emit('automatic_classroom_schedule_priority', runId, {errorCode:errorCode(error)});
+      }
+    }
+    const priority = [...new Set([...scoped, dueCourse, ...recentlyAdded].filter(Boolean))].slice(0, priorityLimit);
     const retry = courses.length
       ? managed.get([...interruptedCourses.keys()].find(courseId => managed.has(courseId)))
       : undefined;
@@ -254,6 +268,7 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
     const resume = retry ? (ordinary ? [ordinary, retry] : [retry]) : [];
     const selectedCourses = [...new Set([...resume, ...priority, ...rotation])].slice(0, maxCourses);
     scan: for (const course of result.rateLimited ? [] : selectedCourses) {
+      if (course === dueCourse) lastPriorityScheduleCourseId = course.courseId;
       lastVisitWasRetry = course === retry;
       const interruptedAssignment = interruptedCourses.get(course.courseId);
       interruptedCourses.delete(course.courseId);

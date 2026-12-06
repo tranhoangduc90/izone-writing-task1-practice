@@ -12,7 +12,7 @@ const draft = (id, schedule) => ({
   materials:[{driveFile:{shareMode:'STUDENT_COPY',driveFile:{id:'scheduled_template_'+id}}}],
 });
 
-function fixture({maxScheduleCourses, courses, problem, fallback = false, pending = new Map()}) {
+function fixture({maxScheduleCourses, courses, problem, released, maxCourses = 1, fallback = false, pending = new Map()}) {
   const reads = [], saved = [], cleared = [], calls = [];
   const request = account => async (path, params) => {
     if (path === 'courses') return {courses:courses.map(course)};
@@ -27,6 +27,7 @@ function fixture({maxScheduleCourses, courses, problem, fallback = false, pendin
   const observer = {
     async capture(value) { saved.push(value); },
     async clearIfObserved(value) { cleared.push(value); },
+    ...(released ? {recentlyReleasedCourses:released} : {}),
   };
   const docs = {async read(documentId){return {documentId,body:{content:[]}};}};
   const scanner = createAutomaticClassroomCtaScan({
@@ -35,7 +36,7 @@ function fixture({maxScheduleCourses, courses, problem, fallback = false, pendin
       name:'reading_practice',observesSchedules:true,readOnly:true,findCode:() => marker,
       async registerAssignment() { assert.fail('Reading a DRAFT cannot register an assignment'); },
     }],
-    maxCourses:1,maxAssignments:1,maxCopies:1,maxScheduleCourses,
+    maxCourses,maxAssignments:1,maxCopies:1,maxScheduleCourses,
     classroomSchedules:observer,log:event=>calls.push(event),clock:()=>0,
   });
   return {scanner,reads,saved,cleared,calls};
@@ -84,4 +85,22 @@ test('the default retains the co-located schedule read and a zero-cost configura
   await f.scanner({runId:'existing-mode'});
   assert.deepEqual(f.reads.map(item=>[item.courseId,item.isDraft]),[['1000',false],['1000',true]]);
   assert.deepEqual(f.saved.map(item=>item.courseId),['1000']);
+});
+
+test('released classes take turns while ordinary publication keeps moving', async () => {
+  const courses = Array.from({length:24},(_,i)=>String(1000+i));
+  const f = fixture({courses,maxCourses:4,maxScheduleCourses:8,released:async()=>['1022','1023','2000']});
+  await f.scanner({runId:'released-1'});
+  await f.scanner({runId:'released-2'});
+  assert.deepEqual(f.reads.filter(item=>!item.isDraft).map(item=>item.courseId),
+    ['1022','1000','1001','1002','1023','1003','1004','1005']);
+});
+
+test('failure to read due classes leaves the ordinary publication rotation available', async () => {
+  const f = fixture({courses:['1000','1001','1002','1003','1004'],maxCourses:4,maxScheduleCourses:3,
+    released:async()=>{throw Object.assign(Error('mock database failure'),{code:'MOCK_RELEASE_LOOKUP'});}});
+  const result = await f.scanner({runId:'released-lookup-failure'});
+  assert.equal(result.status,'partial');
+  assert.deepEqual(f.reads.filter(item=>!item.isDraft).map(item=>item.courseId),['1000','1001','1002','1003']);
+  assert.ok(f.calls.some(event=>event.stage==='automatic_classroom_schedule_priority'&&event.errorCode==='MOCK_RELEASE_LOOKUP'));
 });

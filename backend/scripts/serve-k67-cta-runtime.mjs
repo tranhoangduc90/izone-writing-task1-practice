@@ -33,6 +33,13 @@ if (!['127.0.0.1', '0.0.0.0'].includes(config.listenHost) || !Number.isInteger(c
   || (config.autoEnroll !== undefined && typeof config.autoEnroll !== 'boolean')
   || config.docsAccount !== 'ielts.izone@gmail.com' || typeof config.enabled !== 'boolean') throw Error('CTA_RUNTIME_CONFIGURATION_INVALID');
 
+const automaticScan = config.automaticScan === undefined ? {} : config.automaticScan;
+if (!automaticScan || typeof automaticScan !== 'object' || Array.isArray(automaticScan)
+  || Object.entries(automaticScan).some(([key, value]) =>
+    !['maxCourses', 'maxAssignments', 'maxCopies'].includes(key) || !Number.isSafeInteger(value) || value < 1)) {
+  throw Error('CTA_AUTOMATIC_BUDGET_INVALID');
+}
+
 const pool = new Pool({ connectionString: secret(config.ctaDatabaseFile), max: 4, connectionTimeoutMillis: 4000 });
 const mappingPool = new Pool({ connectionString: secret(config.mappingDatabaseFile), max: 2, connectionTimeoutMillis: 4000 });
 for (const connection of [pool, mappingPool]) connection.on('error', () => log({ stage: 'postgres', errorCode: 'CTA_DB_CONNECTION_LOST' }));
@@ -196,6 +203,7 @@ const practiceVerifier=Object.keys(practiceProducts).length?createPracticeVerifi
 const scanAutomatic = autoAdapters.length ? createAutomaticClassroomCtaScan({
   get:classroomGet,fallbackGet:classroomFallbackGet,docs:templateDocs,fallbackDocs:fallbackTemplateDocs,
   adapters:autoAdapters,log,classroomSchedules:practiceReleaseObservation,
+  ...automaticScan,
 }) : undefined;
 const workSignal = createK67CtaWorkSignal();
 

@@ -1,4 +1,4 @@
-import { classroomWritingCodes, findWritingHomeworkCode, writingIdeasCodes } from './classroom-cta-adapters.js';
+import { classroomWritingCodes, findWritingHomeworkCode, standaloneHomeworkCodes, writingIdeasCodes } from './classroom-cta-adapters.js';
 
 const invalid = code => { throw Object.assign(Error(code), { code }); };
 
@@ -29,6 +29,11 @@ export function createWritingHomeworkCtaAdapter({
   const allowed = new Set(assignmentCodes);
   return {
     name:'writing_homework', findCode:findWritingHomeworkCode, accepts:code=>allowed.has(code),
+    findCodes(document) {
+      const codes=standaloneHomeworkCodes(document,allowed);
+      if (!codes.length) findWritingHomeworkCode(document);
+      return codes;
+    },
     readOnly, writeNotBefore, scopes, excludedCourseIds, invalidScope:'CTA_WRITING_HOMEWORK_SCOPE_INVALID',
     async registerAssignment({courseId,courseWorkId,assignmentCode,templateDocumentId,sourceVersion,readOnly}) {
       const receipt = await submit({operation:'register_writing',courseId,courseWorkId,assignmentCode,

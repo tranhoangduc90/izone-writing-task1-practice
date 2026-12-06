@@ -14,10 +14,18 @@ const sessionTable = 'reading_listening67.web_classroom_homework_session';
 const bindingTable = 'reading_listening67.web_homework_binding';
 const jobTable = 'reading_listening67.web_homework_job';
 
-export function createClassroomHomework({db, source, metadata, verifyGoogle, readOnly = false, clock = Date.now, log = () => {}}) {
+export function createClassroomHomework({db, source, metadata, verifyGoogle, readOnly = false, writeScopes, clock = Date.now, log = () => {}}) {
   if (typeof readOnly !== 'boolean') throw Error('CLASSROOM_HOMEWORK_READ_ONLY_INVALID');
+  const validClassroomId = value => typeof value === 'string' && /^[1-9][0-9]{0,19}$/.test(value);
+  if (writeScopes !== undefined && (!Array.isArray(writeScopes) || writeScopes.some(scope =>
+    !validClassroomId(scope?.courseId) || !validClassroomId(scope?.courseWorkId))))
+    throw Error('CLASSROOM_HOMEWORK_WRITE_SCOPES_INVALID');
+  const allowed = writeScopes && new Set(writeScopes.map(({courseId, courseWorkId}) => `${courseId}/${courseWorkId}`));
   function requireWritePermission(event) {
-    if (readOnly && event.check_only !== true) fail('CLASSROOM_HOMEWORK_REGISTRATION_DISABLED', 503);
+    if (event.check_only === true) return;
+    if (readOnly) fail('CLASSROOM_HOMEWORK_REGISTRATION_DISABLED', 503);
+    if (allowed && !allowed.has(`${event.classroom_course_id}/${event.coursework_id}`))
+      fail('CLASSROOM_HOMEWORK_SCOPE_NOT_ENABLED', 403);
   }
   async function registration(target) {
     const {rows} = await db.query(

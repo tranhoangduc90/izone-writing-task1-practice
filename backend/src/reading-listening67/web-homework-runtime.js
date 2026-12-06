@@ -101,6 +101,7 @@ export async function createReading67HomeworkRuntime({config,db,content,identity
     fallback?reader(fallback,fallbackDocs):null,event=>console.log(JSON.stringify({...event,assignmentCode:metadata.code})));
   }catch(error){await classroomSharedDocs?.close();await mappingDb.close();throw error;}
   classroomHomework=createClassroomHomework({db,source,metadata,verifyGoogle,readOnly:config.classroomHomework.readOnly,
+   writeScopes:config.classroomHomework.writeScopes,
    log:event=>console.log(JSON.stringify(event)),
   });
   const legacyOwner=owner;

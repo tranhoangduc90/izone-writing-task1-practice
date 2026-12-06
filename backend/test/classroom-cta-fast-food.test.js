@@ -85,6 +85,34 @@ test('read-only Fast Food checks the personal hyperlink without invoking the doc
   assert.equal(f.calls[0].readOnly, true);
 });
 
+test('the Fast Food rollout reads older coursework and writes current coursework across all courses', async () => {
+  const previous = fixture();
+  previous.makeCopy();
+  const historical = await createClassroomFastFoodScan({ ...previous, readOnly: false,
+    writeNotBefore: '2026-12-05T06:00:00.001Z' })({ runId: 'before-automatic-write' });
+  assert.equal(historical.created, 0);
+  assert.equal(historical.verified, 0);
+  assert.deepEqual(historical.writingLinks, { current: 1, missing: 0, conflict: 0 });
+  assert.deepEqual(previous.calls.map(event => event.operation), ['register_fast_food', 'inspect_writing_copy']);
+  assert.equal(previous.calls[0].readOnly, true);
+
+  const current = fixture();
+  current.makeCopy();
+  const opened = await createClassroomFastFoodScan({ ...current, readOnly: false,
+    writeNotBefore: '2026-12-05T06:00:00.000Z' })({ runId: 'start-automatic-write' });
+  assert.equal(opened.created, 1);
+  assert.equal(opened.verified, 1);
+  assert.equal(current.calls[0].readOnly, false);
+  assert.equal(current.calls[1].doc_id, copy);
+});
+
+test('the Fast Food rollout rejects an invalid write date instead of writing without a boundary', () => {
+  for (const writeNotBefore of ['2026-12-05', 'yesterday', 0, null]) {
+    assert.throws(() => createClassroomFastFoodScan({ ...fixture(), readOnly: false, writeNotBefore }),
+      { message: 'CTA_FAST_FOOD_SCOPE_INVALID' });
+  }
+});
+
 test('finds a course under the second verified account without mixing pages of an interrupted read', async () => {
   const f = fixture(), requests = [];
   f.makeCopy();

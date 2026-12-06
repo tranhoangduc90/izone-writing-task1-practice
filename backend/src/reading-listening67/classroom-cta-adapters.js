@@ -49,6 +49,10 @@ function documentParagraphs(document) {
   return paragraphs;
 }
 
+export function standaloneHomeworkCodes(document, allowed) {
+  return [...new Set(documentParagraphs(document).map(text=>text.trim()).filter(code=>allowed.has(code)))];
+}
+
 function exclusiveMarker(paragraphs, codes, errorCode) {
   const found = [];
   for (const code of codes) {

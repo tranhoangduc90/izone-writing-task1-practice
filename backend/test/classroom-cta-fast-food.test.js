@@ -503,3 +503,57 @@ test('two Speaking codes have independent receipts, including late copies and a 
   assert.equal(linked.size,2);
   assert.equal(listeningCalls,2);
 });
+
+test('one Homework Docs sends both Reading codes and the Listening code to their own registrars', async () => {
+  const f=fixture();
+  const first='67-reading-homework-butterflies-britain-tfng';
+  const second='67-reading-green-roofs';
+  const listening='67-listening-horton-castle';
+  const cases=new Map([['/lesson12',first],['/green-roofs',second],['',listening]]);
+  const seen=new Set(),linked=new Set(),logs=[];
+  let malformed=true;
+  const request=async(path,body,query)=>{
+    const route=path.split('/admin/')[0].replace(/^\/api\/(?:reading-skills67|listening-homework67)/,'');
+    const assignmentCode=cases.get(route);
+    assert.ok(assignmentCode);
+    assert.equal(body.classroom_course_id,courseId);
+    assert.equal(body.coursework_id,courseWorkId);
+    if(!route) assert.deepEqual(query,{assignmentCode:listening});
+    const version=assignmentCode+'-version';
+    if(path.endsWith('/classroom-assignment')) {
+      const created=!seen.has(assignmentCode);
+      seen.add(assignmentCode);
+      return {ok:true,status:'registered',className,courseId,courseWorkId,templateDocumentId:template,
+        code:assignmentCode,version,created};
+    }
+    assert.deepEqual(body,{doc_id:copy,classroom_course_id:courseId,coursework_id:courseWorkId,
+      submission_id:'submission',student_id:'300'});
+    if(assignmentCode===second && malformed)
+      throw Object.assign(Error('DOC_STATUS_AMBIGUOUS'),{code:'DOC_STATUS_AMBIGUOUS'});
+    linked.add(assignmentCode);
+    const url=new URL('https://example.test/qa');
+    url.search=new URLSearchParams({documentId:copy,assignmentCode,contentVersion:version,classroomHomework:'1'});
+    return {ok:true,documentId:copy,assignmentCode,version,status:'verified',entryUrl:url.href};
+  };
+  const readingAdapter=createNativeHomeworkCtaAdapter({name:'reading_homework',request,settings:{
+    readOnly:false,writeAllScopes:true,lessons:[{code:first,route:'/lesson12'},{code:second,route:'/green-roofs'}],
+  }});
+  const listeningAdapter=createNativeHomeworkCtaAdapter({name:'listening_homework',request,settings:{
+    readOnly:false,writeAllScopes:true,lessons:[{code:listening}],
+  }});
+  const docs={read:async id=>({documentId:id,body:{content:[second,first,
+    'NHẤN VÀO ĐÂY ĐỂ LUYỆN TẬP LISTENING',listening].map(text=>({paragraph:{elements:[{textRun:{content:text+'\n'}}]}}))}})};
+  f.makeCopy();
+  const scan=createAutomaticClassroomCtaScan({...f,docs,adapters:[readingAdapter,listeningAdapter],log:event=>logs.push(event)});
+  const initial=await scan({runId:'reading-one-card-needs-review'});
+  assert.equal(initial.created,3);
+  assert.equal(initial.verified,2);
+  assert.equal(initial.status,'partial');
+  assert.deepEqual([...linked],[first,listening]);
+  assert.ok(logs.some(row=>row.assignmentCode===second&&row.errorCode==='DOC_STATUS_AMBIGUOUS'));
+  malformed=false;
+  const replay=await scan({runId:'reading-replay'});
+  assert.equal(replay.created,0);
+  assert.equal(replay.verified,3);
+  assert.deepEqual([...linked],[first,listening,second]);
+});

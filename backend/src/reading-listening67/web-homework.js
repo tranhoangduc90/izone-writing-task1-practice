@@ -15,7 +15,7 @@ const scopeFor=b=>({ownerId:b.owner_id,courseId:b.course_id,code:b.assignment_co
 
 export function createReading67Homework({db,metadata,pageBase,owner,docs,managedCodes=[],clock=Date.now,planWrite=planReading67HomeworkWrite,resultSummary=reading67ResultSummary,progressText=reading67ProgressText,completionText,ownerEntry,classroomHomework,classroomDocs=docs,selectClassroomWriter,selectSharedStatusWriter}){
  docs=guardReading67HomeworkDocs(docs,managedCodes);
- classroomDocs=guardReading67HomeworkDocs(classroomDocs,managedCodes);
+ // Classroom source and write plans verify the exact code, tab, and card for every read.
  const page=new URL(pageBase);if(page.protocol!=='https:')throw Error('HTTPS_PAGE_BASE_REQUIRED');
  page.searchParams.set('server','1');page.searchParams.set('assignmentCode',metadata.code);
  const entryUrl=page.href;

@@ -61,7 +61,10 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
       !Array.isArray(adapters) || !adapters.length || new Set(adapters.map(adapter => adapter.name)).size !== adapters.length)
     throw Error('CTA_AUTOMATIC_SCOPE_INVALID');
   const products = adapters.map(productScope);
-  const scopedCourses = new Set(products.flatMap(product => (product.scopes ?? []).map(scope => scope.courseId)));
+  const scopedCourses = new Set(products.flatMap(product => [
+    ...(product.scopes ?? []).map(scope => scope.courseId),
+    ...(product.priorityCourseIds ?? []),
+  ]));
   const readOnly = products.every(product => product.readOnly);
   const scheduleObservers = products.filter(product => product.observesSchedules);
   const readers = [get, fallbackGet].filter(Boolean).map((accountGet, accountIndex) => ({

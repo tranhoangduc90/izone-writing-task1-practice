@@ -192,14 +192,23 @@ export function createPracticeCtaInventoryAdapter({name,request,docs,fallbackDoc
       if(receipt.entryUrl!==expected.href)fail('CTA_PRACTICE_COPY_RECEIPT_INVALID');
       return receipt;
     }
-    const receipt=checked(await request(route,input));
-    const expectedUrl=receipt.entryUrl,binding={document_id:documentId,tab_id:tabId,code,sourceMode:'classroom_homework'};
+    const binding={document_id:documentId,tab_id:tabId,code,sourceMode:'classroom_homework'};
     const layout={cta:contract.cta,status:heading};
+    function currentLinks(cta){
+      return cta.fragments.flatMap(fragment=>fragment.chars.map(character=>character.style.link?.url)).filter(Boolean);
+    }
+    const {cta}=locateReading67Homework(document,binding,layout);
+    const existingLinks=[...new Set(currentLinks(cta))];
+    if(existingLinks.length>1)fail('CTA_PRACTICE_EXISTING_LINK_REVIEW');
+    const [observedUrl]=existingLinks;
+    // An occupied CTA may only reuse a binding. Do not reserve a second entry.
+    const receipt=checked(await request(route,observedUrl?{...input,observedUrl,checkOnly:true}:input));
+    const expectedUrl=receipt.entryUrl;
+    if(observedUrl&&(receipt.created!==false||observedUrl!==expectedUrl))fail('CTA_PRACTICE_EXISTING_LINK_REVIEW');
     const job={kind:'cta',payload:{url:expectedUrl}};
     function inspect(current,terminators){
       const {cta}=locateReading67Homework(current,binding,layout);
-      const urls=cta.fragments.flatMap(fragment=>fragment.chars.map(character=>character.style.link?.url)).filter(Boolean);
-      if(urls.some(url=>url!==expectedUrl))fail('CTA_PRACTICE_EXISTING_LINK_REVIEW');
+      if(currentLinks(cta).some(url=>url!==expectedUrl))fail('CTA_PRACTICE_EXISTING_LINK_REVIEW');
       const plan=planReading67HomeworkWrite(current,{...binding,ctaTerminators:terminators},job,layout);
       return {...plan,boundary:practiceBoundaryDigest(current,tabId,cta.fragments)};
     }

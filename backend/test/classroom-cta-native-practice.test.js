@@ -193,6 +193,48 @@ test('Practice verifies both read-only Docs through the selected Classroom accou
   }
 });
 
+test('Existing practice link is inspected without reserving a new copy',async()=>{
+  for(const [position,[name,code]] of Object.entries(codes).entries()){
+    const f=fixture();
+    const doc=f.state.docs.get(docId);
+    const item=doc.tabs[0].documentTab.body.content[position].table.tableRows[0].tableCells[0].content[0];
+    const existing='https://example.test/classroom-confirmation/#00000000-0000-4000-8000-000000000001';
+    const bindingId='00000000-0000-4000-8000-000000000002';
+    const pageBase='https://example.test/'+name.replace('_','-')+'/';
+    const entryUrl=pageBase+'?lesson='+code+'#classroom='+bindingId;
+    const calls=[];
+    let reserved=0;
+    const putLink=url=>{item.paragraph.elements[0].textRun.textStyle={
+      link:{url},foregroundColor:{color:{rgbColor:{red:1,green:1,blue:1}}},underline:false,
+    };};
+    const adapter=createPracticeCtaInventoryAdapter({
+      name,readOnly:false,writeAllScopes:true,pageBase,lockDocument:async(_id,action)=>action(),
+      authorizeSource:async()=>({state:'unmapped'}),
+      docs:{...f.docs,write:async()=>assert.fail('Existing CTA must not be written')},
+      async request(path,input){
+        assert.equal(path,'/api/admin/classroom-practice/copy');
+        calls.push(input);
+        if(!input.checkOnly)reserved++;
+        if(input.checkOnly&&input.observedUrl!==entryUrl)
+          throw Object.assign(Error('No verified copy matches this link'),{code:'CLASSROOM_PRACTICE_COPY_UNRESERVED'});
+        return {...input,ok:true,status:input.checkOnly?'verified':'reserved',created:!input.checkOnly,bindingId,entryUrl};
+      },
+    });
+    const event={doc_id:docId,classroom_course_id:courseId,coursework_id:courseWorkId,
+      submission_id:submissionId,student_id:googleUserId};
+    const register=()=>adapter.registerCopy(event,code,{templateDocumentId:templateId,version:'v1'},{readClassroom:f.get});
+    putLink(existing);
+    await assert.rejects(register);
+    assert.equal(reserved,0,'A foreign link must not create a reservation');
+    assert.equal(calls.at(-1).checkOnly,true);
+    assert.equal(calls.at(-1).observedUrl,existing);
+    putLink(entryUrl);
+    assert.equal((await register()).status,'verified');
+    assert.equal(reserved,0);
+    assert.equal(calls.at(-1).observedUrl,entryUrl);
+  }
+});
+
 test('Practice holds a second CTA during lost Google ACK and reads back through the selected writer after restart',async t=>{
   const db=new PGlite();
   t.after(()=>db.close());
@@ -295,7 +337,7 @@ test('Practice holds a second CTA during lost Google ACK and reads back through 
         entry.revision=input.revision;
       }
       registries.set(name,entry);
-      return {...input,...entry,ok:true,bindingId,entryUrl};
+      return {...input,...entry,ok:true,created:false,bindingId,entryUrl};
     };
     return createPracticeCtaInventoryAdapter({name,request,docs:f.docs,sharedWriter:writer,readOnly:false,writeAllScopes:true,
       pageBase,authorizeSource:async()=>({state:'unmapped'}),async lockDocument(id,action){

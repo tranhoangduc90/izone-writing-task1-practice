@@ -87,7 +87,7 @@ function validatePlan(plan, document, { id, classCode, assignmentCode }) {
     && update.range.endIndex === hits[0].startIndex + anchor.length, 'SPEAKING_PLAN_RANGE_MISMATCH');
 }
 
-export function createK67SpeakingCta({ api, docs, lockDocument, ownsScope, getSnapshot, log = () => {} }) {
+export function createK67SpeakingCta({ api, docs, lockDocument, ownsScope, getSnapshot, nativeInventory, log = () => {} }) {
   async function sync(scope, snapshot) {
     const payload = copySnapshot(scope, snapshot);
     const result = await api.sync(payload);
@@ -156,7 +156,7 @@ export function createK67SpeakingCta({ api, docs, lockDocument, ownsScope, getSn
       await sync(scope, snapshot);
       return writeLink(event.doc_id, scope, context, document);
     },
-    multi: createK67MultiSpeakingCta({ api, docs, log, isKnownCode: code => codes.has(code) }),
+    multi: createK67MultiSpeakingCta({ api, docs, log, nativeInventory, isKnownCode: code => codes.has(code) }),
     async reconcile(scope, snapshot, epoch) {
       requireSpeaking(snapshot?.courseId === scope.courseId && snapshot.courseWorkId === scope.courseWorkId
         && snapshot.assignmentCode === scope.assignmentCode, 'SPEAKING_SNAPSHOT_IDENTITY_MISMATCH');

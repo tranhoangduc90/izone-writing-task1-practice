@@ -435,3 +435,71 @@ test('Speaking and native homework inspect personal Docs of historical Coursewor
     assert.ok(events.some(row=>row.product===name&&row.readOnly&&row.writeDeferred==='before_rollout'));
   }
 });
+
+test('two Speaking codes have independent receipts, including late copies and a sibling conflict', async () => {
+  const f = fixture();
+  const speakingCodes = ['67-speaking-ta_vat_gioi_thieu_mieu_ta-clone','67-speaking-ta_vat_mieu_ta_chuc_nang_what_if-clone'];
+  const version = 'a'.repeat(64);
+  const registered = new Set();
+  const linked = new Set();
+  const logs = [];
+  let conflict = true;
+  let listeningCalls = 0;
+  const log = entry => logs.push(entry);
+  const request = async (path, input) => {
+    assert.equal(input.courseId, courseId);
+    assert.equal(input.courseWorkId, courseWorkId);
+    assert.ok(speakingCodes.includes(input.assignmentCode));
+    if (path.endsWith('/assignment')) {
+      assert.equal(input.templateDocumentId, template);
+      const created = !registered.has(input.assignmentCode);
+      registered.add(input.assignmentCode);
+      return { ok:true, result:{ ...input, status:'registered', className, version, created } };
+    }
+    assert.ok(path.endsWith('/copy/write'));
+    assert.equal(input.googleUserId, '300');
+    assert.equal(input.documentId, copy);
+    assert.equal(input.submissionId, 'submission');
+    assert.equal(input.version, version);
+    if (conflict && input.assignmentCode === speakingCodes[0])
+      throw Object.assign(Error('CLASSROOM_CTA_NEEDS_REVIEW'),{code:'CLASSROOM_CTA_NEEDS_REVIEW'});
+    const wrote = !linked.has(input.assignmentCode);
+    linked.add(input.assignmentCode);
+    const url = new URL('https://tranhoangduc90.github.io/izone-ai-team-pages/speaking-homework/lesson-13.html');
+    url.search = new URLSearchParams({documentId:copy,assignmentCode:input.assignmentCode,contentVersion:version,classroomHomework:'1'});
+    return {ok:true,result:{...input,status:'verified',revisionId:'copy-revision',url:url.href,wrote}};
+  };
+  const speaking = createSpeakingCtaInventoryAdapter({request,readOnly:false,writeAllScopes:true,multiCardScopes:[{courseId,courseWorkId}]});
+  const listening = {
+    name:'listening_homework',readOnly:false,findCode:()=> 'listening-fixture',
+    registerAssignment:async()=>({ok:true,status:'registered',className,created:false}),
+    registerCopy:async event=>{
+      listeningCalls++;
+      assert.equal(event.doc_id,copy);
+      return {documentId:copy,status:'verified'};
+    },
+  };
+  const docs = {read:async id => ({ documentId:id, body:{content:speakingCodes.map(code=>({
+    paragraph:{elements:[{textRun:{content:code+'\n'}}]},
+  }))}})};
+  const scan = createAutomaticClassroomCtaScan({get:f.get,docs,adapters:[speaking,listening],log});
+  const waiting = await scan({runId:'late'});
+  assert.equal(waiting.created,2);
+  assert.equal(waiting.verified,0);
+  assert.ok(waiting.attachedTemplateOnly + waiting.waitingForDocs === 2);
+  f.makeCopy();
+  const partial = await scan({runId:'conflict'});
+  assert.equal(partial.status,'partial');
+  assert.equal(partial.created,0);
+  assert.equal(partial.verified,2);
+  assert.equal(listeningCalls,1);
+  assert.deepEqual([...linked],[speakingCodes[1]]);
+  assert.ok(logs.some(row=>row.runId==='conflict' && row.assignmentCode===speakingCodes[0]
+    && row.errorCode==='CLASSROOM_CTA_NEEDS_REVIEW'));
+  conflict = false;
+  const final = await scan({runId:'replay'});
+  assert.equal(final.created,0);
+  assert.equal(final.verified,3);
+  assert.equal(linked.size,2);
+  assert.equal(listeningCalls,2);
+});

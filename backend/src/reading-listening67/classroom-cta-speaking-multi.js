@@ -30,10 +30,10 @@ export function verifyK67MultiSpeaking(document, targets) {
   catch { return false; }
 }
 
-// The individual Classroom-binding API owns one Speaking assignment per
-// coursework. Several Speaking cards use the supported class entry for each
-// exact assignment, while the enclosing worker still proves the Classroom copy.
-export function createK67MultiSpeakingCta({ api, docs, isKnownCode, log }) {
+// On the native rollout the automatic inventory writes the personal links.
+// The legacy schedule only reads them back. Historical class links still use
+// the original writer and are checked against the current class roster.
+export function createK67MultiSpeakingCta({ api, docs, isKnownCode, log, nativeInventory }) {
   return async (event, codes, context) => {
     const documentId = event.doc_id;
     const classCode = event.class_name;
@@ -43,17 +43,30 @@ export function createK67MultiSpeakingCta({ api, docs, isKnownCode, log }) {
     requireMulti(current?.documentId === documentId && current.revisionId, 'SPEAKING_DOC_ID_MISMATCH');
     const targets = [];
     const requests = [];
+    const nativeOwns = nativeInventory?.writesScope(event, context.source?.classroom.sourceVersion);
     let issue;
     for (const code of codes) {
       try {
+        const fragments=pairedHomeworkCtaFragments(current,code,label);
+        const links=new Set(fragments.flatMap(({chars})=>chars.map(({style})=>style.link?.url)));
+        const [existing]=links;
+        const href=links.size===1 && URL.canParse(existing) ? new URL(existing) : null;
+        if(nativeInventory && href?.searchParams.get('classroomHomework')==='1') {
+          const version=href.searchParams.get('contentVersion');
+          const proof=await nativeInventory.verifyCopy(event,code,version);
+          requireMulti(proof.url===existing,'SPEAKING_MULTI_LINK_CONFLICT');
+          targets.push({code,url:proof.url});
+          continue;
+        }
+        requireMulti(!nativeOwns,'CTA_PENDING');
         requireMulti(isKnownCode(code), 'SPEAKING_MULTI_CODE_UNKNOWN');
         const roster = await api.roster({ assignmentCode: code, classCode });
         requireMulti(roster?.assignmentCode === code && roster.classCode === classCode
           && roster.assignmentStatus === 'open' && Number.isInteger(roster.lesson)
           && roster.lesson >= 1 && roster.lesson <= 99, 'SPEAKING_MULTI_ROSTER_MISMATCH');
-        const href = new URL('lesson-' + roster.lesson + '.html', pages);
-        href.search = new URLSearchParams({ assignmentCode: code, class: classCode });
-        const target = { code, url: href.href };
+        const classUrl = new URL('lesson-' + roster.lesson + '.html', pages);
+        classUrl.search = new URLSearchParams({ assignmentCode: code, class: classCode });
+        const target = { code, url: classUrl.href };
         requests.push(...planTarget(current, target));
         targets.push(target);
       } catch (error) {

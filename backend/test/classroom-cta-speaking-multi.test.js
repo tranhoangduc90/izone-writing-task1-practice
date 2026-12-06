@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createK67ProductAdapters, findK67SpeakingCodes } from '../src/reading-listening67/classroom-cta-adapters.js';
+import { createK67MultiSpeakingCta } from '../src/reading-listening67/classroom-cta-speaking-multi.js';
 import { createK67SpeakingCta } from '../src/reading-listening67/classroom-cta-speaking.js';
 import { createClassroomCtaProcessor } from '../src/reading-listening67/classroom-cta-pipeline.js';
 
@@ -12,7 +13,7 @@ const classroom = { courseId: '123', courseworkId: '456', classCode: 'QA225-DOCS
 const available = { [code1]: 13, [code2]: 14 };
 const makeUrl = (code, lesson = available[code]) => 'https://tranhoangduc90.github.io/izone-ai-team-pages/speaking-homework/lesson-'
   + lesson + '.html?assignmentCode=' + code + '&class=QA225-DOCS-K67';
-function fixture({ invalid = false, conflict = false, nested = false } = {}) {
+function fixture({ invalid = false, conflict = false, nested = false, personal = {} } = {}) {
   let start = 1;
   const para = (text, url) => {
     const run = { startIndex: start, textRun: { content: text + '\n', textStyle: url ? { link: { url } } : {} } };
@@ -20,10 +21,10 @@ function fixture({ invalid = false, conflict = false, nested = false } = {}) {
     return { paragraph: { elements: [run] } };
   };
   const box = (...content) => ({ table: { tableRows: [{ tableCells: [{ content }] }] } });
-  const readyAnchor = para(anchor);
+  const readyAnchor = para(anchor,personal[code1]);
   const cell = { content: [
     nested ? box(readyAnchor) : readyAnchor, para(''), para(code1), para('TÌNH TRẠNG NỘP BÀI SPEAKING'),
-    para('NHẤN VÀO ĐÂY ĐỂ'), para('LUYỆN TẬP SPEAKING', conflict ? makeUrl(code1) : undefined),
+    para('NHẤN VÀO ĐÂY ĐỂ',personal[code2]), para('LUYỆN TẬP SPEAKING', conflict ? makeUrl(code1) : personal[code2]),
     ...(invalid ? [para('Một nội dung khác')] : []), para(code2),
     para('NHẤN VÀO ĐÂY ĐỂ LUYỆN TẬP LISTENING', 'https://example.test/listening'),
   ] };
@@ -96,4 +97,37 @@ test('roster must confirm each exact code and the expected class', async () => {
   assert.notEqual((await h.run()).state,'ready');
   assert.deepEqual(h.received,[1]);
   assert.deepEqual(h.calls,['listening']);
+});
+
+test('the 15-minute lane waits for the native writer, then proves its personal links without rewriting them', async () => {
+  const version='a'.repeat(64);
+  const personal=Object.fromEntries([code1,code2].map(code=>{
+    const url=new URL(makeUrl(code));
+    url.search=new URLSearchParams({documentId:id,assignmentCode:code,contentVersion:version,classroomHomework:'1'});
+    return [code,url.href];
+  }));
+  let document=fixture({nested:true,personal:{[code1]:personal[code1]}});
+  const calls=[];
+  const adapter=createK67MultiSpeakingCta({
+    docs:{read:async()=>document,write:async()=>assert.fail('The old lane must not write')},
+    api:{roster:async()=>assert.fail('The old lane must not create class links for the native rollout')},
+    isKnownCode:()=>true,log:()=>{},
+    nativeInventory:{
+      writesScope:()=>true,
+      async verifyCopy(event,code,digest) {
+        assert.equal(event.doc_id,id);
+        assert.equal(digest,version);
+        calls.push(code);
+        return {url:personal[code]};
+      },
+    },
+  });
+  const event={doc_id:id,class_name:classroom.classCode};
+  const context={assertOwnership:async()=>{}};
+  await assert.rejects(()=>adapter(event,[code1,code2],context),{code:'CTA_PENDING'});
+  assert.deepEqual(calls,[code1]);
+  document=fixture({nested:true,personal});
+  const result=await adapter(event,[code1,code2],context);
+  assert.deepEqual(result.targets,[code1,code2].map(code=>({code,url:personal[code]})));
+  assert.deepEqual(calls,[code1,code1,code2]);
 });

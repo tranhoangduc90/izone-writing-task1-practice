@@ -128,9 +128,10 @@ const autoAdapters=[];
 if (autoFastFood) autoAdapters.push(createFastFoodCtaAdapter({...autoFastFood,submit:writingSubmit}));
 if (autoWritingHomework) autoAdapters.push(createWritingHomeworkCtaAdapter({...autoWritingHomework,submit:writingSubmit}));
 const speakingInventory = config.speaking.autoClassroom;
-if (speakingInventory?.enabled === true) autoAdapters.push(createSpeakingCtaInventoryAdapter({
+const speakingAdapter = speakingInventory?.enabled === true ? createSpeakingCtaInventoryAdapter({
   ...speakingInventory, request:client(speakingInventory, 'x-speaking-worker-secret'),
-}));
+}) : undefined;
+if (speakingAdapter) autoAdapters.push(speakingAdapter);
 for (const [name,settings,request] of [
   ['reading_homework',config.readingHomework.autoClassroom,readingHomework],
   ['listening_homework',config.listeningHomework.autoClassroom,listeningHomework],
@@ -209,7 +210,7 @@ const workSignal = createK67CtaWorkSignal();
 
 const { runtime, manualDocuments, ready } = createK67CtaStack({
   pool, getPortal, getMappings, classroomGet, classroomFallbackGet, docs, verifyCopy, speakingApi, log,
-  autoEnroll: config.autoEnroll === true, scanAutomatic,
+  autoEnroll: config.autoEnroll === true, scanAutomatic, speakingInventory: speakingAdapter,
   onWorkAvailable: workSignal.notify,
   writingConfiguration: writingPool ? {
     readRegistry: createK67WritingRegistry({ pool: writingPool, useReadonlyView: config.writing.useReadonlyView === true,

@@ -85,7 +85,7 @@ export function verifyK67FinalProof(docs) {
 
 export function createK67CtaStack({ pool, getPortal, getMappings, classroomGet, classroomFallbackGet, resolveSpeakingCourse,
   docs, verifyCopy, speakingApi, readingHomework, listeningHomework, readingPractice, listeningPractice,
-  writingConfiguration, scanAutomatic, autoEnroll = false, onWorkAvailable = () => {}, log = () => {} }) {
+  writingConfiguration, scanAutomatic, speakingInventory, autoEnroll = false, onWorkAvailable = () => {}, log = () => {} }) {
   const store = createReadingListening67Store({ pool });
   const nativeStore = createK67NativeStore({ pool });
   const writing = writingConfiguration
@@ -116,7 +116,7 @@ export function createK67CtaStack({ pool, getPortal, getMappings, classroomGet, 
       }
     } });
   const speaking = createK67SpeakingCta({
-    api: speakingApi, docs, lockDocument, ownsScope: nativeStore.ownsScope, log,
+    api: speakingApi, docs, lockDocument, ownsScope: nativeStore.ownsScope, nativeInventory: speakingInventory, log,
     async getSnapshot(scope, { speakingSnapshot } = {}) {
       if (speakingSnapshot?.assignmentCode === scope.assignmentCode) return speakingSnapshot;
       const result = await discover({ ...scope, shared: false, speaking: [scope] });

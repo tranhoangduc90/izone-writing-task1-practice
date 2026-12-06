@@ -16,7 +16,7 @@ export function createWritingCopyInspector(submit) {
 }
 
 export function createWritingHomeworkCtaAdapter({
-  submit, readOnly = true, scopes = [], excludedCourseIds, writeAllScopes,
+  submit, readOnly = true, scopes = [], excludedCourseIds, writeAllScopes, writeNotBefore,
   assignmentCodes = readOnly ? classroomWritingCodes : writingIdeasCodes,
 }) {
   if (typeof submit !== 'function' || typeof readOnly !== 'boolean' || !Array.isArray(scopes) ||
@@ -29,7 +29,7 @@ export function createWritingHomeworkCtaAdapter({
   const allowed = new Set(assignmentCodes);
   return {
     name:'writing_homework', findCode:findWritingHomeworkCode, accepts:code=>allowed.has(code),
-    readOnly, scopes, excludedCourseIds, invalidScope:'CTA_WRITING_HOMEWORK_SCOPE_INVALID',
+    readOnly, writeNotBefore, scopes, excludedCourseIds, invalidScope:'CTA_WRITING_HOMEWORK_SCOPE_INVALID',
     async registerAssignment({courseId,courseWorkId,assignmentCode,templateDocumentId,sourceVersion,readOnly}) {
       const receipt = await submit({operation:'register_writing',courseId,courseWorkId,assignmentCode,
         templateDocumentId,sourceVersion,readOnly});

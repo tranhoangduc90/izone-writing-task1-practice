@@ -41,6 +41,7 @@ export function createSpeakingCtaInventoryAdapter({ request, scopes = [], exclud
   };
   return {
     name: 'speaking_homework', readOnly, writeNotBefore, scopes, excludedCourseIds,
+    priorityCourseIds: multiCardScopes==='all' ? [] : multiCardScopes.map(scope=>scope.courseId),
     findCodes: findK67SpeakingCodes,
     accepts: (code,coursework,codes) => speakingCode.test(code) &&
       (codes.length===1 || multiInScope(coursework.courseId,coursework.courseworkId??coursework.courseWorkId)),

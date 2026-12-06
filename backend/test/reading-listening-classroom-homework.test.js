@@ -88,6 +88,25 @@ test('Classroom source pins the exact personal copy and eligibility to the live 
   const {target,scope}=await f.source.attest(f.first);
   assert.equal(target.tabId,'child');
   assert.equal(scope.version,metadata.version);
+
+  const sibling = {...metadata, code:'67-reading-green-roofs', version:'other-edition'};
+  const otherDocs=memoryDocs(sibling.code);
+  const combined={...docs,async read(id){
+    const first=await docs.read(id), second=await otherDocs.read(id);
+    const content=first.tabs[0].documentTab.body.content;
+    const [card]=second.tabs[0].documentTab.body.content;
+    for(const row of card.table.tableRows)for(const cell of row.tableCells)
+      for(const block of cell.content)for(const run of block.paragraph.elements)run.startIndex+=6000;
+    content.push(card);
+    return first;
+  }};
+  const firstCard=classroom(combined);
+  const secondCard=classroom(combined,false,{lesson:sibling});
+  assert.equal((await firstCard.source.inspectAssignment(f.initial)).code,code);
+  assert.equal((await secondCard.source.inspectAssignment(f.initial)).code,sibling.code);
+  assert.equal((await firstCard.source.attest(f.first)).scope.version,metadata.version);
+  assert.equal((await secondCard.source.attest(f.first)).scope.version,sibling.version);
+
   assert.equal(scope.ownerId,(await f.source.attest(f.second)).scope.ownerId);
   assert.notEqual(scope.courseId,(await f.source.attest(f.second)).scope.courseId);
   await assert.rejects(f.source.attest({...f.first,student_id:ids.other}),rejected('DOCUMENT_OWNER_MISMATCH'));

@@ -1,5 +1,7 @@
-import { findK67ListeningHomeworkCode, findReadingHomeworkCode } from './classroom-cta-adapters.js';
+import { findK67ListeningHomeworkCode, findReadingHomeworkCode, standaloneHomeworkCodes } from './classroom-cta-adapters.js';
+import { hasHomeworkCtaLabel } from './web-homework-docs.js';
 
+const listeningLabel = 'NHẤN VÀO ĐÂY ĐỂ LUYỆN TẬP LISTENING';
 const legacyReading = '67-reading-materials-beyond-concrete-matching-information-nen-cap-1';
 const routes = {
   reading_homework: '/api/reading-skills67',
@@ -48,6 +50,12 @@ export function createNativeHomeworkCtaAdapter({name, request, settings}) {
 
   return {
     name, findCode, readOnly, writeNotBefore, scopes, excludedCourseIds,
+    findCodes(document) {
+      if (!reading && !hasHomeworkCtaLabel(document,listeningLabel)) return [];
+      // Per-lesson source verification checks occurrence count, exact CTA and
+      // status cell. A duplicate of one code cannot suppress other cards.
+      return standaloneHomeworkCodes(document,lessonByCode);
+    },
     accepts(code) { return lessonByCode.has(code); },
     async registerAssignment({courseId,courseWorkId,assignmentCode,templateDocumentId,sourceVersion,readOnly}) {
       const lesson=lessonByCode.get(assignmentCode);

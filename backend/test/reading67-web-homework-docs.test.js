@@ -77,11 +77,11 @@ test('Mã không có ranh giới bảng và nhiều ô trạng thái: không ch�
 
 // Mẫu thật dùng nhãn Reading riêng; kỳ vọng giữ literal độc lập với hằng production.
 // Các bảng lồng/ô gộp giống Homework: không cấp sẵn kết quả chọn ô trong fixture.
-function homeworkSection(code,start,heading,statusText=''){
+function homeworkSection(code,start,heading,statusText='',cta=CTA){
  const empty=startIndex=>({content:[paragraph(startIndex,'')]});
  const status={content:[paragraph(start+400,statusText)],tableCellStyle:{columnSpan:2}};
  return {status,element:{table:{tableRows:[
-  {tableCells:[{content:[{table:{tableRows:[{tableCells:[{content:[paragraph(start,CTA),paragraph(start+100,code)]}]}]}}]},empty(start+150)]},
+  {tableCells:[{content:[{table:{tableRows:[{tableCells:[{content:[paragraph(start,cta),paragraph(start+100,code)]}]}]}}]},empty(start+150)]},
   {tableCells:[{content:[paragraph(start+300,heading)],tableCellStyle:{columnSpan:2}},empty(start+350)]},
   {tableCells:[status,empty(start+450)]}
  ]}}};
@@ -152,4 +152,28 @@ test('Classroom CTA restores the exact paragraph terminator and rejects a change
  assert.equal(plan(doc,readback,job).verified,true);
  button.elements[1].textRun.textStyle=button.elements[0].textRun.textStyle;
  assert.throws(()=>plan(doc,readback,job),{code:'DOC_CTA_BOUNDARY_CHANGED'});
+});
+
+test('two Reading Homework cards and one Listening Homework card keep three distinct status targets',()=>{
+ const code2='67-reading-green-roofs';
+ const listeningCode='67-listening-horton-castle';
+ const listeningCta='NHẤN VÀO ĐÂY ĐỂ LUYỆN TẬP LISTENING';
+ const listeningStatus='TÌNH TRẠNG NỘP BÀI THỰC CHIẾN';
+ const listeningContract={cta:listeningCta,status:listeningStatus,prefix:'Listening thực chiến (tự động): '};
+ const r1=homeworkSection(CODE,1000,'TÌNH TRẠNG NỘP BÀI READING');
+ const r2=homeworkSection(code2,2000,'TÌNH TRẠNG NỘP BÀI READING');
+ const l=homeworkSection(listeningCode,3000,listeningStatus,'',listeningCta);
+ const doc={documentId:'fixture_doc',revisionId:'revision_combined',tabs:[{tabProperties:{tabId:'child'},
+   documentTab:{body:{content:[r2.element,l.element,r1.element]}}}]};
+ const scopes=[[CODE,r1,1400,{}],[code2,r2,2400,{}],[listeningCode,l,3400,listeningContract]];
+ for(const [code,card,index,contract] of scopes){
+   const target={...binding,code};
+   assert.equal(locate(doc,target,contract).cell,card.status);
+   const result=plan(doc,target,completed,contract);
+   assert.equal(result.requests[0].insertText.location.index,index);
+ }
+ r2.element.table.tableRows[1].tableCells[0].content=[paragraph(2300,'TÌNH TRẠNG NỘP BÀI REvdvADING')];
+ assert.throws(()=>plan(doc,{...binding,code:code2},completed),{code:'DOC_STATUS_AMBIGUOUS'});
+ assert.equal(plan(doc,binding,completed).requests[0].insertText.location.index,1400);
+ assert.equal(plan(doc,{...binding,code:listeningCode},completed,listeningContract).requests[0].insertText.location.index,3400);
 });

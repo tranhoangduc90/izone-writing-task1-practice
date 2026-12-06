@@ -3,7 +3,7 @@ import test from 'node:test';
 import {createAutomaticClassroomCtaScan} from '../src/reading-listening67/classroom-cta-automatic.js';
 import {automaticCtaPeriod,createK67CtaRuntime} from '../src/reading-listening67/classroom-cta-runtime.js';
 
-function fixture({count,maxCourses,maxAssignments,pilotCourseId}){
+function fixture({count,maxCourses,maxAssignments,pilotCourseId,priorityCourseIds}){
   const sourceVersion='2026-12-06T01:00:00Z';
   const courses=Array.from({length:count},(_,i)=>({id:String(1000+i),name:'Existing managed class '+i,courseState:'ACTIVE'}));
   const works=new Map(courses.map(course=>[course.id,1])), inspected=[], templates=[];
@@ -39,7 +39,7 @@ function fixture({count,maxCourses,maxAssignments,pilotCourseId}){
     throttle(id,'DOC_HTTP_429');
     return {documentId:id,tabs:[{tabProperties:{tabId:'fixture'},documentTab:{body:{content:[]}}}]};
   }};
-  const adapter={name:'writing_fixture',readOnly:true,findCode:()=> 'fixture-writing-classroom',
+  const adapter={name:'writing_fixture',readOnly:true,priorityCourseIds,findCode:()=> 'fixture-writing-classroom',
     registerAssignment:async input=>{
       assert.equal(input.readOnly,true);
       inspected.push({courseId:input.courseId,courseWorkId:input.courseWorkId});
@@ -139,4 +139,13 @@ test('Newly published work bypasses the historical coursework cursor without con
   for(let n=0;n<5;n++)await f.scan({runId:'continue-'+n});
   assert.ok(f.inspected.slice(before).some(row=>row.courseWorkId==='100004'));
   assert.ok(f.inspected.slice(before).some(row=>row.courseWorkId==='100005'));
+});
+
+test('a priority canary gets a slot and ordinary coursework remains in rotation',async()=>{
+ const f=fixture({count:20,maxCourses:3,maxAssignments:1,priorityCourseIds:['1019']});
+ await f.scan({runId:'scheduled-canary'});
+ assert.deepEqual(f.inspected.map(row=>row.courseId),['1019','1000','1001']);
+ f.inspected.length=0;
+ await f.scan({runId:'scheduled-next'});
+ assert.deepEqual(f.inspected.map(row=>row.courseId),['1019','1002','1003']);
 });

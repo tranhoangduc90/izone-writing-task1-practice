@@ -19,7 +19,6 @@ import {createReading67OwnerEntry} from './web-owner-entry.js';
 import {createClassroomHomework} from './web-classroom-homework.js';
 import {classroomHomeworkDocs,createClassroomHomeworkSource,withClassroomHomeworkFallback} from './web-classroom-homework-source.js';
 import {createClassroomMappingAuthority} from './classroom-mapping-authority.js';
-import {guardReading67HomeworkDocs} from './web-homework-code-guard.js';
 import {createReading67Postgres} from './web-postgres.js';
 import {publisherFromEnv,verifyClassroomCopy} from './cta-confirmation-client.js';
 const run=promisify(execFile);
@@ -94,7 +93,7 @@ export async function createReading67HomeworkRuntime({config,db,content,identity
    const fallbackDocs=fallback?createReading67GoogleDocs(fallback):null;
    classroomDocs=classroomHomeworkDocs(primaryDocs,fallbackDocs);
    const reader=(sourceAuth,sourceDocs)=>createClassroomHomeworkSource({
-    auth:sourceAuth,docs:guardReading67HomeworkDocs(sourceDocs,managedCodes),locate,metadata,authority,
+    auth:sourceAuth,docs:sourceDocs,locate,metadata,authority,
     allowReadOnlyCopy:Boolean(classroomSharedDocs),
    });
    source=withClassroomHomeworkFallback(reader(primary,primaryDocs),
@@ -114,7 +113,7 @@ export async function createReading67HomeworkRuntime({config,db,content,identity
  const ownerEntry=createReading67OwnerEntry({db,identity,ownerSource,metadata,policy:config.ownerEntry});
  const product=content.code.startsWith('67-listening-')?'listening-homework':'reading-homework';
  const sharedWriter=sharedDocs&&createHomeworkSharedStatusWriter({db,product,managedCodes,...sharedDocs});
- const classroomWriter=classroomSharedDocs&&createHomeworkSharedStatusWriter({db,product,managedCodes,...classroomSharedDocs});
+ const classroomWriter=classroomSharedDocs&&createHomeworkSharedStatusWriter({db,product,...classroomSharedDocs});
  const homework=createReading67Homework({db,metadata,pageBase:config.pageBase,owner,docs,planWrite,resultSummary,progressText,completionText,managedCodes,ownerEntry,classroomHomework,classroomDocs,
   selectClassroomWriter:classroomWriter?s=>classroomSharedDocs.applies(s.courseId.split('-')[1])?classroomWriter:null:undefined,
   selectSharedStatusWriter:sharedWriter?s=>!classroomHomework?.isScope(s.courseId)&&sharedDocs.applies(s.courseId)?sharedWriter:null:undefined});

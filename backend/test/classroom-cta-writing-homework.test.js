@@ -112,3 +112,27 @@ test('keeps ambiguous Writing markers for review and only adds guided Writing by
   assert.throws(()=>createWritingHomeworkCtaAdapter({submit:f.submit,readOnly:false,writeAllScopes:true,assignmentCodes:['unknown']}));
 
 });
+
+
+test('Writing with a rollout boundary inspects old copies and registers current ones',async()=>{
+  const cases=[
+    {boundary:'2026-12-05T06:00:00.001Z',readOnly:true,copyOperation:'inspect_writing_copy',created:0},
+    {boundary:'2026-12-05T06:00:00.000Z',readOnly:false,copyOperation:'register_writing_copy',created:1},
+  ];
+  for(const item of cases){
+    const f=fixture();
+    f.publish();
+    f.makeCopy();
+    const events=[];
+    const adapter=createWritingHomeworkCtaAdapter({submit:f.submit,readOnly:false,writeAllScopes:true,
+      writeNotBefore:item.boundary});
+    const scan=createAutomaticClassroomCtaScan({...f,adapters:[adapter],log:event=>events.push(event)});
+    const result=await scan({runId:'writing-rollout'});
+    assert.equal(result.status,'done');
+    assert.equal(result.created,item.created);
+    assert.deepEqual(f.calls.map(call=>call.operation),['register_writing',item.copyOperation]);
+    assert.equal(f.calls[0].readOnly,item.readOnly);
+    const assignment=events.find(event=>event.stage==='automatic_classroom_assignment');
+    assert.equal(assignment.writeDeferred,item.readOnly?'before_rollout':undefined);
+  }
+});

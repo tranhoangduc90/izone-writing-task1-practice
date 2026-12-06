@@ -14,7 +14,11 @@ const sessionTable = 'reading_listening67.web_classroom_homework_session';
 const bindingTable = 'reading_listening67.web_homework_binding';
 const jobTable = 'reading_listening67.web_homework_job';
 
-export function createClassroomHomework({db, source, metadata, verifyGoogle, clock = Date.now, log = () => {}}) {
+export function createClassroomHomework({db, source, metadata, verifyGoogle, readOnly = false, clock = Date.now, log = () => {}}) {
+  if (typeof readOnly !== 'boolean') throw Error('CLASSROOM_HOMEWORK_READ_ONLY_INVALID');
+  function requireWritePermission(event) {
+    if (readOnly && event.check_only !== true) fail('CLASSROOM_HOMEWORK_REGISTRATION_DISABLED', 503);
+  }
   async function registration(target) {
     const {rows} = await db.query(
       'SELECT content_version,template_document_id FROM ' + assignmentTable +
@@ -28,6 +32,7 @@ export function createClassroomHomework({db, source, metadata, verifyGoogle, clo
   }
 
   async function registerAssignment(event) {
+    requireWritePermission(event);
     const candidate = await source.inspectAssignment(event);
     if (await registration(candidate)) return {status: 'registered', created: false, ...candidate};
     if (event.check_only) return {status: 'eligible', created: false, ...candidate};
@@ -52,6 +57,7 @@ export function createClassroomHomework({db, source, metadata, verifyGoogle, clo
   }
 
   async function bindCopy(event, register) {
+    requireWritePermission(event);
     const {target, scope} = await source.attest(event);
     if (!await registration(target) && !event.check_only) fail('DOC_TARGET_CHANGED');
     const existing = await db.query(

@@ -11,7 +11,7 @@ function requireReceipt(verified, code) {
 }
 
 export function createNativeHomeworkCtaAdapter({name, request, settings}) {
-  const {readOnly = true, scopes = [], excludedCourseIds = [], lessons} = settings;
+  const {readOnly = true, writeNotBefore, scopes = [], excludedCourseIds = [], lessons} = settings;
   const base = routes[name], reading = name === 'reading_homework';
   const findCode = reading ? findReadingHomeworkCode : findK67ListeningHomeworkCode;
   if (!base || !Array.isArray(lessons) || !lessons.length || new Set(lessons.map(row=>row?.code)).size!==lessons.length ||
@@ -47,7 +47,7 @@ export function createNativeHomeworkCtaAdapter({name, request, settings}) {
   }
 
   return {
-    name, findCode, readOnly, scopes, excludedCourseIds,
+    name, findCode, readOnly, writeNotBefore, scopes, excludedCourseIds,
     accepts(code) { return lessonByCode.has(code); },
     async registerAssignment({courseId,courseWorkId,assignmentCode,templateDocumentId,sourceVersion,readOnly}) {
       const lesson=lessonByCode.get(assignmentCode);

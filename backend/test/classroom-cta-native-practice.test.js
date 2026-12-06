@@ -471,3 +471,29 @@ test('Observed draft schedule survives publication and stops at changed scope or
     await pool.close();
   }
 });
+
+
+test('Reading and Listening practice keep pre-rollout Coursework on the check-only native path', async () => {
+  const f=fixture(), calls=[], events=[];
+  const adapters=Object.entries(codes).map(([name,code])=>createPracticeCtaInventoryAdapter({
+    name,docs:f.docs,readOnly:false,writeAllScopes:true,writeNotBefore:'2026-12-05T12:01:00.001Z',
+    pageBase:'https://pages.example.test/'+name.replace('_','-')+'/',
+    lockDocument:()=>assert.fail('Historical work cannot take a document write lock'),
+    authorizeSource:()=>({state:'unmapped'}),
+    sharedWriter:()=>assert.fail('Historical work cannot write to Google Docs'),
+    request:async(path,input)=>{
+      calls.push({name,path,input});
+      assert.equal(path,'/api/admin/classroom-practice/assignment');
+      assert.equal(input.code,code);
+      assert.equal(input.checkOnly,true);
+      return {...input,ok:true,status:'eligible',created:false,version:name+'-approved-v1',digest:'a'.repeat(64)};
+    },
+  }));
+  const scan=createAutomaticClassroomCtaScan({get:f.get,docs:f.docs,adapters,log:event=>events.push(event)});
+  const result=await scan({runId:'pre-rollout-practice'});
+  assert.equal(result.status,'done',JSON.stringify(calls));
+  assert.equal(result.eligible,2);
+  assert.equal(result.created,0);
+  assert.deepEqual(calls.map(row=>row.input.classroomReleaseAt),[release,release]);
+  assert.equal(events.filter(row=>row.readOnly&&row.writeDeferred==='before_rollout').length,2);
+});

@@ -85,7 +85,7 @@ async function coursework(get,courseId,courseWorkId) {
 }
 
 export function createPracticeCtaInventoryAdapter({name,request,docs,fallbackDocs,readOnly=true,scopes=[],excludedCourseIds=[],releaseObservations,
-  writeAllScopes=false,lockDocument,authorizeSource,pageBase,sharedWriter}) {
+  writeAllScopes=false,writeNotBefore,lockDocument,authorizeSource,pageBase,sharedWriter}) {
   const contract=contracts[name];
   if(!contract||typeof request!=='function'||!docs?.read||!docs?.file||
     (fallbackDocs&&(!fallbackDocs.read||!fallbackDocs.file)))
@@ -253,19 +253,19 @@ export function createPracticeCtaInventoryAdapter({name,request,docs,fallbackDoc
     return complete(boundary,current.revisionId);
   }
   return {
-    name,readOnly,scopes,excludedCourseIds,observesSchedules:true,
+    name,readOnly,writeNotBefore,scopes,excludedCourseIds,observesSchedules:true,
     findCode:document=>locate(document,contract)?.code??null,
     accepts:code=>contract.code.test(code),
-    async registerAssignment({courseId,courseWorkId,assignmentCode,templateDocumentId,sourceVersion,course,readClassroom,accountIndex}) {
+    async registerAssignment({courseId,courseWorkId,assignmentCode,templateDocumentId,sourceVersion,course,readClassroom,accountIndex,readOnly:checkOnly=readOnly}) {
       const {work,templates}=await coursework(readClassroom,courseId,courseWorkId);
       if(work.updateTime!==sourceVersion||await locateTemplate(templates,assignmentCode,accountIndex)!==templateDocumentId)
         fail('CTA_PRACTICE_SOURCE_CHANGED');
       const release=await releaseOf(work,templates);
       const input={courseId,courseWorkId,code:assignmentCode,templateDocumentId,sourceVersion,
-        className:course.classroomName,classroomReleaseAt:release,checkOnly:readOnly};
+        className:course.classroomName,classroomReleaseAt:release,checkOnly};
       const result=await request('/api/admin/classroom-practice/assignment',input);
       if(result?.ok!==true||!['registered','eligible'].includes(result.status)||
-        typeof result.created!=='boolean'||(readOnly&&result.created)||(!readOnly&&result.status!=='registered')||
+        typeof result.created!=='boolean'||(checkOnly&&result.created)||(!checkOnly&&result.status!=='registered')||
         result.courseId!==courseId||result.courseWorkId!==courseWorkId||result.code!==assignmentCode||
         result.templateDocumentId!==templateDocumentId||result.classroomReleaseAt!==release||
         typeof result.version!=='string'||!result.version||!/^[a-f0-9]{64}$/.test(result.digest || '')||

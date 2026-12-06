@@ -3,7 +3,7 @@ import test from 'node:test';
 import {createAutomaticClassroomCtaScan} from '../src/reading-listening67/classroom-cta-automatic.js';
 import {automaticCtaPeriod,createK67CtaRuntime} from '../src/reading-listening67/classroom-cta-runtime.js';
 
-function fixture({count,maxCourses,maxAssignments}){
+function fixture({count,maxCourses,maxAssignments,pilotCourseId}){
   const sourceVersion='2026-12-06T01:00:00Z';
   const courses=Array.from({length:count},(_,i)=>({id:String(1000+i),name:'Existing managed class '+i,courseState:'ACTIVE'}));
   const works=new Map(courses.map(course=>[course.id,1])), inspected=[], templates=[];
@@ -45,8 +45,15 @@ function fixture({count,maxCourses,maxAssignments}){
       inspected.push({courseId:input.courseId,courseWorkId:input.courseWorkId});
       return {ok:true,status:'eligible',created:false,className:input.course.classroomName};
     }};
-  const scan=createAutomaticClassroomCtaScan({get,docs,adapters:[adapter],maxCourses,maxAssignments,clock:()=>0});
-  return {scan,courses,works,inspected,limited,templates,newPosts,get apiCalls(){return apiCalls;}};
+  const pilots=[];
+  const pilot = pilotCourseId && {...adapter,name:'scoped_practice',
+    scopes:[{courseId:pilotCourseId,courseWorkId:pilotCourseId+'01'}],
+    async registerAssignment(input){
+      pilots.push(input.courseId);
+      return {ok:true,status:'eligible',created:false,className:input.course.classroomName};
+    }};
+  const scan=createAutomaticClassroomCtaScan({get,docs,adapters:pilot?[adapter,pilot]:[adapter],maxCourses,maxAssignments,clock:()=>0});
+  return {scan,courses,works,inspected,pilots,limited,templates,newPosts,get apiCalls(){return apiCalls;}};
 }
 
 test('Google quota preserves the interrupted coursework and allows the ordinary rotation to progress',async()=>{
@@ -108,4 +115,14 @@ test('A burst of newly opened classes is discovered without starving the existin
   assert.equal(seen.size,f.courses.length);
   for(let n=0;n<18;n++)assert.ok(seen.get(String(2000+n))<=3);
   assert.ok(Math.max(...seen.values())<=44);
+});
+
+test('An explicitly scoped product gets a scan slot while general discovery covers every course',async()=>{
+  const f=fixture({count:31,maxCourses:6,maxAssignments:1,pilotCourseId:'1030'});
+  for(let i=0;i<7;i++){
+    const result=await f.scan({runId:'mixed-'+i});
+    assert.equal(result.courses,6);
+    assert.deepEqual(f.pilots,Array(i+1).fill('1030'));
+  }
+  assert.equal(new Set(f.inspected.map(row=>row.courseId)).size,31);
 });

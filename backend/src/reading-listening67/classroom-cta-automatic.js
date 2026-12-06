@@ -50,6 +50,7 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
       !Array.isArray(adapters) || !adapters.length || new Set(adapters.map(adapter => adapter.name)).size !== adapters.length)
     throw Error('CTA_AUTOMATIC_SCOPE_INVALID');
   const products = adapters.map(productScope);
+  const scopedCourses = new Set(products.flatMap(product => (product.scopes ?? []).map(scope => scope.courseId)));
   const readOnly = products.every(product => product.readOnly);
   const readers = [get, fallbackGet].filter(Boolean).map((accountGet, accountIndex) => ({
     accountIndex,readClassroom:accountGet,docs:accountIndex === 1 && fallbackDocs ? fallbackDocs : docs,
@@ -148,9 +149,12 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
     const courses = [...(result.rateLimited ? [] : managed.values())].sort((a, b) => a.courseId.localeCompare(b.courseId));
     const anchor = courses.findIndex(course => course.courseId === lastCourseId) + 1;
     const rotation = courses.slice(anchor).concat(courses.slice(0, anchor));
-    // Reserve part of the scan for ordinary rotation when many courses open at once.
-    const priority = [...newCourses].flatMap(courseId => managed.has(courseId) ? [managed.get(courseId)] : [])
-      .slice(0, Math.floor(maxCourses / 2));
+    // Give scoped pilots a bounded share and keep capacity for ordinary discovery.
+    const priorityLimit = Math.floor(maxCourses / 2);
+    const scoped = rotation.filter(course => scopedCourses.has(course.courseId))
+      .slice(0, Math.min(priorityLimit, Math.max(1, Math.floor(maxCourses / 4))));
+    const recentlyAdded = [...newCourses].flatMap(courseId => managed.has(courseId) ? [managed.get(courseId)] : []);
+    const priority = [...new Set([...scoped, ...recentlyAdded])].slice(0, priorityLimit);
     const retry = courses.length
       ? managed.get([...interruptedCourses.keys()].find(courseId => managed.has(courseId)))
       : undefined;
@@ -165,8 +169,8 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
       lastVisitWasRetry = course === retry;
       const interruptedAssignment = interruptedCourses.get(course.courseId);
       interruptedCourses.delete(course.courseId);
-      const wasNew = newCourses.delete(course.courseId);
-      if (course !== retry && (course === ordinary || !wasNew || !priority.includes(course))) lastCourseId = course.courseId;
+      newCourses.delete(course.courseId);
+      if (course !== retry && (course === ordinary || !priority.includes(course))) lastCourseId = course.courseId;
       result.courses++;
       let selectedReader,work,assignmentCursor;
       for (const [index, reader] of course.readers.entries()) {

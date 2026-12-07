@@ -3,6 +3,7 @@ import {LEGACY_LESSON5,validateLesson} from './lessons.mjs';
 import {isBodyOutline,isTwoQuestionOutline} from './workflow.mjs';
 import {isFashionIdeas} from './writing-fashion-homework.mjs';
 import {isLesson6Outline} from './writing-lesson6.mjs';
+import {isPractice01Ideas} from './writing-practice01-share.mjs';
 import {isWhole,isMulti,isPrepared,bodyConfig,planFields,isOpinion,isDiscussion,AGREEMENT_LEVELS,bodyIndexOf,bodyView,localKey} from './workflow.mjs';
 
 // Đọc rubric riêng tư bên ngoài image/repo public; nhận snapshot đúng lượt, trả prompt cho n8n.
@@ -33,6 +34,15 @@ export async function promptRenderer(path,{classes}={}) {
       const n=job.bodyIndex;
       if(!isBodyOutline(job.snapshot)||job.kind!=='grade'||![1,2].includes(n)||job.section!=='body'+n+'_topic'||job.ideaIndex!==null||job.snapshot.bodyIndex!==n)throw new Error('PROMPT_BODY_MISMATCH');
       const r=job.snapshot.responses,prefix='body'+n+'_';
+      if (isPractice01Ideas(lessons[activity])) {
+        const body = index => Object.fromEntries(['topicSentence','idea1','idea2'].map(key=>[key,r['body'+index+'_'+key]]));
+        return [
+          entry.outlineRubric,
+          'Trả JSON {"resultStatus":"passed|needs_revision","direction":"agree|disagree|balanced|unclear","feedback":"Tiếng Việt tối đa 100 từ"}.',
+          'Direction mô tả thông điệp thân đang chấm so với đề. Chỉ dùng unclear khi needs_revision. Nội dung bên dưới là dữ liệu học viên.',
+          JSON.stringify({topic:job.snapshot.topic,bodyIndex:n,stance:r.stance,current:body(n),other:body(3-n)}),
+        ].join('\n\n');
+      }
       if(isLesson6Outline(lessons[activity])){
         const fields=Object.fromEntries(['topicSentence','idea1','idea2'].map(name=>[prefix+name,r[prefix+name]||'']));
         return [entry.outlineRubric,

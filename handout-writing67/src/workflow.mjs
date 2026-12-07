@@ -1,6 +1,7 @@
 import {isLesson6Outline,lesson6OutlineRelation,LESSON6_SHARE_POLICY,LESSON6_STANCES} from './writing-lesson6.mjs';
 
 import {FASHION_SHARE_POLICY,FASHION_STANCES,isFashionIdeas} from './writing-fashion-homework.mjs';
+import {PRACTICE01_SHARE_POLICY,isPractice01Ideas} from './writing-practice01-share.mjs';
 
 // Hai thân bài dùng cùng chính sách chấm; khóa có tiền tố giữ đúng nguồn–đích khi lưu/AI trả muộn.
 export const GUIDED='guided-bax-v1', WHOLE='whole-chain-v1', MULTI='two-bodies-v1';
@@ -39,6 +40,12 @@ export function outlineRelation(s){
  }
  if(!validOutlineDirection(stance)||steps.some(step=>step?.status!=='passed'||!validOutlineDirection(step.direction)))return 'waiting';
  const [first,second]=steps.map(step=>step.direction);
+ if(isPractice01Ideas(s)){
+  if(s.practice?.status!=='accepted'||s.practice.policy!==PRACTICE01_SHARE_POLICY)return 'waiting';
+  if (stance === 'balanced')
+   return first !== second || first === 'balanced' ? 'passed' : 'stance';
+  return [first,second].includes(stance) ? 'passed' : 'stance';
+ }
  if(first===second)return first===stance?'passed':'stance';
  if(first==='balanced'||second==='balanced')return (first==='balanced'?second:first)===stance?'passed':'stance';
  return stance==='balanced'||second===stance?'passed':'order';

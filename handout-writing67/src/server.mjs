@@ -18,6 +18,8 @@ import {lesson6ShareEnabled} from './writing-lesson6.mjs';
 import {LESSON6_RECOGNIZER_VERSION,lesson6ShareAnalyzer,verifyLesson6Conversation} from './writing-lesson6-share.mjs';
 import {FASHION_RECOGNIZER_VERSION,fashionShareAnalyzer,fashionShareEnabled,verifyFashionConversation} from './writing-fashion-homework.mjs';
 import {readSpeakingShare} from './vendor/chatgpt-share-reader.mjs';
+import {createPractice01ShareClient} from './writing-practice01-share-transport.mjs';
+import {PRACTICE01_IDEAS,PRACTICE01_RECOGNIZER_VERSION,PRACTICE01_STARTER,practice01ShareEnabled,practice01ShareAnalyzer,verifyPractice01Conversation} from './writing-practice01-share.mjs';
 
 // Chỉ mở tiến trình Handout 67. Không import app/server/notifier Writing hoặc biến env chung.
 const settings=config();
@@ -76,7 +78,26 @@ function fashionCourseRoster(){
   const teachers=snapshot.teachers.map(grant=>({...grant,classes:grant.classes.filter(ref=>refs.includes(ref))})).filter(grant=>grant.classes.length);
   return {classes,teachers};
 }
+let q51CurrentRoster;
+const q51Activities=[PRACTICE01_IDEAS,'practice01-outline'];
+const q51CourseScope=(process.env.HANDOUT67_Q51_COURSE_SCOPE||'').split(',').filter(Boolean);
+if(q51CourseScope.some(ref=>!/^IC[0-9]+$/.test(ref))||new Set(q51CourseScope).size!==q51CourseScope.length||
+   q51CourseScope.length&&(!courseRosterPath||q51Activities.some(activity=>!lessons[activity])))
+  throw Error('Q51_COURSE_SCOPE_INVALID');
+if(q51CourseScope.length){
+  const allowed=new Set(q51CourseScope);
+  const available=()=>lesson5CourseRoster()?.classes.filter(row=>allowed.has(row.classRef))??null;
+  for(const activity of q51Activities){
+    Object.defineProperty(lessons[activity],'classes',{enumerable:true,get:()=>q51CourseScope});
+  }
+  q51CurrentRoster=available;
+}
 const roster=async(activity,scope)=>{
+  if(q51CurrentRoster&&q51Activities.includes(activity)){
+    const current=q51CurrentRoster();
+    if(!current)throw Object.assign(new Error('ROSTER_UNAVAILABLE'),{status:503});
+    return current;
+  }
   if(activity==='lesson8'&&fashionCourseScope.length){
     const snapshot=fashionCourseRoster();
     if(!snapshot)throw Object.assign(new Error('ROSTER_UNAVAILABLE'),{status:503});
@@ -117,7 +138,7 @@ const legacyFashionClasses=fashionCourseScope.length?(process.env.HANDOUT67_FASH
 if(legacyFashionClasses?.some(ref=>!lessons.lesson9.classes?.includes(ref)))throw Error('FASHION_COURSE_SCOPE_INVALID');
 const writingEntryKey=process.env.HANDOUT67_WRITING_ENTRY_KEY_FILE?
   fs.readFileSync(process.env.HANDOUT67_WRITING_ENTRY_KEY_FILE,'utf8').trim():null;
-if((lesson4ShareEnabled(lessons.lesson4)||lesson6ShareEnabled(lessons.lesson6)||fashionShareEnabled(lessons.lesson8))&&(!writingEntryKey||writingEntryKey.length<32||
+if((lesson4ShareEnabled(lessons.lesson4)||lesson6ShareEnabled(lessons.lesson6)||fashionShareEnabled(lessons.lesson8)||practice01ShareEnabled(lessons[PRACTICE01_IDEAS])||lessons['practice01-outline'])&&(!writingEntryKey||writingEntryKey.length<32||
   [settings.internalSecret,settings.secret].includes(writingEntryKey)))throw Error('WRITING_ENTRY_CONFIG_REQUIRED');
 const service=createService({store,roster,secret:settings.secret,renderJob,lessons,
   fashionHomeworkImport:process.env.HANDOUT67_LESSON9_HOMEWORK==='1',legacyFashionClasses,
@@ -146,7 +167,15 @@ if(nativeDispatch) {
     }
   });
 }
+const practice01Share=practice01ShareEnabled(lessons[PRACTICE01_IDEAS]);
+const q51ShareKeyFile=process.env.HANDOUT67_Q51_SHARE_READER_KEY_FILE;
+const readQ51Share=practice01Share?createPractice01ShareClient({
+  endpoint:process.env.HANDOUT67_Q51_SHARE_READER_URL,
+  key:q51ShareKeyFile?fs.readFileSync(q51ShareKeyFile,'utf8').trim():undefined,
+}):null;
 const shareWorkers=[
+ practice01Share&&createLesson4ShareWorker({store,readShare:readQ51Share,analyze:practice01ShareAnalyzer(callAI),
+   starterUrl:PRACTICE01_STARTER,activity:PRACTICE01_IDEAS,verify:verifyPractice01Conversation,recognizerVersion:PRACTICE01_RECOGNIZER_VERSION}),
  fashionShareEnabled(lessons.lesson8)&&createLesson4ShareWorker({store,readShare:readSpeakingShare,analyze:fashionShareAnalyzer(callAI),
    activity:'lesson8',verify:verifyFashionConversation,recognizerVersion:FASHION_RECOGNIZER_VERSION}),
  lesson4ShareEnabled(lessons.lesson4)&&createLesson4ShareWorker({store,readShare:readSpeakingShare,analyze:lesson4ShareAnalyzer(callAI)}),

@@ -42,7 +42,7 @@ function fixture(code=lesson4) {
     }
     assert.equal(event.operation,'register_writing_copy');
     return {ok:true,documentId:copy,status:'verified',registrations:[
-      {status:'verified',assignmentCode:staleCopyReceipt?lesson9:lesson4},
+      {status:'verified',assignmentCode:staleCopyReceipt?lesson9:code},
     ]};
   };
   return {get,docs,submit,calls,publish:()=>{published=true;},makeCopy:()=>{hasCopy=true;},
@@ -168,4 +168,25 @@ test('two Writing cards on one copy keep each assignment and its own readback ou
   assert.deepEqual(result.writingLinks,{current:1,missing:0,conflict:1});
   assert.deepEqual(registrations,[['register_writing',lesson4],['inspect_writing_copy',lesson4],
     ['register_writing',lesson9],['inspect_writing_copy',lesson9]]);
+});
+
+
+test('Q51 Writing uses the configured CTA code across Classroom courses', async()=>{
+  const q51='hw-writing-67-practice-q51';
+  const f=fixture(q51);
+  f.publish();
+  f.makeCopy();
+  const defaults=createWritingHomeworkCtaAdapter({submit:f.submit,readOnly:false,writeAllScopes:true});
+  assert.equal(defaults.accepts(q51),false);
+  const explicit=createWritingHomeworkCtaAdapter({submit:f.submit,readOnly:false,writeAllScopes:true,assignmentCodes:[q51]});
+  assert.equal(explicit.accepts(q51),true);
+  assert.equal(explicit.accepts(q51,{courseId:'902',courseworkId:'817'}),true);
+  assert.equal(explicit.accepts(lesson9,{courseId:'902',courseworkId:'817'}),false);
+  const scanned=await createAutomaticClassroomCtaScan({...f,adapters:[explicit]})({runId:'q51-code-discovery'});
+  assert.equal(scanned.created,1);
+  assert.equal(scanned.verified,1);
+  assert.equal(f.calls[0].assignmentCode,q51);
+  assert.equal(f.calls.at(-1).assignmentCode,q51);
+  assert.equal(f.calls.at(-1).event.doc_id,copy);
+  assert.equal(f.calls.at(-1).contentVersion,1);
 });

@@ -352,6 +352,13 @@ function parseConversationHtml(html, source) {
   };
 }
 
+// The isolated lab uses the public Share route without the shared webhook fallback.
+export async function readDirectChatGPTShare(shareUrl) {
+  const url = validateShareUrl(shareUrl);
+  const html = await fetchDirectHtml(url, Date.now() + 15_000);
+  return parseConversationHtml(html, 'direct');
+}
+
 // Dữ liệu vào: URL ChatGPT Share công khai đã được API chuẩn hóa.
 // Việc chính: đọc hội thoại trực tiếp; nếu trang Share tạm lỗi thì thử webhook đọc hiện hành.
 // Kết quả: các lượt user/assistant theo đúng thứ tự; lỗi được ném cho hàng việc thử lại.

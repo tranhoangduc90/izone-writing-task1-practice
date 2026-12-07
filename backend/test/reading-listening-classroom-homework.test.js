@@ -1,3 +1,4 @@
+import {randomUUID} from 'node:crypto';
 import assert from 'node:assert/strict';
 import express from 'express';
 import request from 'supertest';
@@ -12,6 +13,9 @@ import {locateReading67Homework, planReading67HomeworkWrite} from '../src/readin
 import {waitForReading67Cta} from '../src/reading-listening67/web-homework-cta.js';
 import {createReading67WebRouter} from '../src/reading-listening67/web-routes.js';
 import {createListeningHomeworkApp, DOC_CONTRACT} from '../src/listening-homework67/app.js';
+import {createReading67WebStore} from '../src/reading-listening67/web-store.js';
+import {createAutomaticClassroomCtaScan} from '../src/reading-listening67/classroom-cta-automatic.js';
+import {createNativeHomeworkCtaAdapter} from '../src/reading-listening67/classroom-cta-native-homework.js';
 import {memoryDocs} from '../test-support/reading67-memory-docs.js';
 
 const code = '67-reading-materials-beyond-concrete-matching-information-nen-cap-1';
@@ -409,3 +413,207 @@ test('Classroom Homework canary allows writes only for the exact course and Cour
   await service.bindCopy(matched,register);
   assert.deepEqual(calls,['assignment','assignment','insert','copy','bind']);
 });
+
+for (const ambiguous of [false,true]) {
+  test('Shared personal Docs: '+(ambiguous?'only the ambiguous Reading CTA is blocked':'all three CTAs open and reopen their own draft'), async t=>{
+    const lessons=[
+      {...metadata, route:'/lesson10'},
+      {...metadata, code:'67-reading-homework-butterflies-britain-tfng', version:'fixture-reading-v12', route:'/lesson12'},
+      {...metadata, code:'67-listening-horton-castle', version:'fixture-listening-v1', contract:DOC_CONTRACT},
+    ];
+    const cards=lessons.map(lesson=>memoryDocs(lesson.code,lesson.contract));
+    const offsets=[0,6000,12000], revisions=new Map(), writes=[];
+    const docs={
+      async read(id) {
+        const document=await cards[0].read(id);
+        const content=[];
+        for (const [index,card] of cards.entries()) {
+          const snapshot=index===0?document:await card.read(id);
+          const blocks=structuredClone(snapshot.tabs[0].documentTab.body.content);
+          const cell=blocks[0].table.tableRows[0].tableCells[0].content;
+          if (ambiguous && index===1 && id===ids.doc) {
+            const extra=structuredClone(cell[0]);
+            for (const run of cell[0].paragraph.elements) run.startIndex+=50;
+            cell.unshift(extra);
+          }
+          for (const row of blocks[0].table.tableRows)
+            for (const cell of row.tableCells)
+              for (const block of cell.content)
+                for (const run of block.paragraph.elements) run.startIndex+=offsets[index];
+          for (const run of blocks[1].paragraph.elements) run.startIndex+=offsets[index];
+          content.push(...blocks);
+        }
+        document.tabs[0].documentTab.body.content=content;
+        document.revisionId='shared-'+(revisions.get(id)||1);
+        return document;
+      },
+      async write(id,plan) {
+        assert.equal(id,ids.doc);
+        assert.equal(plan.revisionId,'shared-'+(revisions.get(id)||1));
+        const index=offsets.findLastIndex(offset=>offset<=plan.requests[0].updateTextStyle.range.startIndex);
+        const requests=structuredClone(plan.requests);
+        for (const {updateTextStyle:{range}} of requests) {
+          assert.equal(range.tabId,'child');
+          assert.ok(range.startIndex>offsets[index] && range.endIndex<offsets[index]+100);
+          range.startIndex-=offsets[index];
+          range.endIndex-=offsets[index];
+        }
+        await cards[index].write(id,{requests,revisionId:'r'+cards[index].get(id).revision});
+        revisions.set(id,(revisions.get(id)||1)+1);
+        writes.push(lessons[index].code);
+      },
+    };
+
+    const setupDb=async role=>{
+      const db=new PGlite();
+      t.after(()=>db.close());
+      await db.exec('CREATE ROLE '+role+' NOLOGIN');
+      for (const name of ['web','homework'])
+        await db.exec(await readFile(new URL('../../docs/migrations/2026-10-22-reading67-'+name+'.sql',import.meta.url),'utf8'));
+      // PGlite uses its default database. Alias the database selector so the
+      // checked-in Classroom GRANT statements target the native product role.
+      const migration=await readFile(new URL('../ops/reading-listening67/classroom-homework.sql',import.meta.url),'utf8');
+      const productDb=role==='reading67_materials_app'?'reading67_materials_ic2304':'listening_homework67';
+      await db.exec(migration.replace('CASE current_database()', "CASE '"+productDb+"'"));
+      // Fixture bootstrap privileges for the preexisting Homework tables.
+      await db.exec('GRANT USAGE ON SCHEMA reading_listening67 TO '+role);
+      const tables=['web_draft','web_mutation','web_homework_binding','web_homework_job'];
+      await db.exec("GRANT SELECT ON reading_listening67.web_attempt, reading_listening67.web_job TO "+role);
+      await db.exec('GRANT SELECT, INSERT, UPDATE ON '+tables.map(name=>'reading_listening67.'+name).join(', ')+' TO '+role);
+      await db.exec('SET ROLE '+role);
+      const {rows:[identity]}=await db.query('SELECT current_user AS role, rolsuper, rolcreatedb, rolcreaterole FROM pg_roles WHERE rolname=current_user');
+      assert.deepEqual(identity,{role,rolsuper:false,rolcreatedb:false,rolcreaterole:false});
+      await assert.rejects(db.exec('DELETE FROM reading_listening67.web_classroom_homework_assignment'),{code:'42501'});
+      t.diagnostic(JSON.stringify({productDb,...identity,assignmentDelete:'42501'}));
+      return db;
+    };
+    const readingDb=await setupDb('reading67_materials_app');
+    const listeningDb=await setupDb('listening_homework67_app');
+    const key='fixture-cta-admin-012345678901234567890123456789';
+    const claims=new Map();
+    const clients=new Map();
+    const before=cards.map(card=>structuredClone(card.get(ids.doc).chars));
+    for (const lesson of lessons) {
+      const db=lesson.contract?listeningDb:readingDb;
+      const {source}=classroom(docs,false,{lesson,contract:lesson.contract});
+      const native=createClassroomHomework({db,source,metadata:lesson,verifyGoogle:async token=>claims.get(token)});
+      const owner={verify:native.verify,resolve:(_scope,target)=>native.verify(target)};
+      const planWrite=(doc,binding,job)=>planReading67HomeworkWrite(doc,binding,job,lesson.contract);
+      const homework=createReading67Homework({db,metadata:lesson,owner,docs,classroomHomework:native,planWrite,
+        pageBase:'https://pages.example.test/homework/'+lesson.code+'/'});
+      const registerClassroomCopy=async event=>{
+        const {scope,target}=await native.bindCopy(event,homework.register);
+        const receipt=await waitForReading67Cta({scope,event,tabId:target.tabId,homework,metadata:lesson,docs,
+          planWrite,waitMs:1500,sleep:()=>homework.once()});
+        return {...receipt,version:lesson.version};
+      };
+      const identity={authenticate:async()=>({ownerId:'fixture-legacy-owner',courseId:'87'})};
+      const prefix=lesson.contract?'/api/listening-homework67':'/api/reading-skills67'+lesson.route;
+      let app;
+      if (lesson.contract) {
+        ({app}=createListeningHomeworkApp({db,lesson:{...lesson,items:[{id:'D1',core:'QA',answer:'fixture',units:[{id:'u1'}]}]},
+          identity,homeworkRuntime:{classroomHomework:native,homework,adminKey:key,registerClassroomCopy},origins:[],studentsOpen:true}));
+      } else {
+        const grader={pins:{},inspectWeb:()=>({completeness:{}})};
+        const store=createReading67WebStore({db,grader,homework});
+        app=express();
+        app.use(prefix,createReading67WebRouter({store,grader,content:lesson,identity,authenticate:identity.authenticate,
+          homework,classroomHomework:native,adminKey:key,registerClassroomCopy}));
+      }
+      clients.set(lesson.code,{client:request(app),prefix,db});
+    }
+
+    let courseworkReads=0, submissionReads=0;
+    const work={id:ids.work,courseId:ids.course,state:'PUBLISHED',workType:'ASSIGNMENT',updateTime:sourceVersion,
+      materials:[{driveFile:{shareMode:'STUDENT_COPY',driveFile:{id:ids.template}}}]};
+    const base='courses/'+ids.course+'/courseWork';
+    const get=async path=>{
+      if(path==='courses')return {courses:[{id:ids.course,name:'Lớp ngoài K67',courseState:'ACTIVE'}]};
+      if(path===base){courseworkReads++;return {courseWork:[work]};}
+      if(path===base+'/'+ids.work)return work;
+      assert.equal(path,base+'/'+ids.work+'/studentSubmissions');
+      submissionReads++;
+      return {studentSubmissions:[{id:ids.submission,courseId:ids.course,courseWorkId:ids.work,userId:ids.subject,
+        assignmentSubmission:{attachments:[{driveFile:{id:ids.doc,alternateLink:'https://docs.google.com/document/d/'+ids.doc+'/edit'}}]}}]};
+    };
+    const logs=[];
+    const adapter=(name,selected)=>createNativeHomeworkCtaAdapter({name,settings:{readOnly:false,
+      scopes:[{courseId:ids.course,courseWorkId:ids.work}],
+      lessons:selected.map(({code,route})=>({...route&&{route},code,...code===metadata.code&&{templateDocumentId:ids.template}}))},
+      async request(path,body,query) {
+        const destination=query?clients.get(query.assignmentCode):[...clients.values()].find(({prefix})=>path.startsWith(prefix+'/'));
+        const response=await destination.client.post(path).set('Authorization','Bearer '+key).send(body);
+        if(response.status!==200)throw Object.assign(Error(response.body.error),{code:response.body.error||'FIXTURE_HTTP_'+response.status});
+        return response.body;
+      },
+    });
+    const scan=createAutomaticClassroomCtaScan({get,docs,adapters:[
+      adapter('reading_homework',lessons.slice(0,2)),adapter('listening_homework',lessons.slice(2)),
+    ],log:row=>logs.push(row)});
+    const result=await scan({runId:ambiguous?'fixture-ambiguous':'fixture-clean'});
+    const evidence=logs.filter(row=>row.stage==='automatic_classroom_copy')
+      .map(({assignmentCode,status,errorCode})=>({assignmentCode,status,errorCode}));
+    t.diagnostic(JSON.stringify({result,evidence,writes,courseworkReads,submissionReads}));
+    assert.equal(result.status,ambiguous?'partial':'done');
+    assert.equal(result.verified,ambiguous?2:3);
+    assert.equal(courseworkReads,1);
+    assert.equal(submissionReads,1);
+    const active=lessons.filter((_,index)=>!ambiguous||index!==1);
+    assert.deepEqual(writes,active.map(lesson=>lesson.code));
+    assert.deepEqual(cards.map(card=>card.get(ids.doc).chars),before);
+    const opened=[];
+    for (const [index,lesson] of lessons.entries()) {
+      const {client,prefix,db}=clients.get(lesson.code);
+      const getEntry=()=>client.get(prefix+'/entry').query({documentId:ids.doc});
+      const count=async table=>(await db.query('SELECT count(*)::int AS n FROM reading_listening67.'+table+
+        ' WHERE assignment_code=$1 AND content_version=$2',[lesson.code,lesson.version])).rows[0].n;
+      assert.equal(await count('web_classroom_homework_assignment'),1);
+      if (!active.includes(lesson)) {
+        assert.ok(evidence.some(row=>row.assignmentCode===lesson.code&&row.errorCode==='DOC_CTA_PAIR_INVALID'));
+        assert.equal(await count('web_homework_binding'),0);
+        assert.equal(cards[index].get(ids.doc).cta.link,undefined);
+        await getEntry().expect(404);
+        continue;
+      }
+      const link=new URL(cards[index].get(ids.doc).cta.link.url);
+      assert.equal(link.pathname,'/homework/'+lesson.code+'/');
+      assert.deepEqual(Object.fromEntries(link.searchParams),{server:'1',mode:'student',classroomHomework:'1',
+        documentId:ids.doc,assignmentCode:lesson.code,contentVersion:lesson.version});
+      const authenticate=async(wrongOwner=false)=>{
+        await getEntry().expect(200).expect(({body})=>assert.deepEqual(body.entry,{
+          documentId:ids.doc,assignmentCode:lesson.code,version:lesson.version,classroomHomework:true,
+        }));
+        const data={documentId:link.searchParams.get('documentId')};
+        const challenge=await client.post(prefix+'/student/classroom/challenge').send(data).expect(200);
+        const credential=randomUUID();
+        claims.set(credential,{nonce:challenge.body.nonce,sub:wrongOwner?ids.other:ids.subject,email,email_verified:true});
+        return client.post(prefix+'/student/classroom/login').send({...data,credential}).expect(wrongOwner?401:200);
+      };
+      await authenticate(true);
+      const session=(await authenticate()).body;
+      const authorize=(req,token=session.token)=>req.set('Authorization','Bearer '+token).set('X-Reading-Homework-Document',ids.doc);
+      const lessonView=await authorize(client.get(prefix+'/lesson')).expect(200);
+      assert.equal(lessonView.body.content.code,lesson.code);
+      assert.equal(lessonView.body.content.version,lesson.version);
+      assert.equal(lessonView.body.identity.ownerId,session.identity.ownerId);
+      assert.equal((await authorize(client.get(prefix+'/draft')).expect(200)).body.revision,0);
+      const draft={answers:{},annotations:[],notes:'Nháp riêng '+lesson.code,flags:[]};
+      await authorize(client.put(prefix+'/draft')).send({baseRevision:0,mutationId:randomUUID(),body:draft}).expect(200);
+      opened.push({lesson,client,prefix,authorize,authenticate,draft,ownerId:session.identity.ownerId});
+    }
+    assert.equal(new Set(opened.map(item=>item.ownerId)).size,1);
+    for (const item of opened) {
+      const {lesson,client,prefix,authorize,authenticate,draft,ownerId}=item;
+      const other=opened.find(candidate=>candidate!==item);
+      const foreignToken=(await other.authenticate()).body.token;
+      await authorize(client.get(prefix+'/draft'),foreignToken).expect(401);
+      const reopened=(await authenticate()).body;
+      assert.equal(reopened.identity.ownerId,ownerId);
+      const restored=await authorize(client.get(prefix+'/draft'),reopened.token).expect(200);
+      assert.equal(restored.body.revision,1);
+      assert.deepEqual(restored.body.body,draft);
+      t.diagnostic(JSON.stringify({assignmentCode:lesson.code,version:lesson.version,documentId:ids.doc,ownerId,
+        wrongOwner:401,otherAssignmentSession:401,reopenedRevision:restored.body.revision,notes:restored.body.body.notes}));
+    }
+  });
+}

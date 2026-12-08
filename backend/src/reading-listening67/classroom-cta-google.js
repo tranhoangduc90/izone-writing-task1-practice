@@ -40,7 +40,7 @@ function googleHttpError(code, response) {
     retryAfter: response.headers.get('Retry-After') });
 }
 
-async function credentials(file, expectedAccount, purpose) {
+async function credentials(file, expectedAccount, purpose, fetchIdentity = fetch) {
   const config = JSON.parse(readFileSync(file, 'utf8'));
   const response = await fetch('https://oauth2.googleapis.com/token', {
     method: 'POST',
@@ -60,7 +60,7 @@ async function credentials(file, expectedAccount, purpose) {
     throw Object.assign(Error('CTA_GOOGLE_FALLBACK_GRANT_INVALID'), { code: 'CTA_GOOGLE_FALLBACK_GRANT_INVALID' });
   }
   const headers = { authorization: 'Bearer ' + grant.access_token };
-  const identity = await fetch('https://www.googleapis.com/drive/v3/about?fields=user(emailAddress)', {
+  const identity = await fetchIdentity('https://www.googleapis.com/drive/v3/about?fields=user(emailAddress)', {
     headers, signal: AbortSignal.timeout(10_000),
   });
   if (identity.status === 429) throw googleHttpError('CTA_GOOGLE_IDENTITY_429', identity);
@@ -71,27 +71,27 @@ async function credentials(file, expectedAccount, purpose) {
   return { token: grant.access_token, headers, validUntil: Date.now() + Math.max(0, Number(grant.expires_in || 0) - 60) * 1000 };
 }
 
-export function createGoogleDocsReadOnlyAuth({ file, account }) {
+export function createGoogleDocsReadOnlyAuth({ file, account, fetchIdentity = fetch }) {
   let grant, pending;
   return { async getAccessToken() {
     if (!grant || Date.now() >= grant.validUntil) {
-      pending ??= credentials(file, account, 'docs').finally(() => { pending = undefined; });
+      pending ??= credentials(file, account, 'docs', fetchIdentity).finally(() => { pending = undefined; });
       grant = await pending;
     }
     return { token: grant.token };
   } };
 }
 
-export function createClassroomReadOnlyClient({ file, account, verifyFallbackScopes = false, onRequest = () => {} }) {
+export function createClassroomReadOnlyClient({ file, account, verifyFallbackScopes = false, fetcher = fetch, fetchIdentity = fetch, onRequest = () => {} }) {
   let grant;
   return async (path, params) => {
     if (!/^courses(?:\/[0-9]+(?:\/students\/[0-9]+|\/teachers\/me|\/courseWork(?:\/[0-9]+(?:\/studentSubmissions(?:\/[A-Za-z0-9_-]{1,200})?)?)?)?)?$/.test(path)) {
       throw Object.assign(Error('CTA_CLASSROOM_PATH_INVALID'), { code: 'CTA_CLASSROOM_PATH_INVALID' });
     }
     for (let attempt = 0; attempt < 3; attempt++) {
-      if (!grant || Date.now() >= grant.validUntil) grant = await credentials(file, account, verifyFallbackScopes ? 'classroom' : undefined);
+      if (!grant || Date.now() >= grant.validUntil) grant = await credentials(file, account, verifyFallbackScopes ? 'classroom' : undefined, fetchIdentity);
       onRequest();
-      const response = await fetch('https://classroom.googleapis.com/v1/' + path + '?' + new URLSearchParams(params), {
+      const response = await fetcher('https://classroom.googleapis.com/v1/' + path + '?' + new URLSearchParams(params), {
         method: 'GET', headers: grant.headers, signal: AbortSignal.timeout(15_000),
       });
       if (response.ok) return response.json();

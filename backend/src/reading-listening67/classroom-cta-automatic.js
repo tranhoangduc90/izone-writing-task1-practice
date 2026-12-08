@@ -5,7 +5,8 @@ import { googleRetryAfterAt } from './classroom-cta-google.js';
 
 const id = value => typeof value === 'string' && /^[1-9][0-9]{0,19}$/.test(value);
 const errorCode = error => /^[A-Z0-9_]{1,100}$/.test(error?.code || '') ? error.code : 'CTA_AUTOMATIC_UNKNOWN';
-const throttled = error => error?.status === 429 || /(?:RATE_LIMITED|_429)$/.test(errorCode(error));
+const scopedQuota = error => error?.scopedGoogleQuota === true;
+const throttled = error => scopedQuota(error) || error?.status === 429 || /(?:RATE_LIMITED|_429)$/.test(errorCode(error));
 const draftTemplateCacheMs = 60_000;
 const publishedTemplateCacheMs = 15 * 60_000;
 const maxDraftCourseReadsPerRun = 240;
@@ -52,7 +53,7 @@ function productScope(adapter) {
 
 export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallbackDocs, adapters,
   maxCourses = 12, maxAssignments = 12, maxCopies = 4, maxScheduleCourses = 0,
-  log = () => {}, clock = Date.now, classroomSchedules }) {
+  log = () => {}, clock = Date.now, classroomSchedules, quotaRetry }) {
   if ((fallbackGet !== undefined && typeof fallbackGet !== 'function') ||
       (fallbackDocs !== undefined && (typeof fallbackGet !== 'function' || typeof fallbackDocs?.read !== 'function')) ||
       ![maxCourses, maxAssignments, maxCopies].every(limit => Number.isSafeInteger(limit) && limit > 0) ||
@@ -185,14 +186,12 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
     for (let start = 0; start < selected.length && clock() - began < draftPassBudgetMs; start += draftConcurrentCourses) {
       const batch = selected.slice(start, start + draftConcurrentCourses);
       const outcomes = await Promise.all(batch.map(course => observeCourseSchedules(course, runId, result)));
-      const blocked = outcomes.findIndex(Boolean);
       visited += batch.length;
       // Let the next slot visit the rest of the inventory even if one course is repeatedly limited.
       lastScheduleCourseId = batch.at(-1).courseId;
-      if (blocked >= 0) {
-        recordRateLimit(outcomes[blocked]);
-        break;
-      }
+      const limited = outcomes.filter(Boolean);
+      const stop = limited.map(recordRateLimit).some(Boolean);
+      if (stop) break;
     }
     emit('automatic_classroom_schedule_pass', runId, {
       scheduledCourseReads:visited, eligibleCourses:eligible.length, elapsedMs:clock() - began,
@@ -205,13 +204,37 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
     const result = { status: 'done', courses: 0, assignments: 0, created: 0, verified: 0, pending: 0, deferred: 0, readOnly };
     const managed = new Map();
     const recordRateLimit = error => {
+      if (scopedQuota(error)) {
+        result.quotaDeferred = (result.quotaDeferred ?? 0) + 1;
+        return false;
+      }
       result.rateLimited = true;
       const retryAt = googleRetryAfterAt(error.retryAfter, clock());
       if (retryAt !== undefined) result.googleRetryAt = retryAt;
+      return true;
     };
-    const postpone = (error, courseId, courseWorkId = null) => {
-      interruptedCourses.set(courseId, courseWorkId);
-      recordRateLimit(error);
+    const stored = new Map(), postponed = new Map();
+    if (quotaRetry) {
+      for (const item of await quotaRetry.due()) {
+        if (!stored.has(item.courseId)) stored.set(item.courseId, item);
+      }
+    }
+    const postpone = async (error, courseId, courseWorkId = null) => {
+      if (scopedQuota(error) && quotaRetry) {
+        const nextAt = error.retryAt;
+        if (!Number.isFinite(nextAt)) throw Error('CTA_GOOGLE_RETRY_TIME_INVALID');
+        await quotaRetry.postpone(courseId, courseWorkId, nextAt);
+        if (!postponed.has(courseId)) postponed.set(courseId, new Set());
+        postponed.get(courseId).add(courseWorkId);
+      } else {
+        interruptedCourses.set(courseId, courseWorkId);
+      }
+      return recordRateLimit(error);
+    };
+    const settle = async (courseId, courseWorkId) => {
+      if (stored.get(courseId)?.courseWorkId === courseWorkId && !postponed.get(courseId)?.has(courseWorkId)) {
+        await quotaRetry.settle(courseId, courseWorkId);
+      }
     };
     for (const reader of readers) {
       try {
@@ -229,7 +252,7 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
         const errorId = errorCode(error);
         result.status = 'partial';
         emit('automatic_classroom_inventory', runId, { accountIndex: reader.accountIndex, errorCode: errorId });
-        if (throttled(error)) { recordRateLimit(error); break; }
+        if (throttled(error) && recordRateLimit(error)) break;
       }
     }
     if (result.status === 'done') {
@@ -248,6 +271,9 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
         if (!managed.has(courseId)) latestCoursework.delete(courseId);
       }
       knownCourses = new Set(managed.keys());
+      for (const { courseId, courseWorkId } of stored.values()) {
+        if (!managed.has(courseId)) await settle(courseId, courseWorkId);
+      }
     }
     const courses = [...(result.rateLimited ? [] : managed.values())].sort((a, b) => a.courseId.localeCompare(b.courseId));
     if (maxScheduleCourses && courses.length && scheduleObservers.length)
@@ -275,7 +301,7 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
     }
     const priority = [...new Set([...scoped, dueCourse, ...recentlyAdded].filter(Boolean))].slice(0, priorityLimit);
     const retry = courses.length
-      ? managed.get([...interruptedCourses.keys()].find(courseId => managed.has(courseId)))
+      ? managed.get([...stored.keys(), ...interruptedCourses.keys()].find(courseId => managed.has(courseId)))
       : undefined;
     // Reserve one ordinary course before resuming a limited course so a repeated
     // rate limit on one assignment cannot stop the rest of the rotation.
@@ -287,7 +313,8 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
     scan: for (const course of result.rateLimited ? [] : selectedCourses) {
       if (course === dueCourse) lastPriorityScheduleCourseId = course.courseId;
       lastVisitWasRetry = course === retry;
-      const interruptedAssignment = interruptedCourses.get(course.courseId);
+      const storedAssignment = stored.get(course.courseId)?.courseWorkId;
+      const interruptedAssignment = storedAssignment ?? interruptedCourses.get(course.courseId);
       interruptedCourses.delete(course.courseId);
       newCourses.delete(course.courseId);
       if (course !== retry && (course === ordinary || !priority.includes(course))) lastCourseId = course.courseId;
@@ -300,6 +327,9 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
             if (products.some(product => product.includes(course.courseId,item.courseworkId))) all.push(item);
           }
           const resumeIndex = all.findIndex(item => item.courseworkId === interruptedAssignment);
+          if (storedAssignment === null || (storedAssignment && resumeIndex < 0)) {
+            await settle(course.courseId, storedAssignment);
+          }
           assignmentCursor = resumeIndex < 0
             ? (offset.get(course.courseId) ?? 0) % Math.max(1, all.length)
             : resumeIndex;
@@ -319,7 +349,7 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
               await observeDrafts(course, reader, runId, result);
             } catch (error) {
               reportScheduleError(course, reader, runId, result, error);
-              if (throttled(error)) { postpone(error, course.courseId, interruptedAssignment); break scan; }
+              if (throttled(error) && await postpone(error, course.courseId, interruptedAssignment)) break scan;
             }
           }
           break;
@@ -330,7 +360,7 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
           });
           if (['CTA_CLASSROOM_GET_403', 'CTA_CLASSROOM_GET_404'].includes(errorId) && index + 1 < course.readers.length) continue;
           result.status = 'partial';
-          if (throttled(error)) { postpone(error, course.courseId, interruptedAssignment); break scan; }
+          if (throttled(error) && await postpone(error, course.courseId, interruptedAssignment)) break scan;
           break;
         }
       }
@@ -352,7 +382,7 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
             const code = errorCode(error);
             result.status = 'partial';
             emit('automatic_classroom_assignment', runId, { ...productScope, errorCode:code, readOnly });
-            if (throttled(error)) { postpone(error, courseId, courseworkId); break scan; }
+            if (throttled(error) && await postpone(error, courseId, courseworkId)) break scan;
             continue;
           }
           let countedInventory = false;
@@ -413,7 +443,7 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
                   else {
                     result.status = 'partial';
                     emit('automatic_classroom_copy', runId, { ...logScope, sourceTag, errorCode: errorId });
-                    if (throttled(error)) { postpone(error, courseId, courseworkId); break scan; }
+                    if (throttled(error) && await postpone(error, courseId, courseworkId)) break scan;
                   }
                 }
               }
@@ -423,10 +453,11 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
               const errorId = errorCode(error);
               result.status = 'partial';
               emit('automatic_classroom_assignment', runId, { ...logScope, errorCode: errorId, readOnly });
-              if (throttled(error)) { postpone(error, courseId, courseworkId); break scan; }
+              if (throttled(error) && await postpone(error, courseId, courseworkId)) break scan;
             }
           }
         }
+        await settle(courseId, courseworkId);
         if (item !== promoted) offset.set(courseId, ++assignmentCursor);
       }
     }

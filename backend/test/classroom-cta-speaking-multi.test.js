@@ -99,7 +99,7 @@ test('roster must confirm each exact code and the expected class', async () => {
   assert.deepEqual(h.calls,['listening']);
 });
 
-test('the 15-minute lane waits for the native writer, then proves its personal links without rewriting them', async () => {
+test('the 15-minute lane verifies existing Google links and uses the name picker for other Speaking cards', async () => {
   const version='a'.repeat(64);
   const personal=Object.fromEntries([code1,code2].map(code=>{
     const url=new URL(makeUrl(code));
@@ -108,12 +108,20 @@ test('the 15-minute lane waits for the native writer, then proves its personal l
   }));
   let document=fixture({nested:true,personal:{[code1]:personal[code1]}});
   const calls=[];
+  let writes=0;
   const adapter=createK67MultiSpeakingCta({
-    docs:{read:async()=>document,write:async()=>assert.fail('The old lane must not write')},
-    api:{roster:async()=>assert.fail('The old lane must not create class links for the native rollout')},
+    docs:{read:async()=>document,async write(_,plan){
+      writes++;
+      assert.equal(plan.requests.length,2);
+      assert.ok(plan.requests.every(request=>request.updateTextStyle.textStyle.link.url===makeUrl(code2)));
+      document=fixture({nested:true,personal:{[code1]:personal[code1],[code2]:makeUrl(code2)}});
+    }},
+    api:{async roster(input){
+      assert.equal(input.assignmentCode,code2);
+      return {...input,lesson:14,assignmentStatus:'open'};
+    }},
     isKnownCode:()=>true,log:()=>{},
     nativeInventory:{
-      writesScope:()=>true,
       async verifyCopy(event,code,digest) {
         assert.equal(event.doc_id,id);
         assert.equal(digest,version);
@@ -124,10 +132,9 @@ test('the 15-minute lane waits for the native writer, then proves its personal l
   });
   const event={doc_id:id,class_name:classroom.classCode};
   const context={assertOwnership:async()=>{}};
-  await assert.rejects(()=>adapter(event,[code1,code2],context),{code:'CTA_PENDING'});
-  assert.deepEqual(calls,[code1]);
-  document=fixture({nested:true,personal});
-  const result=await adapter(event,[code1,code2],context);
-  assert.deepEqual(result.targets,[code1,code2].map(code=>({code,url:personal[code]})));
-  assert.deepEqual(calls,[code1,code1,code2]);
+  const expected=[{code:code1,url:personal[code1]},{code:code2,url:makeUrl(code2)}];
+  assert.deepEqual((await adapter(event,[code1,code2],context)).targets,expected);
+  assert.deepEqual((await adapter(event,[code1,code2],context)).targets,expected);
+  assert.equal(writes,1);
+  assert.deepEqual(calls,[code1,code1]);
 });

@@ -30,9 +30,8 @@ export function verifyK67MultiSpeaking(document, targets) {
   catch { return false; }
 }
 
-// On the native rollout the automatic inventory writes the personal links.
-// The legacy schedule only reads them back. Historical class links still use
-// the original writer and are checked against the current class roster.
+// The legacy schedule admits ERP-mapped classes. Keep their roster links and
+// verify any previously issued Google Classroom link before acknowledging it.
 export function createK67MultiSpeakingCta({ api, docs, isKnownCode, log, nativeInventory }) {
   return async (event, codes, context) => {
     const documentId = event.doc_id;
@@ -43,7 +42,6 @@ export function createK67MultiSpeakingCta({ api, docs, isKnownCode, log, nativeI
     requireMulti(current?.documentId === documentId && current.revisionId, 'SPEAKING_DOC_ID_MISMATCH');
     const targets = [];
     const requests = [];
-    const nativeOwns = nativeInventory?.writesScope(event, context.source?.classroom.sourceVersion);
     let issue;
     for (const code of codes) {
       try {
@@ -58,7 +56,6 @@ export function createK67MultiSpeakingCta({ api, docs, isKnownCode, log, nativeI
           targets.push({code,url:proof.url});
           continue;
         }
-        requireMulti(!nativeOwns,'CTA_PENDING');
         requireMulti(isKnownCode(code), 'SPEAKING_MULTI_CODE_UNKNOWN');
         const roster = await api.roster({ assignmentCode: code, classCode });
         requireMulti(roster?.assignmentCode === code && roster.classCode === classCode

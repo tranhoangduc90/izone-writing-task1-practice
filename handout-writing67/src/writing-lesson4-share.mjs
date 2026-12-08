@@ -187,6 +187,7 @@ export function lesson4ShareAnalyzer(callAI) {
       'summary: tìm tin nhắn trợ lý tổng kết đủ cả hai thân theo lựa chọn cuối của học viên, sau khi học viên đã chốt cả hai thân và quan điểm.',
       'Trả JSON {"milestones":[...]}. Trả tất cả chặng đủ bằng chứng, bỏ riêng chặng còn thiếu. Với analysis, reasons, effects và opinion, dùng {"stage":"analysis","promptId":"id của câu hỏi ngay trước","answerId":"id của tin nhắn học viên"} với stage tương ứng.',
       'Với ideas dùng {"stage":"ideas","body1AnswerIds":["id của tin nhắn học viên"],"body2AnswerIds":["id của tin nhắn học viên"]}. Mỗi danh sách chứa một hoặc hai ID khác nhau đủ chứng minh hai lựa chọn của thân đó. Với summary dùng {"stage":"summary","promptId":"id của tin tổng kết của trợ lý","answerId":null}.',
+      'Mỗi cặp promptId và answerId phải nằm trong một lượt hỏi–đáp, không có bất kỳ tin assistant nào chen giữa. Ví dụ t3 assistant hỏi, t4 user phân tích, t5 assistant mời chốt, t6 user chốt: chỉ ghép t3 với t4 hoặc t5 với t6. Có thể dùng cùng cặp cho reasons, effects và opinion nếu chính lượt đó đủ cả ba. Nếu chat dừng ở t6 thì summary là not_observed, vẫn ghi các mốc trước với cặp đúng.',
       stageStatesInstruction,
       'Một đề xuất của chatbot được tính là lựa chọn khi học viên đồng ý rõ với đúng ý hoặc đúng nhóm ý. Nếu sau đó học viên thay, bổ sung hoặc bỏ ý, dùng lượt chốt cuối. Ví dụ tổng kết lập trước lượt đổi ý không chứng minh summary.',
       JSON.stringify({ topic, stages, messages }),

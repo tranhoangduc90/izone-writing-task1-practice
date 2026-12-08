@@ -1,8 +1,10 @@
 import { readFileSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { OAuth2Client } from 'google-auth-library';
 import { Pool } from 'pg';
 import { createClassroomReadOnlyClient, createGoogleDocsReadOnlyAuth } from '../src/reading-listening67/classroom-cta-google.js';
+import { createCtaGoogleFetch, createCtaGoogleQuotaStore, ctaGoogleIdentity } from '../src/reading-listening67/classroom-cta-google-quota.js';
 import { createK67InternalClient, createK67MappingReader, createK67PortalClient, createK67SpeakingClient, createK67WritingSocketClient } from '../src/reading-listening67/classroom-cta-clients.js';
 import { createK67CtaStack } from '../src/reading-listening67/classroom-cta-stack.js';
 import { createAutomaticClassroomCtaScan } from '../src/reading-listening67/classroom-cta-automatic.js';
@@ -15,7 +17,7 @@ import { createPracticeCtaInventoryAdapter } from '../src/reading-listening67/cl
 import { createClassroomCtaDocumentLock } from '../src/reading-listening67/classroom-cta-pipeline.js';
 import { createPracticeMappingAuthority } from '../src/reading-listening67/classroom-practice-mapping.js';
 import { createPracticeWriter } from '../src/reading-listening67/classroom-practice-writer.js';
-import { createGoogleDocsAccount, createGoogleDocsTokenProvider } from '../src/google-docs-write/google.js';
+import { createGoogleDocsAccount, createGoogleDocsTokenProvider, docsAccountEmails } from '../src/google-docs-write/google.js';
 import { createPracticeVerifier } from '../src/reading-listening67/classroom-practice-verifier.js';
 import { createReading67GoogleDocs } from '../src/reading-listening67/web-homework-docs.js';
 import { verifyClassroomCopy } from '../src/reading-listening67/cta-confirmation-client.js';
@@ -69,29 +71,12 @@ SELECT JSON_OBJECT(
 FROM course_classes cc JOIN courses c ON c.id=cc.course_id
 WHERE c.short_name='67' AND c.deleted_at IS NULL AND cc.deleted_at IS NULL AND cc.status='on_going'`;
 const getPortal = () => metabase('/api/dataset', { database: config.portal.databaseId, type: 'native', native: { query: portalSql } });
-const classroomGet = createClassroomReadOnlyClient({ file: config.classroomOAuthFile, account: config.docsAccount,
-  onRequest: () => log({ stage: 'google', product: 'classroom', account: 'izone', method: 'GET' }) });
-const classroomFallbackGet = config.classroomFallbackOAuthFile ? createClassroomReadOnlyClient({
-  file: config.classroomFallbackOAuthFile, account: 'tranhoangduc90@gmail.com', verifyFallbackScopes: true,
-  onRequest: () => log({ stage: 'google', product: 'classroom', account: 'fallback', method: 'GET' }),
-}) : undefined;
-async function verifiedDocsAuth(file, account) {
-  const credential = JSON.parse(secret(file));
-  const auth = new OAuth2Client(credential.client_id ?? credential.clientId, credential.client_secret ?? credential.clientSecret);
-  auth.setCredentials({ refresh_token: credential.refresh_token ?? credential.refreshToken });
-  const access = await auth.getAccessToken();
-  const profile = await fetch('https://www.googleapis.com/drive/v3/about?fields=user(emailAddress)', {
-    headers: { authorization: 'Bearer ' + access.token }, signal: AbortSignal.timeout(10000), redirect: 'error',
-  });
-  if (!profile.ok || (await profile.json()).user?.emailAddress !== account) throw Error('CTA_DOCS_ACCOUNT_MISMATCH');
-  return auth;
-}
-const auth = await verifiedDocsAuth(config.docsOAuthFile, config.docsAccount);
-if (config.classroomFallbackDocsOAuthFile && !classroomFallbackGet) throw Error('CTA_DOCS_FALLBACK_ACCOUNT_REQUIRED');
-const fallbackDocsAuth = config.classroomFallbackDocsOAuthFile
-  ? createGoogleDocsReadOnlyAuth({ file: config.classroomFallbackDocsOAuthFile, account: 'tranhoangduc90@gmail.com' })
-  : undefined;
-if (fallbackDocsAuth) await fallbackDocsAuth.getAccessToken();
+const quotaMode = process.env.K67_CTA_GOOGLE_QUOTA_MODE ?? 'off';
+if (!['off', 'observe', 'guard'].includes(quotaMode)) throw Error('CTA_GOOGLE_QUOTA_MODE_INVALID');
+const quotaContext = new AsyncLocalStorage();
+const quotaStore = quotaMode === 'guard' ? createCtaGoogleQuotaStore({ pool }) : undefined;
+if (quotaStore) await quotaStore.ready();
+
 const traceGoogle = (url, options) => {
   const parsed = new URL(url);
   if (!['docs.googleapis.com', 'classroom.googleapis.com', 'www.googleapis.com'].includes(parsed.hostname)
@@ -99,8 +84,47 @@ const traceGoogle = (url, options) => {
   log({ stage: 'google', product: parsed.hostname, method: options?.method || 'GET' });
   return fetch(url, { ...options, redirect: 'error' });
 };
-const docs = createReading67GoogleDocs(auth, { fetcher: traceGoogle });
-const verifyCopy = verifyClassroomCopy(auth, { fetcher: traceGoogle });
+const quotaTransport = (file, account, labels = {}) => quotaMode === 'off' ? traceGoogle : createCtaGoogleFetch({
+  identity: ctaGoogleIdentity(JSON.parse(secret(file)), account),
+  quota: quotaStore, limits: config.googleQuotaLimits,
+  enforce: () => !!quotaStore && quotaContext.getStore() === true,
+  flow: () => quotaContext.getStore() === true ? 'automatic_cta' : 'other',
+  log, ...labels,
+});
+function classroomReader(file, account, accountLabel, verifyFallbackScopes) {
+  const transport = quotaMode === 'off' ? undefined : quotaTransport(file, account, { product: 'classroom', accountLabel });
+  return createClassroomReadOnlyClient({ file, account, verifyFallbackScopes, fetcher: transport, fetchIdentity: transport,
+    onRequest: transport ? undefined : () => log({ stage: 'google', product: 'classroom', account: accountLabel, method: 'GET' }),
+  });
+}
+const fallbackEmail = 'tranhoangduc90@gmail.com';
+const classroomGet = classroomReader(config.classroomOAuthFile, config.docsAccount, 'izone', false);
+const classroomFallbackGet = config.classroomFallbackOAuthFile
+  ? classroomReader(config.classroomFallbackOAuthFile, fallbackEmail, 'fallback', true) : undefined;
+const docsFetch = quotaTransport(config.docsOAuthFile, config.docsAccount);
+async function verifiedDocsAuth(file, account) {
+  const credential = JSON.parse(secret(file));
+  const auth = new OAuth2Client(credential.client_id ?? credential.clientId, credential.client_secret ?? credential.clientSecret);
+  auth.setCredentials({ refresh_token: credential.refresh_token ?? credential.refreshToken });
+  const access = await auth.getAccessToken();
+  const identityFetch = quotaMode === 'off' ? fetch : docsFetch;
+  const profile = await identityFetch('https://www.googleapis.com/drive/v3/about?fields=user(emailAddress)', {
+    headers: { authorization: 'Bearer ' + access.token }, signal: AbortSignal.timeout(10000), redirect: 'error',
+  });
+  if (!profile.ok || (await profile.json()).user?.emailAddress !== account) throw Error('CTA_DOCS_ACCOUNT_MISMATCH');
+  return auth;
+}
+const auth = await verifiedDocsAuth(config.docsOAuthFile, config.docsAccount);
+if (config.classroomFallbackDocsOAuthFile && !classroomFallbackGet) throw Error('CTA_DOCS_FALLBACK_ACCOUNT_REQUIRED');
+const fallbackDocsFetch = config.classroomFallbackDocsOAuthFile
+  ? quotaTransport(config.classroomFallbackDocsOAuthFile, fallbackEmail) : undefined;
+const fallbackDocsAuth = config.classroomFallbackDocsOAuthFile
+  ? createGoogleDocsReadOnlyAuth({ file: config.classroomFallbackDocsOAuthFile, account: fallbackEmail,
+    fetchIdentity: quotaMode === 'off' ? undefined : fallbackDocsFetch })
+  : undefined;
+if (fallbackDocsAuth) await fallbackDocsAuth.getAccessToken();
+const docs = createReading67GoogleDocs(auth, { fetcher: docsFetch });
+const verifyCopy = verifyClassroomCopy(auth, { fetcher: docsFetch });
 const speakingApi = createK67SpeakingClient(client(config.speaking, 'x-speaking-worker-secret'));
 const readingHomework = client(config.readingHomework);
 const listeningHomework = client(config.listeningHomework);
@@ -139,13 +163,13 @@ for (const [name,settings,request] of [
   if (settings?.enabled===true) autoAdapters.push(createNativeHomeworkCtaAdapter({name,request,settings}));
 }
 
-function createTemplateReader(authorization, documentClient) {
+function createTemplateReader(authorization, documentClient, fetcher) {
   async function file(id) {
     if (!/^[A-Za-z0-9_-]{20,200}$/.test(id)) throw Error('CTA_TEMPLATE_ID_INVALID');
     const credential = await authorization.getAccessToken();
     const uri = 'https://www.googleapis.com/drive/v3/files/' + encodeURIComponent(id)
       + '?fields=id,mimeType,trashed,owners(emailAddress)&supportsAllDrives=true';
-    const response = await traceGoogle(uri, {
+    const response = await fetcher(uri, {
       headers: { authorization: 'Bearer ' + credential.token }, signal: AbortSignal.timeout(5000),
     });
     if (!response.ok) {
@@ -166,9 +190,9 @@ function createTemplateReader(authorization, documentClient) {
     },
   };
 }
-const templateDocs={...createTemplateReader(auth, docs),write:(id,plan)=>docs.write(id,plan)};
+const templateDocs={...createTemplateReader(auth, docs, docsFetch),write:(id,plan)=>docs.write(id,plan)};
 const fallbackTemplateDocs=fallbackDocsAuth
-  ? createTemplateReader(fallbackDocsAuth, createReading67GoogleDocs(fallbackDocsAuth, { fetcher: traceGoogle }))
+  ? createTemplateReader(fallbackDocsAuth, createReading67GoogleDocs(fallbackDocsAuth, { fetcher: fallbackDocsFetch }), fallbackDocsFetch)
   : undefined;
 const practiceReleaseObservation=config.practiceClassroomScheduleObservation===true?createClassroomReleaseObservation({pool}):undefined;
 const practiceProducts={};
@@ -182,7 +206,8 @@ if(config.practiceClassroomWriter!==undefined){
   const accounts=Object.fromEntries([['primary',primaryCredentialsFile],['fallback',fallbackCredentialsFile]]
     .map(([role,file])=>{
       const getToken=createGoogleDocsTokenProvider({credentials:JSON.parse(secret(file))});
-      return [role,createGoogleDocsAccount({role,getToken,fetcher:traceGoogle,publishedOnly:true})];
+      const fetcher = quotaTransport(file, docsAccountEmails[role]);
+      return [role,createGoogleDocsAccount({role,getToken,fetcher,publishedOnly:true})];
     }));
   await pool.query('SELECT document_id,product,binding_id,attempt FROM reading_listening67.cta_classroom_practice_attempt LIMIT 0');
   practiceWriter=createPracticeWriter({pool,accounts,log});
@@ -201,11 +226,12 @@ for(const [name,settings,request] of [
 }
 const practiceVerifier=Object.keys(practiceProducts).length?createPracticeVerifier({products:practiceProducts,
   readers:[classroomGet,classroomFallbackGet].filter(Boolean),log}):undefined;
-const scanAutomatic = autoAdapters.length ? createAutomaticClassroomCtaScan({
+const runAutomatic = autoAdapters.length ? createAutomaticClassroomCtaScan({
   get:classroomGet,fallbackGet:classroomFallbackGet,docs:templateDocs,fallbackDocs:fallbackTemplateDocs,
   adapters:autoAdapters,log,classroomSchedules:practiceReleaseObservation,maxScheduleCourses:config.practiceClassroomScheduleCourses ?? 0,
-  ...automaticScan,
+  ...automaticScan, quotaRetry: quotaStore,
 }) : undefined;
+const scanAutomatic = runAutomatic && (input => quotaContext.run(true, () => runAutomatic(input)));
 const workSignal = createK67CtaWorkSignal();
 
 const { runtime, manualDocuments, ready } = createK67CtaStack({
@@ -259,7 +285,7 @@ if (config.enabled && config.manualPage?.enabled === true) {
 }
 const server = createK67CtaHttp({ runtime: activeRuntime, manualDocuments: config.enabled ? manualDocuments : undefined,
   manualPage, practiceVerifier, token: secret(config.operatorTokenFile), ready, log });
-server.listen(config.listenPort, config.listenHost, () => log({ stage: 'runtime', mode: config.enabled ? 'active' : 'standby' }));
+server.listen(config.listenPort, config.listenHost, () => log({ stage: 'runtime', mode: config.enabled ? 'active' : 'standby', quotaMode }));
 const stop = config.enabled ? startK67CtaLoops({ runtime, workSignal, log }) : async () => {};
 let closing = false;
 async function shutdown() {

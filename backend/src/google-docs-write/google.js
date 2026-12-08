@@ -77,7 +77,8 @@ export function createGoogleDocsAccount({ role, getToken, fetcher = fetch, befor
           headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
           ...(body && { body: JSON.stringify(body) }),
         });
-      } catch {
+      } catch (error) {
+        if (error?.scopedGoogleQuota === true) throw error;
         throw new DocsWriteError('DOC_TRANSPORT_UNAVAILABLE', { uncertain: method === 'POST' });
       }
       if (response.status === 401 && pass === 0) {

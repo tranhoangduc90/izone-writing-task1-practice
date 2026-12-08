@@ -46,6 +46,14 @@ Tuyến tự nhận theo mã chạy theo nhịp một phút, tối đa 12 lớp 
 
 ## Lịch và đường chạy tay
 
+### Theo dõi và xử lý hạn mức Google
+
+`K67_CTA_GOOGLE_QUOTA_MODE=observe` thêm dấu dự án, dấu băm tài khoản và kết quả transport vào log `google`. Ở chế độ này Google vẫn trả đúng phản hồi cho xử lý hiện hành. Đếm `sent`, `google_quota` và `transport_error` riêng với `cooling_down` và `internal_limit`. Trạng thái Google 429 khác giới hạn nội bộ và lỗi quyền thông thường. OAuth refresh đi theo đường xác thực hiện có.
+
+Áp dụng migration `2026-12-08-classroom-cta-google-quota.sql` trước khi bật `guard`. Tự gắn theo mã dùng dữ liệu chờ trong PostgreSQL, gồm cả lớp và Coursework cần quay lại. Google xác định giới hạn theo tài khoản thì giữ đúng tài khoản; nếu không rõ, giữ phạm vi API trong dự án. Các nhóm độc lập và lịch 15 phút tiếp tục chạy. API thao tác trực tiếp và tuyến cũ chỉ ghi số đo trong gói này. `off` khôi phục đường cũ. Để quay lui, giữ hai bảng mới, biên nhận hiện hành và dữ liệu Google.
+
+Ở `guard`, `googleQuotaLimits` có thể quy định `project`, `account` hoặc `accounts` theo API và `read`/`write`, mỗi mức có `limit` và `reserved`. Cấu hình vắng mặt chỉ bật chờ sau quota Google, còn nấc giới hạn nội bộ chờ dữ liệu sử dụng của các dịch vụ cùng tài khoản. Dùng dấu `quotaAccount` trong log để kiểm phân bổ theo từng tài khoản. Một lượt gọi bị giữ trước khi đi Google không cộng vào số vận chuyển.
+
 - `GET /ready` dùng Bearer nội bộ. Trả 200 khi các phụ thuộc khởi động và bảng cần thiết đọc được.
 - `POST /manual` dùng Bearer nội bộ. JSON gồm `classCode` và tùy chọn `courseWorkId`. Chỉ lớp do backend sở hữu mới có thể phát việc. Lượt trả kết quả quét và số việc đã đưa vào hàng, kết quả ghi đến sau qua worker.
 - `POST /manual-docs/submit` và `POST /manual-docs/status` dùng cùng Bearer nội bộ. JSON nhận tối đa 20 `docId` duy nhất. Kết quả theo từng Doc, gồm tìm nguồn, nguồn mơ hồ, chưa xử lý, đã lên hàng và đã xác minh. Tích hợp nhánh web qua gateway có phiên vận hành. Giữ token trong gateway, ngoài mã Pages. Trang tương thích cũ còn gọi cả hai webhook n8n, cần chuyển cả gửi và kiểm trạng thái.

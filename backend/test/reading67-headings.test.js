@@ -87,12 +87,53 @@ test('Công nhận lời chatbot cả bài; chặn tự khai, lời trong prompt
  const quoted=messages.map(m=>({...m}));quoted[2].text='```\n'+messages[2].text+'\n```';await assert.rejects(()=>verifyReadingPractice({messages:quoted},'Nén cấp 1',analyze),/COMPLETION_QUOTED_EXAMPLE/);
  const unfinished=async()=>({completed:false,confidence:1});assert.equal((await verifyReadingPractice({messages},'Nén cấp 1',unfinished,async()=>null)).status,'rejected');
 });
-test('Mercy Rule với lời dừng: chỉ công nhận lời chatbot kết thúc đúng bài',async()=>{
- const messages=[{role:'user',text:'Tôi thử nén lại.'},{role:'assistant',text:'Bạn đã thử ba lần ở Level 2. Hôm nay chúng ta tạm nghỉ để tránh quá tải.'}];
- const result={stopped:true,matched:true,confidence:.99,reason:'mercy_rule',candidateId:'m1'};
- const call=async()=>new Response(JSON.stringify({text:JSON.stringify(result)}));assert.equal((await analyzeReadingStop(messages,'Reading nén cấp 1',call)).reason,'mercy_rule');
- result.candidateId='m99';await assert.rejects(()=>analyzeReadingStop(messages,'Reading nén cấp 1',call),{code:'SHARE_EVIDENCE_INVALID'});
+test('Mercy Rule AI chỉ công nhận ba lượt cùng cấp có bằng chứng trước lời dừng',async()=>{
+ const questions=[readingQuestion(2),readingQuestion(2),readingQuestion(2)];
+ const messages=questions.flatMap(question=>[question,readingReply,readingMiss]);
+ messages.push(turn('assistant','Hôm nay chúng ta tạm nghỉ để tránh quá tải.'));
+ const event=(index,level=2)=>({questionId:'t'+index,answerId:'t'+(index+1),assessmentId:'t'+(index+2),level,outcome:'incorrect'});
+ const result={stopped:true,matched:true,confidence:.99,reason:'mercy_rule',candidateId:'m9',events:[event(1),event(4),event(7)]};
+ const call=async()=>Response.json({text:JSON.stringify(result)});
+ const verified=await analyzeReadingStop(messages,'Reading nén cấp 1',call);
+ assert.equal(verified.reason,'mercy_rule');
+ assert.equal(verified.events.length,3);
+ for(const events of [[event(1),event(4)], [event(1),event(1),event(7)], [event(1),event(4,1),event(7)],
+   [event(1),event(4),{...event(7),answerId:'t7'}]]) {
+  await assert.rejects(analyzeReadingStop(messages,'Reading nén cấp 1',
+   async()=>Response.json({text:JSON.stringify({...result,events})})),{code:'SHARE_EVIDENCE_INVALID'});
+ }
+ result.candidateId='m99';
+ await assert.rejects(analyzeReadingStop(messages,'Reading nén cấp 1',call),{code:'SHARE_EVIDENCE_INVALID'});
 });
+
+test('Ngưỡng Reading kiểm SOS đầu và hai câu đúng liên tiếp ở cấp kế tiếp',async()=>{
+ const messages=[readingQuestion(1),turn('user','SOS'),readingHelp,readingQuestion(2),readingReply,readingPass,
+  readingQuestion(2),readingReply,readingPass,turn('assistant','Bây giờ chúng ta dừng bài và tổng kết.')];
+ const result={stopped:true,matched:true,confidence:.99,reason:'threshold',candidateId:'m9',events:[
+  {questionId:'t1',answerId:'t2',assessmentId:'t3',level:1,outcome:'sos'},
+  {questionId:'t4',answerId:'t5',assessmentId:'t6',level:2,outcome:'correct'},
+  {questionId:'t7',answerId:'t8',assessmentId:'t9',level:2,outcome:'correct'},
+ ]};
+ const call=async()=>Response.json({text:JSON.stringify(result)});
+ assert.equal((await analyzeReadingStop(messages,'Reading nén cấp 1',call)).reason,'threshold');
+ await assert.rejects(analyzeReadingStop(messages.map((msg,index)=>index===7?turn('user','SOS'):msg),
+  'Reading nén cấp 1',call),{code:'SHARE_EVIDENCE_INVALID'});
+ await assert.rejects(analyzeReadingStop(messages,'Reading nén cấp 1',async()=>Response.json({
+  text:JSON.stringify({stopped:false,context:'insufficient'})
+ })),{code:'SHARE_CONTEXT_INSUFFICIENT'});
+});
+
+test('Tốt nghiệp Level 5 cần dẫn chứng mức 5 và đã không dùng SOS',async()=>{
+ const messages=[readingQuestion(5),readingReply,readingPass,turn('assistant','Bạn tốt nghiệp buổi luyện này.')];
+ const result={stopped:true,matched:true,confidence:.99,reason:'level5',candidateId:'m3',events:[
+  {questionId:'t1',answerId:'t2',assessmentId:'t3',level:5,outcome:'correct'},
+ ]};
+ const call=async()=>Response.json({text:JSON.stringify(result)});
+ assert.equal((await analyzeReadingStop(messages,'Reading nén cấp 1',call)).reason,'level5');
+ await assert.rejects(analyzeReadingStop(messages.map((msg,index)=>index===0?readingQuestion(4):msg),
+  'Reading nén cấp 1',call),{code:'SHARE_EVIDENCE_INVALID'});
+});
+
 const turn=(role,text)=>({role,text});
 const readingQuestion=level=>turn('assistant',`**\\[Level ${level} - Band ${level+4}.0\\] Câu tiếp theo**\n\nThe early warning system helped residents prepare for severe floods.\n\n🎯 Nén câu này thành một câu tiếng Việt.`);
 const readingReply=turn('user','Cảnh báo sớm giúp dân chuẩn bị.');

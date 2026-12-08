@@ -12,7 +12,10 @@ import {LESSON6_SHARE_POLICY,LESSON6_TITLE,LESSON6_TOPIC} from './writing-lesson
 
 import {FASHION_SHARE_POLICY,FASHION_IDEAS_TITLE,FASHION_TOPIC} from './writing-fashion-homework.mjs';
 
+import {PRACTICE01_IDEAS,PRACTICE01_SHARE_POLICY,PRACTICE01_TITLE,PRACTICE01_TOPIC} from './writing-practice01-share.mjs';
+
 const shareLessons = new Map([
+ [PRACTICE01_IDEAS, {policy:PRACTICE01_SHARE_POLICY,title:PRACTICE01_TITLE,topic:PRACTICE01_TOPIC}],
  ['lesson8', {policy:FASHION_SHARE_POLICY,title:FASHION_IDEAS_TITLE,topic:FASHION_TOPIC}],
  ['lesson4', {policy:LESSON4_SHARE_POLICY,title:LESSON4_TITLE,topic:LESSON4_TOPIC}],
  ['lesson6', {policy:LESSON6_SHARE_POLICY,title:LESSON6_TITLE,topic:LESSON6_TOPIC}],
@@ -29,7 +32,9 @@ export function validateLesson(value,key){
  if(value?.preparationMode!==undefined&&value.preparationMode!=='ideas-first-v1')throw new Error('LESSON_CONFIG_INVALID');
  if(value?.preparationMode!==undefined&&value.handoutMode!=='two-bodies-v1')throw new Error('LESSON_CONFIG_INVALID');
  if(value?.handoutMode==='two-bodies-v1'){
-  if(value.activity!==key||!/^lesson[1-9]\d*$/.test(key)||key!=='lesson'+value.number||value.workflowMode!=='whole-chain-v1'||value.objective!=='BAX'||['title','shortTitle','topic','aInstruction','ideaHint','promptVersion','description','helpTitle'].some(k=>typeof value[k]!=='string'||!value[k].trim())||!Array.isArray(value.classes)||!value.classes.length||value.classes.some(c=>typeof c!=='string'||!c.trim())||!Array.isArray(value.bodies)||value.bodies.length!==2||value.bodies.some((b,i)=>b.body!==i+1||b.objective!=='BAX'||['title','focus','ideaHint','topicInstruction','chainInstruction','comparisonInstruction'].some(k=>typeof b[k]!=='string'||!b[k].trim()))||!Array.isArray(value.helpItems)||value.helpItems.length!==3||value.helpItems.some(x=>typeof x!=='string'||!x.trim())||value.defaultClass!==undefined&&!value.classes.includes(value.defaultClass))throw new Error('LESSON_CONFIG_INVALID');
+  const practice = value.number===1 && ['practice01-ideas','practice01-outline'].includes(key) && value.topic===PRACTICE01_TOPIC;
+  const numberedLesson = /^lesson[1-9]\d*$/.test(key) && key==='lesson'+value.number;
+  if(value.activity!==key||!(practice||numberedLesson)||value.workflowMode!=='whole-chain-v1'||value.objective!=='BAX'||['title','shortTitle','topic','aInstruction','ideaHint','promptVersion','description','helpTitle'].some(k=>typeof value[k]!=='string'||!value[k].trim())||!Array.isArray(value.classes)||!value.classes.length||value.classes.some(c=>typeof c!=='string'||!c.trim())||!Array.isArray(value.bodies)||value.bodies.length!==2||value.bodies.some((b,i)=>b.body!==i+1||b.objective!=='BAX'||['title','focus','ideaHint','topicInstruction','chainInstruction','comparisonInstruction'].some(k=>typeof b[k]!=='string'||!b[k].trim()))||!Array.isArray(value.helpItems)||value.helpItems.length!==3||value.helpItems.some(x=>typeof x!=='string'||!x.trim())||value.defaultClass!==undefined&&!value.classes.includes(value.defaultClass))throw new Error('LESSON_CONFIG_INVALID');
   const safe={...value,bodies:value.bodies.map(b=>Object.fromEntries(['body','objective','title','focus','ideaHint','topicInstruction','chainInstruction','comparisonInstruction'].map(k=>[k,b[k]])))};
   return publicLesson(safe);
  }

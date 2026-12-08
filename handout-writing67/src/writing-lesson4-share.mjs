@@ -180,7 +180,7 @@ export function lesson4ShareAnalyzer(callAI) {
 }
 
 export function createLesson4ShareWorker({ store, readShare, analyze, clock = Date.now,
-  activity = 'lesson4', verify = verifyLesson4Conversation, recognizerVersion = RECOGNIZER_VERSION }) {
+  activity = 'lesson4', verify = verifyLesson4Conversation, recognizerVersion = RECOGNIZER_VERSION, starterUrl }) {
   return async function once() {
     const now = clock();
     const session = await store.claimLesson4Share(now, activity);
@@ -194,11 +194,16 @@ export function createLesson4ShareWorker({ store, readShare, analyze, clock = Da
     });
     let startedAnalysis = false;
     try {
+      if (starterUrl && url === starterUrl) {
+        await update({status:'rejected',stage:'starter',recognizerVersion,finishedAt:clock(),
+          message:'Đây là link mở bài. Em hãy tiếp tục luyện và dán link của cuộc trò chuyện em đã hoàn thành.'});
+        return true;
+      }
       const conversation = await readShare(url);
       const outcome = await verify(conversation, async input => {
         if (!await update({ analysisStartedAt: clock() })) throw error('SHARE_SUPERSEDED', 409);
         startedAnalysis = true;
-        return analyze(input);
+        return analyze(input, { practiceRef: id });
       });
       await update({ ...outcome, recognizerVersion, finishedAt: clock() });
     } catch (failure) {

@@ -1,0 +1,23 @@
+{
+  "practice01-ideas": {
+    "version": "practice01-ideas-rubric-v1",
+    "outlineRubric": "Dùng tiếng Việt, gọi học viên là em. Chỉ kiểm hướng lập luận và hai ý của thân đang chấm. Thông điệp nêu rõ kỹ năng nào quan trọng hơn, với cùng tình huống hoặc cùng mục tiêu. Hai ý làm hai công việc khác nhau và cùng chứng minh thông điệp. Đề bàn đời sống thường ngày. Chấp nhận một phía, nhượng bộ và đánh giá có điều kiện khi người viết chốt nhận định nhất quán. Đối chiếu thân còn lại để tránh tái dùng cùng tình huống với cùng cơ chế và kết quả. Nhượng bộ hợp lý không bị trừ vì có hướng so sánh khác lập trường chính. Khi cần sửa, chỉ ra vướng ở ô nào và hỏi gợi mở."
+  },
+  "practice01-outline": {
+    "version": "practice01-outline-rubric-v1",
+    "bodyRubrics": {
+      "1": {
+        "topic": "Kiểm Topic Sentence tiếng Anh cho đúng thân đã chỉ định. Câu phải nêu được nhận định của đoạn, phạm vi so sánh hai kỹ năng và bao quát hai ý đã xác nhận. Nếu muốn nhượng bộ, giới hạn bối cảnh và báo rõ vai trò của đoạn. Nhận xét ngắn bằng tiếng Việt; yêu cầu học viên tự viết.",
+        "si1": "Kiểm chuỗi A → X → B của ý 1. A là đầu vào hoặc tình huống; X giải thích cơ chế nối; B là kết quả từ X và đóng góp cho nhận định so sánh. Tránh coi ví dụ là lập luận đủ hoặc dùng một lợi ích rời để kết luận bên kia kém quan trọng. Chỉ ra mắt xích cần sửa bằng câu hỏi.",
+        "si2": "Kiểm chuỗi A → X → B của ý 2 theo cùng chuẩn. Ý 2 cần có đóng góp riêng so với chuỗi ý 1 đã đạt. Có thể cùng một chủ đề nhưng phải khác cơ chế hoặc kết quả có ý nghĩa. Chỉ ra mắt xích cần sửa bằng câu hỏi, không làm bài thay.",
+        "vocab": "Chỉ lấy hai chuỗi đã duyệt của thân đang chấm. Trả đúng hai cụm tiếng Anh khác nhau mỗi nhóm A1, X1, B1, A2, X2, B2. Một cụm tối đa năm từ, có nghĩa tiếng Việt đúng với nội dung ô. Ưu tiên cụm tự nhiên để diễn đạt điều người học muốn nói; không tự thêm ví dụ, thuật ngữ, kết luận hoặc viết sẵn câu."
+      },
+      "2": {
+        "topic": "Kiểm Topic Sentence tiếng Anh cho đúng thân đã chỉ định. Câu phải nêu được nhận định của đoạn, phạm vi so sánh hai kỹ năng và bao quát hai ý đã xác nhận. Nếu muốn nhượng bộ, giới hạn bối cảnh và báo rõ vai trò của đoạn. Nhận xét ngắn bằng tiếng Việt; yêu cầu học viên tự viết.",
+        "si1": "Kiểm chuỗi A → X → B của ý 1. A là đầu vào hoặc tình huống; X giải thích cơ chế nối; B là kết quả từ X và đóng góp cho nhận định so sánh. Tránh coi ví dụ là lập luận đủ hoặc dùng một lợi ích rời để kết luận bên kia kém quan trọng. Chỉ ra mắt xích cần sửa bằng câu hỏi.",
+        "si2": "Kiểm chuỗi A → X → B của ý 2 theo cùng chuẩn. Ý 2 cần có đóng góp riêng so với chuỗi ý 1 đã đạt. Có thể cùng một chủ đề nhưng phải khác cơ chế hoặc kết quả có ý nghĩa. Chỉ ra mắt xích cần sửa bằng câu hỏi, không làm bài thay.",
+        "vocab": "Chỉ lấy hai chuỗi đã duyệt của thân đang chấm. Trả đúng hai cụm tiếng Anh khác nhau mỗi nhóm A1, X1, B1, A2, X2, B2. Một cụm tối đa năm từ, có nghĩa tiếng Việt đúng với nội dung ô. Ưu tiên cụm tự nhiên để diễn đạt điều người học muốn nói; không tự thêm ví dụ, thuật ngữ, kết luận hoặc viết sẵn câu."
+      }
+    }
+  }
+}

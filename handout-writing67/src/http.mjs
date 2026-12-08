@@ -5,6 +5,8 @@ import { PRODUCT, fail } from './service.mjs';
 
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const prefix='/api/handout67/v1';
+const practice01Integration=prefix+'/integrations/homework/practice01/';
+const privateWritingActivities = new Set(['lesson4','lesson6','lesson8','practice01-ideas','practice01-outline']);
 const equal=(a,b)=>typeof a==='string'&&typeof b==='string'&&Buffer.byteLength(a)===Buffer.byteLength(b)&&timingSafeEqual(Buffer.from(a),Buffer.from(b));
 async function jsonBody(req,maxBytes=32768) {
   let length=0;const chunks=[];
@@ -62,13 +64,17 @@ export function createApi({service,teacher=null,processor=null,origins,internalS
         path===prefix+'/integrations/homework/lesson7/writing-outline';
       const lesson7Entry=!origin&&writingEntryKey&&lesson7Writing&&req.method==='POST'&&
         equal(req.headers.authorization,'Bearer '+writingEntryKey);
+      const practice01Action=req.method==='POST'&&path.startsWith(practice01Integration)
+        ? path.slice(practice01Integration.length) : null;
+      const practice01Entry=Boolean(practice01Action&&!origin&&writingEntryKey&&equal(req.headers.authorization,'Bearer '+writingEntryKey));
+      if(practice01Action&&!practice01Entry)fail('WRITING_ENTRY_REQUIRED',403);
       const verifiedFashion=!origin&&writingEntryKey&&equal(req.headers.authorization,'Bearer '+writingEntryKey)&&
         (path.startsWith(prefix+'/integrations/homework/lesson8/')||path.startsWith(prefix+'/integrations/homework/lesson9/')||
           path===prefix+'/roster'&&['lesson8','lesson9'].includes(requestUrl.searchParams.get('activity')));
       if(!internal && path!==prefix+'/health'){
         const now=Date.now();
         // The authenticated Docs worker reads independently of the public entry budget.
-        let key=verifiedFashion?'writing-fashion-bridge':lesson6Read?'writing-lesson6-read':lesson7Entry?'writing-lesson7-entry':lesson3Entry?'writing-lesson3-entry':'bootstrap:'+networkAddress(req);
+        let key=practice01Entry?'writing-practice01-bridge':verifiedFashion?'writing-fashion-bridge':lesson6Read?'writing-lesson6-read':lesson7Entry?'writing-lesson7-entry':lesson3Entry?'writing-lesson3-entry':'bootstrap:'+networkAddress(req);
         const sessionPath=path.match(/^\/api\/handout67\/v1\/sessions\/([^/]+)(?:\/|$)/);
         if(sessionPath && uuid.test(sessionPath[1])) {
           service.authorizeSession(sessionPath[1],req.headers.authorization?.replace(/^Bearer /,''));
@@ -77,7 +83,7 @@ export function createApi({service,teacher=null,processor=null,origins,internalS
         for(const [k,v] of limits)if(v.until<=now)limits.delete(k);
         if(limits.size>=10000&&!limits.has(key))fail('RATE_LIMITED',429);
         const bucket=limits.get(key)||{until:now+60000,count:0};bucket.count++;limits.set(key,bucket);
-        if(bucket.count>(lesson6Read||lesson7Entry||lesson3Entry||verifiedFashion?480:120)){res.setHeader('Retry-After','60');fail('RATE_LIMITED',429);}
+        if(bucket.count>(practice01Entry||lesson6Read||lesson7Entry||lesson3Entry||verifiedFashion?480:120)){res.setHeader('Retry-After','60');fail('RATE_LIMITED',429);}
       }
       let value,status=200;
       if(teacherPath){
@@ -117,16 +123,22 @@ export function createApi({service,teacher=null,processor=null,origins,internalS
           }
         }
       }else if(path===prefix+'/health'&&req.method==='GET')value={productId:PRODUCT,version:'0.1.0',status:'alive'};
-      else if(path.startsWith(prefix+'/lessons/')&&req.method==='GET')value={lesson:service.lesson(path.slice((prefix+'/lessons/').length))};
+      else if(path.startsWith(prefix+'/lessons/')&&req.method==='GET'){
+        const activity=path.slice((prefix+'/lessons/').length);
+        if(['practice01-ideas','practice01-outline'].includes(activity)&&
+          (origin||!writingEntryKey||!equal(req.headers.authorization,'Bearer '+writingEntryKey)))
+          fail('WRITING_ENTRY_REQUIRED',403);
+        value={lesson:service.lesson(activity)};
+      }
       else if(path===prefix+'/roster'&&req.method==='GET'){
         const activity=requestUrl.searchParams.get('activity')||'lesson5';
-        if(['lesson4','lesson6','lesson8'].includes(activity)&&!equal(req.headers.authorization,writingEntryKey&&'Bearer '+writingEntryKey))fail('WRITING_ENTRY_REQUIRED',403);
+        if(privateWritingActivities.has(activity)&&!equal(req.headers.authorization,writingEntryKey&&'Bearer '+writingEntryKey))fail('WRITING_ENTRY_REQUIRED',403);
         const verified=!origin&&writingEntryKey&&equal(req.headers.authorization,'Bearer '+writingEntryKey);
         value={classes:await (activity==='lesson9'&&!verified?service.publicRoster(activity):service.roster(activity))};
       }
       else if(path===prefix+'/sessions'&&req.method==='POST'){
         const input=await jsonBody(req);
-        if(['lesson4','lesson6','lesson8'].includes(input?.activity)&&!equal(req.headers.authorization,writingEntryKey&&'Bearer '+writingEntryKey))fail('WRITING_ENTRY_REQUIRED',403);
+        if(privateWritingActivities.has(input?.activity)&&!equal(req.headers.authorization,writingEntryKey&&'Bearer '+writingEntryKey))fail('WRITING_ENTRY_REQUIRED',403);
         const verifiedClassroomIdeas=!origin&&Boolean(writingEntryKey)&&equal(req.headers.authorization,'Bearer '+writingEntryKey);
         value=await service.open(input,req.headers.authorization?.replace(/^Bearer /,''),{verifiedClassroomIdeas});status=201;
       }
@@ -134,6 +146,13 @@ export function createApi({service,teacher=null,processor=null,origins,internalS
         if(origin||!writingEntryKey||!equal(req.headers.authorization,'Bearer '+writingEntryKey))fail('WRITING_ENTRY_REQUIRED',403);
         const {classRef,studentRef,lesson4Entry}=await jsonBody(req);
         value=await service.open({activity:'lesson5',classRef,studentRef},undefined,{verifiedLesson5:true,lesson4Entry});status=201;
+      }
+      else if(practice01Entry){
+        const input=await jsonBody(req);
+        if(practice01Action==='open-ideas'){value=await service.openPractice01Ideas(input);status=201;}
+        else if(practice01Action==='open-outline'){value=await service.transferPractice01Ideas(input);status=201;}
+        else if(practice01Action==='outline-snapshot'){value={outline:await service.practice01OutlineSnapshot(input)};}
+        else fail('NOT_FOUND',404);
       }
       else if(req.method==='POST'&&[prefix+'/integrations/homework/classroom-guided/open',
         prefix+'/integrations/homework/classroom-guided/outline'].includes(path)){
@@ -214,6 +233,8 @@ export function createApi({service,teacher=null,processor=null,origins,internalS
         const match=path.match(/^\/api\/handout67\/v1\/sessions\/([^/]+)(?:\/(practice|responses|checks|attest|edit|threads|idea2|vocabulary\/(?:[012]|all)\/retry))?$/);
         if(!match||!uuid.test(match[1]))fail('NOT_FOUND',404);
         const ref=match[1],token=req.headers.authorization?.replace(/^Bearer /,'');
+        if(token?.startsWith('writing-q51-')&&(origin||!writingEntryKey||!equal(req.headers['x-handout67-writing-entry'],writingEntryKey)))
+          fail('WRITING_ENTRY_REQUIRED',403);
         if((token?.startsWith('writing4-')||token?.startsWith('writing6-classroom-')||token?.startsWith('writing-guided-')||token?.startsWith('writing7-')||token?.startsWith('writing8-')||token?.startsWith('writing9-'))&&!equal(req.headers['x-handout67-writing-entry'],writingEntryKey))fail('WRITING_ENTRY_REQUIRED',403);
         if(req.method==='GET'&&!match[2]){
           const result=await service.readForPoll(ref,token,req.headers['if-none-match']);

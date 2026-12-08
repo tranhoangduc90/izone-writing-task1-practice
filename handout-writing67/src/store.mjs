@@ -76,6 +76,11 @@ export function createStore(db,{clock=Date.now,onQueueCommitted,onQueueError=()=
       const result = await db.query('SELECT payload FROM handout67.session WHERE identity_key=$1', [identity]);
       return result.rows[0]?.payload;
     },
+    async readIdentities(identities) {
+      const {rows}=await db.query('SELECT identity_key,payload FROM handout67.session WHERE identity_key=ANY($1::text[])',[identities]);
+      const byIdentity=new Map(rows.map(row=>[row.identity_key,row.payload]));
+      return identities.map(identity=>byIdentity.get(identity));
+    },
     async read(ref) {
       const result = await db.query('SELECT payload FROM handout67.session WHERE ref=$1', [ref]);
       return result.rows[0]?.payload;

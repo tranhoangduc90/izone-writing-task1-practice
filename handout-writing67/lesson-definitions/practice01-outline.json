@@ -1,0 +1,43 @@
+{
+  "activity": "practice01-outline",
+  "number": 1,
+  "title": "Writing thực chiến 01 · Dàn ý",
+  "shortTitle": "Writing thực chiến 01",
+  "topic": "Mathematical skills are more important than communication skills in everyday life. To what extent do you agree or disagree?",
+  "aInstruction": "Lấy những ý đã chốt để viết câu chủ đề và dựng các chuỗi giải thích.",
+  "ideaHint": "Gắn mỗi ý với một tình huống hoặc mục tiêu trong đời sống hằng ngày.",
+  "description": "Kiểm Topic Sentence và hai chuỗi A → X → B cho mỗi thân bài.",
+  "rosterScope": "lesson",
+  "workflowMode": "whole-chain-v1",
+  "workflowVersion": 1,
+  "handoutMode": "two-bodies-v1",
+  "objective": "BAX",
+  "helpTitle": "Chọn ý cho đề so sánh",
+  "helpItems": [
+    "Xác định kỹ năng nào có ảnh hưởng lớn hơn và trong phạm vi nào.",
+    "Đặt cả hai kỹ năng vào cùng tình huống và xét mức đóng góp của từng kỹ năng.",
+    "Dùng hai ý làm hai công việc khác nhau trong mỗi thân bài. Giữ lập trường xuyên suốt."
+  ],
+  "bodies": [
+    {
+      "body": 1,
+      "objective": "BAX",
+      "title": "Thân bài 1",
+      "focus": "Triển khai hai ý đã chốt thành hai chuỗi A → X → B.",
+      "ideaHint": "Nêu tình huống và nhận định bạn muốn làm rõ.",
+      "topicInstruction": "Viết một Topic Sentence tiếng Anh. Cả hai chuỗi cần làm rõ câu này.",
+      "chainInstruction": "A nêu tình huống, X lý giải và B trả lại kết luận so sánh.",
+      "comparisonInstruction": "Đối chiếu nhận định của thân với quan điểm cả bài."
+    },
+    {
+      "body": 2,
+      "objective": "BAX",
+      "title": "Thân bài 2",
+      "focus": "Triển khai hai ý đã chốt thành hai chuỗi A → X → B.",
+      "ideaHint": "Nêu tình huống và nhận định bạn muốn làm rõ.",
+      "topicInstruction": "Viết một Topic Sentence tiếng Anh. Cả hai chuỗi cần làm rõ câu này.",
+      "chainInstruction": "A nêu tình huống, X lý giải và B trả lại kết luận so sánh.",
+      "comparisonInstruction": "Đối chiếu nhận định của thân với quan điểm cả bài."
+    }
+  ]
+}

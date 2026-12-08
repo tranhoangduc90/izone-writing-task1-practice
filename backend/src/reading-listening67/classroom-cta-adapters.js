@@ -15,10 +15,14 @@ export const writingIdeasCodes = Object.freeze([
   'hw-writing-67-idea-truy-cap-trao-doi-thong-tin',
   'hw-writing-67-idea-fashion',
 ]);
+const practiceSkillsCode = 'hw-writing-67-practice-skills';
+const legacyPracticeCode = 'hw-writing-67-practice-q51';
+const publicWritingCode = code => code === legacyPracticeCode ? practiceSkillsCode : code;
 export const classroomWritingCodes = Object.freeze([...writingIdeasCodes,
   'hw-writing-67-than-bai-mua-sam-khong-can-thiet',
   'hw-writing-67-handout-lesson-7',
   'hw-writing-67-handout-lesson-9',
+  practiceSkillsCode,
 ]);
 const listeningAnchor = 'NHẤN VÀO ĐÂY ĐỂ LUYỆN TẬP LISTENING';
 
@@ -50,7 +54,9 @@ function documentParagraphs(document) {
 }
 
 export function standaloneHomeworkCodes(document, allowed) {
-  return [...new Set(documentParagraphs(document).map(text=>text.trim()).filter(code=>allowed.has(code)))];
+  const codes = documentParagraphs(document).map(text=>publicWritingCode(text.trim())).filter(code=>allowed.has(code));
+  requireAdapter(codes.filter(code=>code===practiceSkillsCode).length<=1, 'WRITING_HOMEWORK_CTA_CODE_AMBIGUOUS');
+  return [...new Set(codes)];
 }
 
 function exclusiveMarker(paragraphs, codes, errorCode) {
@@ -70,7 +76,7 @@ export function findFastFoodHomeworkCode(document) {
 }
 
 export function findWritingHomeworkCode(document) {
-  return exclusiveMarker(documentParagraphs(document), classroomWritingCodes, 'WRITING_HOMEWORK_CTA_CODE_AMBIGUOUS');
+  return publicWritingCode(exclusiveMarker(documentParagraphs(document), [...classroomWritingCodes, legacyPracticeCode], 'WRITING_HOMEWORK_CTA_CODE_AMBIGUOUS'));
 }
 
 export function findReadingHomeworkCode(document) {

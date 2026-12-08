@@ -1,0 +1,45 @@
+{
+  "activity": "practice01-ideas",
+  "number": 1,
+  "title": "Writing thực chiến 01 · Chốt ý",
+  "shortTitle": "Writing thực chiến 01",
+  "topic": "Mathematical skills are more important than communication skills in everyday life. To what extent do you agree or disagree?",
+  "aInstruction": "Nêu thông điệp và hai ý khác nhau cho mỗi thân bài.",
+  "ideaHint": "Gắn mỗi ý với một tình huống hoặc mục tiêu trong đời sống hằng ngày.",
+  "description": "Viết rõ quan điểm, thông điệp và hai ý cho từng thân bài.",
+  "outlineOnly": true,
+  "sharePolicy": "writing67-practice01-q51-chat-v1",
+  "rosterScope": "lesson",
+  "workflowMode": "whole-chain-v1",
+  "workflowVersion": 1,
+  "handoutMode": "two-bodies-v1",
+  "objective": "BAX",
+  "helpTitle": "Chọn ý cho đề so sánh",
+  "helpItems": [
+    "Xác định kỹ năng nào có ảnh hưởng lớn hơn và trong phạm vi nào.",
+    "Đặt cả hai kỹ năng vào cùng tình huống và xét mức đóng góp của từng kỹ năng.",
+    "Dùng hai ý làm hai công việc khác nhau trong mỗi thân bài. Giữ lập trường xuyên suốt."
+  ],
+  "bodies": [
+    {
+      "body": 1,
+      "objective": "BAX",
+      "title": "Thân bài 1",
+      "focus": "Chốt thông điệp và hai ý khác nhau.",
+      "ideaHint": "Nêu tình huống và nhận định bạn muốn làm rõ.",
+      "topicInstruction": "Câu thông điệp cho biết kỹ năng nào quan trọng hơn trong tình huống được chọn?",
+      "chainInstruction": "Kiểm thông điệp, mức độ so sánh và tính độc lập của hai ý.",
+      "comparisonInstruction": "Đối chiếu nhận định của thân với quan điểm cả bài."
+    },
+    {
+      "body": 2,
+      "objective": "BAX",
+      "title": "Thân bài 2",
+      "focus": "Chốt thông điệp và hai ý khác nhau.",
+      "ideaHint": "Nêu tình huống và nhận định bạn muốn làm rõ.",
+      "topicInstruction": "Câu thông điệp cho biết kỹ năng nào quan trọng hơn trong tình huống được chọn?",
+      "chainInstruction": "Kiểm thông điệp, mức độ so sánh và tính độc lập của hai ý.",
+      "comparisonInstruction": "Đối chiếu nhận định của thân với quan điểm cả bài."
+    }
+  ]
+}

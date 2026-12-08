@@ -264,7 +264,7 @@ test('Share unlocks only its Writing session and gates the native HTTP save and 
   const classified = events.filter(event => event.details.readDetail === 'FIRST_USER_ATTACHMENT_ONLY');
   assert.equal(classified.length, 1);
   assert.equal(classified[0].details.error, 'SHARE_READ_FAILED');
-  const checked = events.filter(event => event.details.recognizerVersion === 'lesson4-share-evidence-v2');
+  const checked = events.filter(event => event.details.recognizerVersion === 'lesson4-share-evidence-v3');
   assert.equal(checked.filter(event => event.kind === 'share_accepted').length, 2);
   assert.equal(checked.find(event => event.details.stage === 'opinion')?.kind, 'share_rejected');
   assert.equal(checked.find(event => event.details.practiceId === failed.id)?.details.error, 'SHARE_EVIDENCE_INVALID');

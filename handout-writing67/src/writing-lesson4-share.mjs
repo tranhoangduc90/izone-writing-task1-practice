@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 
 export const LESSON4_SHARE_POLICY = 'writing67-lesson4-chat-v1';
-const RECOGNIZER_VERSION = 'lesson4-share-evidence-v2';
+const RECOGNIZER_VERSION = 'lesson4-share-evidence-v3';
 const INVALID_EVIDENCE = 'SHARE_EVIDENCE_INVALID';
 export const LESSON4_TOPIC = 'Many people buy products that they do not really need and replace old products with new ones unnecessarily. Why do people buy things they do not need? Do you think this is a good thing?';
 export const LESSON4_STARTER = 'https://chatgpt.com/share/68ca652a-ef68-8011-bd01-3b627576af58';
@@ -67,6 +67,25 @@ const messagesByStage = {
 };
 
 export const lesson4Stages = Object.keys(messagesByStage);
+
+export const stageStatesInstruction =
+  'Bổ sung stageStates, là object có đủ tên các mốc đã giao. ' +
+  'Dùng found cho mốc có milestone tương ứng, not_observed cho mốc chưa làm trong phần hội thoại đọc được, ' +
+  'insufficient_context nếu hội thoại bị cắt hoặc bắt đầu giữa buổi khiến không đủ dữ liệu cho mốc đó. ' +
+  'Mốc not_observed hoặc insufficient_context không kèm milestone. Ví dụ học viên trao đổi hai thân nhưng chưa chọn xong ý thân 2: ideas là not_observed.';
+
+export function verifyWritingStageStates(result, stages, grounded) {
+  const states = result.stageStates;
+  // Các bản phân tích cũ và ca fixture vẫn đọc được theo hợp đồng milestones.
+  if (states === undefined) return;
+  if (!states || Object.keys(states).length !== stages.length || stages.some(stage =>
+      !Object.hasOwn(states,stage) || (grounded.has(stage) ? states[stage]!=='found' :
+        !['not_observed','insufficient_context'].includes(states[stage])))) {
+    throw error(INVALID_EVIDENCE,503);
+  }
+  if (stages.some(stage=>states[stage]==='insufficient_context')) throw error('SHARE_CONTEXT_INSUFFICIENT',503);
+}
+
 
 export function shareTranscript(conversation) {
   const messages = conversation?.messages;
@@ -144,6 +163,7 @@ export async function verifyLesson4Conversation(conversation, analyze) {
     }
     latestAnswer = Math.max(latestAnswer, answer);
   }
+  verifyWritingStageStates(evidence, lesson4Stages, found);
   const missing = lesson4Stages.find(stage => !found.has(stage));
   if (missing) return rejected(missing);
   if (summary <= latestAnswer) return rejected('summary');
@@ -167,6 +187,8 @@ export function lesson4ShareAnalyzer(callAI) {
       'summary: tìm tin nhắn trợ lý tổng kết đủ cả hai thân theo lựa chọn cuối của học viên, sau khi học viên đã chốt cả hai thân và quan điểm.',
       'Trả JSON {"milestones":[...]}. Trả tất cả chặng đủ bằng chứng, bỏ riêng chặng còn thiếu. Với analysis, reasons, effects và opinion, dùng {"stage":"analysis","promptId":"id của câu hỏi ngay trước","answerId":"id của tin nhắn học viên"} với stage tương ứng.',
       'Với ideas dùng {"stage":"ideas","body1AnswerIds":["id của tin nhắn học viên"],"body2AnswerIds":["id của tin nhắn học viên"]}. Mỗi danh sách chứa một hoặc hai ID khác nhau đủ chứng minh hai lựa chọn của thân đó. Với summary dùng {"stage":"summary","promptId":"id của tin tổng kết của trợ lý","answerId":null}.',
+      stageStatesInstruction,
+      'Một đề xuất của chatbot được tính là lựa chọn khi học viên đồng ý rõ với đúng ý hoặc đúng nhóm ý. Nếu sau đó học viên thay, bổ sung hoặc bỏ ý, dùng lượt chốt cuối. Ví dụ tổng kết lập trước lượt đổi ý không chứng minh summary.',
       JSON.stringify({ topic, stages, messages }),
     ].join('\n');
     const result = await callAI({ operationKey, prompt });
@@ -213,7 +235,9 @@ export function createLesson4ShareWorker({ store, readShare, analyze, clock = Da
         const openingAttachment = !startedAnalysis && failure.shareReadDetail === 'FIRST_USER_ATTACHMENT_ONLY';
         await update({
           status: needsReview ? 'needs_review' : 'retry',
-          message: needsReview ? 'Chưa rõ kết quả kiểm. Link đã được giữ để đối soát.' :
+          message: failure.code === 'SHARE_CONTEXT_INSUFFICIENT'
+            ? 'Đã lưu link. Hệ thống chưa xác minh được đủ ngữ cảnh để công nhận phần luyện. Em có thể gửi link đã lưu cho giảng viên kiểm tra.'
+            : needsReview ? 'Chưa rõ kết quả kiểm. Link đã được giữ để đối soát.' :
             evidenceInvalid ? evidenceRetryNotice :
             openingAttachment ? openingAttachmentNotice : 'Chưa đọc được link. Kiểm tra link chia sẻ công khai rồi thử lại.',
           ...(openingAttachment ? { readDetail: failure.shareReadDetail } : {}),

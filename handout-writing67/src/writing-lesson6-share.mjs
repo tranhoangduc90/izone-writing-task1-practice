@@ -1,8 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { shareTranscript } from './writing-lesson4-share.mjs';
+import { shareTranscript, stageStatesInstruction, verifyWritingStageStates } from './writing-lesson4-share.mjs';
 import { LESSON6_SHARE_POLICY, LESSON6_TOPIC } from './writing-lesson6.mjs';
 
-export const LESSON6_RECOGNIZER_VERSION = 'lesson6-share-evidence-v3';
+export const LESSON6_RECOGNIZER_VERSION = 'lesson6-share-evidence-v4';
 const notices = {
   topic: 'Hội thoại chưa khớp đề Writing Lesson 6.',
   analysis: 'Chưa thấy phần phân tích yêu cầu và trọng tâm của đề.',
@@ -82,6 +82,7 @@ export async function verifyLesson6Conversation(conversation, analyze, evidence 
     completedAt.set(stage, Math.max(...milestone.answers.map(validateQuote)));
     latestSelection = Math.max(latestSelection, completedAt.get(stage));
   }
+  verifyWritingStageStates(result, stages, milestones);
   const missing = stages.find(stage => !milestones.has(stage));
   if (missing) return rejectStage(missing);
   const outOfOrder = stages.slice(1,-1).find((stage,index)=>{
@@ -114,7 +115,9 @@ export function lesson6ShareAnalyzer(callAI, evidence = lesson6Evidence) {
       ...(evidence.summarySections ? ['Mốc summary cần chép nguyên văn thêm ba đoạn trích ngắn ở ngay tin nhắn trợ lý có id vừa chọn. Các trường là ' + evidence.summarySections.join(', ') + '. Each quote must identify the final stance or the distinct body the field names. Bỏ mốc nếu phiếu chưa phản ánh lựa chọn cuối của học viên.'] : []),
       ...(evidence.opinionValues ? [evidence.opinionOutput ?? 'Mốc opinion có thêm stance là positive hoặc negative, theo đánh giá tổng thể cuối cùng được chứng thực trong answers. Nếu chỉ nói hai mặt và chưa chốt mặt chính, bỏ mốc opinion.'] : []),
       'Mỗi quote phải là một đoạn ký tự LIỀN NHAU được sao chép nguyên văn từ tin nhắn có đúng id. Ưu tiên cụm ngắn khoảng 3–12 từ. Không ghép các vị trí, rút gọn bằng dấu ba chấm, sửa dấu câu hay diễn giải. Ví dụ, nếu cùng một tin nhắn nêu hai mặt, dùng hai mục {id, quote} riêng với cùng id và hai cụm nguyên văn. Trước khi trả JSON, đối chiếu từng quote với văn bản của tin nhắn đó.',
-      JSON.stringify({ topic: evidence.topic, messages }),
+      stageStatesInstruction,
+      'Khi học viên sửa một thân hoặc đổi lập trường sau bản tổng kết, dùng lựa chọn đã xác nhận cuối cùng. Chatbot cần tổng kết lại cả hai thân theo lựa chọn đó. Ví dụ thân 2 chưa có lời học viên chọn ý thì ideas chưa đủ, dù chatbot tự viết xong hai thân.',
+      JSON.stringify({ topic: evidence.topic, stages: Object.keys(evidence.notices).slice(1), messages }),
     ].join('\n');
     const operationRef = evidence.usePracticeRef && typeof practiceRef === 'string' &&
       /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(practiceRef) ? practiceRef : randomUUID();

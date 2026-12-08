@@ -3,7 +3,7 @@ import { lesson6ShareAnalyzer, verifyLesson6Conversation } from './writing-lesso
 export const FASHION_TOPIC = 'Nowadays in many countries, people are following the latest fashion, hairstyles and so on. Why are they so influenced by fashion? Is this a positive or a negative development?';
 export const FASHION_IDEAS_TITLE = 'Chuẩn bị ý tưởng · Chạy theo mốt thời trang';
 export const FASHION_SHARE_POLICY = 'writing67-lesson8-fashion-chat-v1';
-export const FASHION_RECOGNIZER_VERSION = 'lesson8-fashion-evidence-v3';
+export const FASHION_RECOGNIZER_VERSION = 'lesson8-fashion-evidence-v4';
 export const FASHION_STANCES = ['positive','negative'];
 export const isFashionIdeas = lesson => lesson?.activity === 'lesson8' && lesson.outlineOnly === true;
 export const fashionShareEnabled = lesson => isFashionIdeas(lesson) && lesson.sharePolicy === FASHION_SHARE_POLICY;

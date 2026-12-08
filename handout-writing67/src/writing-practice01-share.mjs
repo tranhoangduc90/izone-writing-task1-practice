@@ -5,7 +5,7 @@ export const PRACTICE01_STARTER = 'https://chatgpt.com/share/6b167d60-5f90-83ec-
 export const PRACTICE01_IDEAS = 'practice01-ideas';
 export const PRACTICE01_TITLE = 'Writing thực chiến 01 · Chốt ý';
 export const PRACTICE01_SHARE_POLICY = 'writing67-practice01-q51-chat-v1';
-export const PRACTICE01_RECOGNIZER_VERSION = 'practice01-q51-evidence-v1';
+export const PRACTICE01_RECOGNIZER_VERSION = 'practice01-q51-evidence-v2';
 export const isPractice01Ideas = lesson => lesson?.activity === PRACTICE01_IDEAS && lesson.outlineOnly === true;
 export const practice01ShareEnabled = lesson => isPractice01Ideas(lesson) && lesson.sharePolicy === PRACTICE01_SHARE_POLICY;
 

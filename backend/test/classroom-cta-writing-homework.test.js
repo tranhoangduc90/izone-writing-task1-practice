@@ -172,7 +172,7 @@ test('two Writing cards on one copy keep each assignment and its own readback ou
 
 
 test('Q51 Writing uses the configured CTA code across Classroom courses', async()=>{
-  const q51='hw-writing-67-practice-q51';
+  const q51='hw-writing-67-practice-skills';
   const f=fixture(q51);
   f.publish();
   f.makeCopy();
@@ -189,4 +189,11 @@ test('Q51 Writing uses the configured CTA code across Classroom courses', async(
   assert.equal(f.calls.at(-1).assignmentCode,q51);
   assert.equal(f.calls.at(-1).event.doc_id,copy);
   assert.equal(f.calls.at(-1).contentVersion,1);
+  f.setMarker('hw-writing-67-practice-q51');
+  const legacy=await createAutomaticClassroomCtaScan({...f,adapters:[explicit]})({runId:'q51-legacy-marker'});
+  assert.equal(legacy.verified,1);
+  assert.equal(f.calls.at(-1).assignmentCode,q51);
+  f.setMarker([q51,'hw-writing-67-practice-q51']);
+  const sample=await f.docs.read(template);
+  assert.throws(()=>explicit.findCodes(sample),{code:'WRITING_HOMEWORK_CTA_CODE_AMBIGUOUS'});
 });

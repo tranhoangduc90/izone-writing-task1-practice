@@ -3,7 +3,7 @@ import test from 'node:test';
 import {createAutomaticClassroomCtaScan} from '../src/reading-listening67/classroom-cta-automatic.js';
 import {automaticCtaPeriod,createK67CtaRuntime} from '../src/reading-listening67/classroom-cta-runtime.js';
 
-function fixture({count,maxCourses,maxAssignments,pilotCourseId,priorityCourseIds}){
+function fixture({count,maxCourses,maxAssignments,pilotCourseId,priorityCourseIds,overrideAdapter,log}){
   const sourceVersion='2026-12-06T01:00:00Z';
   const courses=Array.from({length:count},(_,i)=>({id:String(1000+i),name:'Existing managed class '+i,courseState:'ACTIVE'}));
   const works=new Map(courses.map(course=>[course.id,1])), inspected=[], templates=[];
@@ -52,7 +52,7 @@ function fixture({count,maxCourses,maxAssignments,pilotCourseId,priorityCourseId
       pilots.push(input.courseId);
       return {ok:true,status:'eligible',created:false,className:input.course.classroomName};
     }};
-  const scan=createAutomaticClassroomCtaScan({get,docs,adapters:pilot?[adapter,pilot]:[adapter],maxCourses,maxAssignments,clock:()=>0});
+  const scan=createAutomaticClassroomCtaScan({get,docs,adapters:overrideAdapter?[overrideAdapter]:pilot?[adapter,pilot]:[adapter],maxCourses,maxAssignments,clock:()=>0,log});
   return {scan,courses,works,inspected,pilots,limited,templates,newPosts,get apiCalls(){return apiCalls;}};
 }
 
@@ -148,4 +148,27 @@ test('a priority canary gets a slot and ordinary coursework remains in rotation'
  f.inspected.length=0;
  await f.scan({runId:'scheduled-next'});
  assert.deepEqual(f.inspected.map(row=>row.courseId),['1019','1002','1003']);
+});
+
+
+test('Speaking hands mapped and legacy assignments to the name picker without requesting their copies',async()=>{
+  const events=[];
+  const considered=[];
+  const f=fixture({count:3,maxCourses:3,log:event=>events.push(event),overrideAdapter:{
+    name:'speaking_homework',readOnly:false,findCode:()=> '67-speaking-example',
+    async registerAssignment(input){
+      considered.push(input.courseId);
+      const code={1000:'CLASSROOM_SPEAKING_USE_NAME_PICKER',1001:'CLASSROOM_SPEAKING_EXISTING_SOURCE'}[input.courseId];
+      if(code)throw Object.assign(Error(code),{code});
+      return {ok:true,status:'registered',className:input.course.classroomName,created:true};
+    },
+    async registerCopy(){assert.fail('No copy should be queued');},
+  }});
+  const result=await f.scan({runId:'erp-speaking-routing'});
+  assert.equal(result.status,'done');
+  assert.equal(result.created,1);
+  assert.deepEqual(considered,['1000','1001','1002']);
+  assert.deepEqual(events.filter(event=>event.status==='name_picker').map(event=>event.reason),[
+    'CLASSROOM_SPEAKING_USE_NAME_PICKER','CLASSROOM_SPEAKING_EXISTING_SOURCE',
+  ]);
 });

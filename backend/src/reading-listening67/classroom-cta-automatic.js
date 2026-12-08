@@ -451,6 +451,11 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
                 submissions, waitingForDocs, attachedTemplateOnly, copyCount: copies.length, attemptedCopies: batch.length, readOnly });
             } catch (error) {
               const errorId = errorCode(error);
+              if(product.name==='speaking_homework' &&
+                  ['CLASSROOM_SPEAKING_USE_NAME_PICKER','CLASSROOM_SPEAKING_EXISTING_SOURCE'].includes(errorId)) {
+                emit('automatic_classroom_assignment',runId,{...logScope,status:'name_picker',reason:errorId,readOnly});
+                continue;
+              }
               result.status = 'partial';
               emit('automatic_classroom_assignment', runId, { ...logScope, errorCode: errorId, readOnly });
               if (throttled(error) && await postpone(error, courseId, courseworkId)) break scan;

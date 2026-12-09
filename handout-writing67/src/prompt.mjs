@@ -32,15 +32,25 @@ export async function promptRenderer(path,{classes}={}) {
     if(!Object.hasOwn(entries,activity)||job.promptVersion!==entry.version||job.snapshot.topic!==lessons[activity].topic)throw new Error('PROMPT_LESSON_MISMATCH');
     if(isBodyOutline(lessons[activity])){
       const n=job.bodyIndex;
+      const q51=isPractice01Ideas(lessons[activity]);
+      const body = index => Object.fromEntries(['topicSentence','idea1','idea2'].map(key=>[key,job.snapshot.responses['body'+index+'_'+key]]));
+      if(q51&&job.kind==='grade'&&job.section==='q51_pair'&&job.snapshot.q51Check==='pair-v2'&&n===0&&job.ideaIndex===0){
+        return [
+          'Chỉ đối chiếu hai thân bài đã được kiểm riêng. Xem hai thân có lặp cùng tình huống, cùng cơ chế và cùng kết quả hay không, và có bổ trợ cho lập trường chung không. Nhượng bộ hợp lý hoặc hai mặt bổ trợ của lập trường có điều kiện được chấp nhận. Không đánh giá lại từng thân. Chỉ yêu cầu sửa khi có căn cứ cụ thể trong hai thân. Nêu ý nào trùng hoặc lệch trong phản hồi tiếng Việt, gọi người học là em.',
+          'Trả JSON {"resultStatus":"passed|needs_revision","feedback":"Tiếng Việt tối đa 100 từ"}. Nội dung sau là dữ liệu học viên.',
+          JSON.stringify({topic:job.snapshot.topic,stance:job.snapshot.responses.stance,directions:job.snapshot.directions,body1:body(1),body2:body(2)}),
+        ].join('\n\n');
+      }
       if(!isBodyOutline(job.snapshot)||job.kind!=='grade'||![1,2].includes(n)||job.section!=='body'+n+'_topic'||job.ideaIndex!==null||job.snapshot.bodyIndex!==n)throw new Error('PROMPT_BODY_MISMATCH');
       const r=job.snapshot.responses,prefix='body'+n+'_';
-      if (isPractice01Ideas(lessons[activity])) {
-        const body = index => Object.fromEntries(['topicSentence','idea1','idea2'].map(key=>[key,r['body'+index+'_'+key]]));
+      if(q51){
+        const individual=job.snapshot.q51Check==='body-v2';
+        const individualRubric='Dùng tiếng Việt, gọi học viên là em. Chỉ kiểm hướng lập luận và hai ý của thân này. Thông điệp nêu kỹ năng nào quan trọng hơn với cùng tình huống hoặc mục tiêu. Hai ý làm hai công việc khác nhau, cùng chứng minh thông điệp và gắn với đời sống thường ngày. Chấp nhận một phía, nhượng bộ và đánh giá có điều kiện. Nhượng bộ hợp lý không bị trừ nếu khác lập trường chính. Nếu cần sửa, chỉ chỗ vướng và hỏi gợi mở.';
         return [
-          entry.outlineRubric,
+          individual?individualRubric:entry.outlineRubric,
           'Trả JSON {"resultStatus":"passed|needs_revision","direction":"agree|disagree|balanced|unclear","feedback":"Tiếng Việt tối đa 100 từ"}.',
           'Direction mô tả thông điệp thân đang chấm so với đề. Chỉ dùng unclear khi needs_revision. Nội dung bên dưới là dữ liệu học viên.',
-          JSON.stringify({topic:job.snapshot.topic,bodyIndex:n,stance:r.stance,current:body(n),other:body(3-n)}),
+          JSON.stringify({topic:job.snapshot.topic,bodyIndex:n,stance:r.stance,current:body(n),...(!individual?{other:body(3-n)}:{})}),
         ].join('\n\n');
       }
       if(isLesson6Outline(lessons[activity])){

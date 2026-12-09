@@ -9,6 +9,7 @@ import {randomUUID,timingSafeEqual} from 'node:crypto';
 import {WebGradingError} from './web-grader.js';
 import {READING_ENTRY_HEADER} from './web-owner-entry.js';
 import {openWebObservationStream} from './web-observation-stream.js';
+import {assertMaterialsSupportScope} from './materials-support.js';
 const ANNOTATION_LIMIT=300;
 const makeSaveInput=(flagCount=4)=>z.object({baseRevision:z.number().int().nonnegative(),mutationId:z.uuid(),body:z.object({answers:z.record(z.string(),z.string().max(12000)),annotations:z.array(z.record(z.string(),z.unknown())).max(ANNOTATION_LIMIT),notes:z.string().max(16000),flags:z.array(z.number().int().min(1).max(flagCount)).max(flagCount)}).strict()}).strict();
 const submitInput=z.object({revision:z.number().int().positive(),requestId:z.uuid()}).strict();
@@ -20,9 +21,9 @@ const adminAuth=(q,key)=>{
     throw new WebGradingError('WEB_UNAUTHORIZED',401);
 };
 
-export async function authenticateReading67Homework(q,{authenticate,ownerEntry,classroomHomework}){
+export async function authenticateReading67Homework(q,{authenticate,ownerEntry,classroomHomework,materialsSupport}){
   const docId=q.headers[READING_ENTRY_HEADER];
-  const native=await classroomHomework?.authenticate(q,docId,{describe:q.path==='/lesson'});
+  const native=await classroomHomework?.authenticate(q,docId,{describe:q.path==='/lesson',...(materialsSupport&&q.path==='/lesson'?{includeMaterialsAuthority:true}:{})});
   if(native)return native;
   const legacy=await authenticate(q);
   if(!legacy)throw new WebGradingError('WEB_UNAUTHORIZED',401);
@@ -30,7 +31,8 @@ export async function authenticateReading67Homework(q,{authenticate,ownerEntry,c
   if(docId&&ownerEntry)await ownerEntry.assert(docId,legacy);
   return legacy;
 }
-export function createReading67WebRouter({store,content,grader,authenticate,identity,config={},homework,registerCta,adminKey,practice,ownerEntry,classroomHomework,registerClassroomCopy,journal}){
+export function createReading67WebRouter({store,content,grader,authenticate,identity,config={},homework,registerCta,adminKey,practice,ownerEntry,classroomHomework,registerClassroomCopy,journal,materialsSupport}){
+  assertMaterialsSupportScope(content,materialsSupport);
   if(journal)store=journal.observe(store);
   const saveInput=makeSaveInput(config.flagCount||4);
   const questionNumbers=content.questions?.map(q=>q.number)||[1,2,3,4];
@@ -124,7 +126,7 @@ export function createReading67WebRouter({store,content,grader,authenticate,iden
     router.options('/journal-events',collect);
     router.post('/journal-events',collect);
   }
-  router.use(async(q,r,next)=>{try{requireOpen();q.webIdentity=await authenticateReading67Homework(q,{authenticate,ownerEntry,classroomHomework});next();}catch(error){next(error);}});
+  router.use(async(q,r,next)=>{try{requireOpen();q.webIdentity=await authenticateReading67Homework(q,{authenticate,ownerEntry,classroomHomework,materialsSupport});next();}catch(error){next(error);}});
   if(journal?.recoverContexts){
     router.post('/journal-context',route(async(q,r)=>{
       r.set('Cache-Control','no-store');
@@ -133,7 +135,11 @@ export function createReading67WebRouter({store,content,grader,authenticate,iden
       r.json({ok:true,contexts});
     }));
   }
-  router.get('/lesson',route(async(q,r)=>r.json({ok:true,content,identity:q.webIdentity,grader:{hash:grader.pins.sha256,version:grader.pins.workflowVersion},mode:'local_test_real_grading'})));
+  router.get('/lesson',route(async(q,r)=>{
+    const learningSupport=await materialsSupport?.forLearner(q.webIdentity);
+    if(materialsSupport)r.set('Cache-Control','no-store');
+    return r.json({ok:true,content,identity:q.webIdentity,grader:{hash:grader.pins.sha256,version:grader.pins.workflowVersion},mode:'local_test_real_grading',...(learningSupport?{learningSupport}:{})});
+  }));
   router.get('/draft',route(async(q,r)=>r.json(draftReceipt(q,r,await store.draft(scope(q))))));
   if(observing){
     router.get('/status',route((q,r)=>observedStatus(scope(q),q,r)));

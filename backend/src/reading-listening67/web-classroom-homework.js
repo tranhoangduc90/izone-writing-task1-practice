@@ -1,6 +1,7 @@
 import {randomBytes} from 'node:crypto';
 import {sha256, WebGradingError} from './web-grader.js';
 import {isClassroomHomeworkScope} from './web-classroom-homework-source.js';
+import {materialsAuthority} from './materials-support.js';
 
 const fail = (code, status = 409) => { throw new WebGradingError(code, status); };
 const validDocId = value => typeof value === 'string' && /^[A-Za-z0-9_-]{20,200}$/.test(value);
@@ -151,7 +152,7 @@ export function createClassroomHomework({db, source, metadata, verifyGoogle, rea
     return {ok: true, token, identity: {...student, classroomHomework: true}};
   }
 
-  async function authenticate(request, documentId, {describe = false} = {}) {
+  async function authenticate(request, documentId, {describe = false, includeMaterialsAuthority = false} = {}) {
     const token = bearer(request);
     if (!token || !validDocId(documentId)) return null;
     const {rows} = await db.query(
@@ -162,7 +163,16 @@ export function createClassroomHomework({db, source, metadata, verifyGoogle, rea
     );
     const target = rows[0]?.target;
     if (!target) return null;
-    if (describe) return {...(await source.verify(target)).student, classroomHomework: true};
+    if (describe) {
+      const learner = {...(await source.verify(target)).student, classroomHomework: true};
+      if (includeMaterialsAuthority && target.authorityClassId && target.authorityStudentRef) {
+        Object.defineProperty(learner, materialsAuthority, {value: {
+          classId: target.authorityClassId,
+          studentRef: target.authorityStudentRef,
+        }});
+      }
+      return learner;
+    }
     await source.assertTargetAuthority(target);
     return {ownerId: target.studentRef, courseId: target.classId, erpId: null, classroomHomework: true};
   }

@@ -10,7 +10,7 @@ import {PRACTICE01_IDEAS,isPractice01Ideas,practice01ShareEnabled} from './writi
 import {FASHION_STANCES,FASHION_TOPIC,fashionShareEnabled,isFashionIdeas} from './writing-fashion-homework.mjs';
 
 export const PRODUCT = 'handout-writing67';
-import {ORDER,FIELDS,workflowFor,isWhole,isMulti,isPrepared,isOpinion,PREPARATION,planFields,solutionsFor,preparationContext,preparationError,requiredFields,AGREEMENT_LEVELS,bodyView,bodyKey,bodyIndexOf,localKey,vocabularyKey,jobStateKey,sectionFor,ideaPassed,available,vocabEligible,vocabFields,GUIDED,WHOLE} from './workflow.mjs';
+import {ORDER,FIELDS,workflowFor,isWhole,isMulti,isPrepared,isOpinion,PREPARATION,planFields,solutionsFor,preparationContext,preparationError,requiredFields,AGREEMENT_LEVELS,bodyView,bodyKey,bodyIndexOf,localKey,vocabularyKey,jobStateKey,sectionFor,ideaPassed,available,vocabEligible,vocabFields,GUIDED,WHOLE,Q51_PAIR,practice01StanceRelation} from './workflow.mjs';
 export {ORDER,FIELDS} from './workflow.mjs';
 export const TOPIC = LEGACY_LESSON5.topic;
 export const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -41,7 +41,9 @@ export function dependencies(section,ideaIndex,workflowMode,bodyIndex,preparatio
 }
 const relevant = (job,responses) => {
   const fields=isPractice01Ideas(job.snapshot)
-    ? ['stance',...Object.values(workflowFor(job.snapshot).fields).flat()]
+    ? ['stance',...(job.snapshot.q51Check==='body-v2'
+      ? workflowFor(job.snapshot).fields[job.section]
+      : Object.values(workflowFor(job.snapshot).fields).flat())]
     : dependencies(job.section,job.ideaIndex,job.workflowMode,job.bodyIndex,job.preparationMode,job.preparationKind);
   return hash(Object.fromEntries(fields.map(key=>[key,responses[key]])));
 };
@@ -300,9 +302,14 @@ export function createService({store, roster, secret, clock=Date.now, leaseMs=30
   };
   function makeJob(s,kind,section,ideaIndex,selectedBody) {
     const lesson=lessonFor(s.activity),promptVersion=lesson.promptVersion;
-    const bodyIndex=isPrepared(s)&&section==='outline'?0:isMulti(s)?bodyIndexOf(section)||selectedBody:null;
-    if(isMulti(s)&&!(isPrepared(s)&&section==='outline'?[0]:[1,2]).includes(bodyIndex))fail('BODY_IDENTITY_MISSING');
+    const pair=isPractice01Ideas(s)&&section===Q51_PAIR;
+    const bodyIndex=pair||isPrepared(s)&&section==='outline'?0:isMulti(s)?bodyIndexOf(section)||selectedBody:null;
+    if(isMulti(s)&&!(pair||isPrepared(s)&&section==='outline'?[0]:[1,2]).includes(bodyIndex))fail('BODY_IDENTITY_MISSING');
     const snapshot = {activity:s.activity,workflowMode:s.workflowMode||GUIDED,body:bodyIndex??s.body??2,...(isBodyOutline(s)?{outlineOnly:true}:{}),...(isMulti(s)?{bodyIndex,handoutMode:s.handoutMode,...(isPrepared(s)?{preparationMode:s.preparationMode,...preparationContext(s)}:{})}:{}),topic:lesson.topic,responses:structuredClone(s.responses),history:section?s.steps[section].history.map(h=>({feedback:h.feedback,status:h.status,snapshot:h.snapshot})):[],ideaIndex};
+    if(isPractice01Ideas(s)) {
+      snapshot.q51Check=pair?'pair-v2':'body-v2';
+      if(pair)snapshot.directions=[s.steps.body1_topic.direction,s.steps.body2_topic.direction];
+    }
     const job = {productId:PRODUCT,sessionRef:s.ref,jobRef:randomUUID(),kind,section,ideaIndex,workflowMode:s.workflowMode||GUIDED,snapshotHash:hash(snapshot),snapshot,promptVersion,status:'queued',tries:0,createdAt:clock(),deadlineAt:clock()+maxJobMs,leaseUntil:0,leaseToken:null,attempts:[]};
     if(isBodyOutline(s))job.outlineOnly=true;
     if(bodyIndex!==null&&bodyIndex!==undefined)job.bodyIndex=bodyIndex;if(isPrepared(s)){job.preparationMode=s.preparationMode;job.preparationKind=preparationContext(s).preparationKind;}
@@ -323,6 +330,15 @@ export function createService({store, roster, secret, clock=Date.now, leaseMs=30
     const step=session.steps[section];
     step.status=step.history.length?'revision':'draft';step.error=null;
     delete step.approval;delete step.direction;delete step.fashionStance;
+  }
+  function resetPractice01Pair(s) {
+    for(const job of s.jobs)if(job.section===Q51_PAIR)supersede(s,job,'pair_changed');
+    s.steps[Q51_PAIR]={status:'draft',history:[],error:null};
+  }
+  function queuePractice01Pair(s) {
+    if(s.steps[Q51_PAIR]?.status!=='draft'||practice01StanceRelation(s)!=='passed')return;
+    makeJob(s,'grade',Q51_PAIR,0);
+    s.steps[Q51_PAIR].status='pending';
   }
   function vocabulary(s,n,delay=0,b){
     if(!vocabEligible(s,n,b))return;
@@ -351,6 +367,10 @@ export function createService({store, roster, secret, clock=Date.now, leaseMs=30
   }
   function resultValid(job,result) {
     if (!object(result)) return false;
+    if(job.section===Q51_PAIR&&isPractice01Ideas(job.snapshot)){
+      return ['passed','needs_revision'].includes(result.resultStatus)&&string(result.feedback)&&
+        result.feedback.trim().split(/\s+/).length<=160&&Object.keys(result).every(key=>['resultStatus','feedback'].includes(key));
+    }
     if(job.kind==='grade'){
       const outline=isBodyOutline(job)&&!isTwoQuestionOutline({...job,activity:job.snapshot?.activity});
       const keys=outline?['resultStatus','feedback','direction']:['resultStatus','feedback'];
@@ -537,6 +557,48 @@ export function createService({store, roster, secret, clock=Date.now, leaseMs=30
     async openPractice01Ideas(input){
       const {classRef,studentRef,writingEntry}=practice01Binding(input);
       return api.open({activity:PRACTICE01_IDEAS,classRef,studentRef,writingEntry},undefined,{verifiedPractice01:true});
+    },
+    // Operator CLI only. Recover the last accepted result from the immutable grading receipt.
+    async recoverPractice01PeerApproval({ref,assignmentId,classRef,version,jobRef,dryRun=true}){
+      const section='body2_topic';
+      const denied=()=>fail('Q51_RECOVERY_EVIDENCE_CHANGED',409);
+      if(!uuid.test(ref)||!uuid.test(jobRef)||!homeworkAssignment(assignmentId,PRACTICE01_IDEAS)||
+        !/^IC[0-9]+$/.test(classRef)||!Number.isSafeInteger(version))denied();
+      const {detail}=await store.audit.read(ref,{jobRef,limit:1});
+      const attempts=(detail?.attempts??[]).filter(attempt=>attempt.status==='completed'&&attempt.response_text&&attempt.finished_at);
+      if(detail?.input?.section!==section||attempts.length!==1)denied();
+      const attempt=attempts[0];
+      const result=parseAiResult(attempt.response_text,detail.input.operation_key);
+      if(result.resultStatus!=='passed'||!validOutlineDirection(result.direction))denied();
+      const check=session=>{
+        if(!isPractice01Ideas(session??{})||session.writingEntry?.assignmentId!==assignmentId||
+          session.classRef!==classRef||session.version!==version||session.practice?.status!=='accepted')denied();
+        const step=session.steps[section];
+        if(step.status==='passed'&&session.q51ApprovalRecovery?.jobRef===jobRef)return 'already_recovered';
+        const source=session.jobs.find(job=>job.jobRef===jobRef);
+        const last=step.history.at(-1);
+        const fields=workflowFor(session).fields[section];
+        const snapshot=detail.input.snapshot;
+        if(step.status!=='revision'||last?.jobRef!==jobRef||last.status!=='passed'||source?.status!=='completed'||
+          source.resultHash!==hash(result)||source.snapshotHash!==detail.input.snapshot_hash||
+          session.steps.body1_topic.status!=='passed'||snapshot.responses.stance!==session.responses.stance||
+          !Number.isSafeInteger(session.practice.finishedAt)||session.practice.finishedAt>Date.parse(detail.input.created_at)||
+          fields.some(key=>snapshot.responses[key]!==session.responses[key]||last.snapshot[key]!==session.responses[key]))denied();
+        return 'eligible';
+      };
+      const status=check(await store.read(ref));
+      if(dryRun||status==='already_recovered')return {status,dryRun};
+      return store.edit(ref,session=>{
+        const current=check(session);
+        if(current!=='eligible')return {status:current,dryRun:false};
+        const step=session.steps[section];
+        step.status='passed';step.error=null;step.direction=result.direction;
+        step.approval={source:'ai',at:new Date(attempt.finished_at).toISOString()};
+        session.q51ApprovalRecovery={jobRef,section,version,reason:'legacy_peer_invalidation',restoredAt:clock()};
+        resetPractice01Pair(session);
+        queuePractice01Pair(session);
+        return {status:'recovered',dryRun:false,comparison:session.steps[Q51_PAIR].status};
+      });
     },
     async transferPractice01Ideas(input){
       const {classRef,studentRef,writingEntry,identity}=practice01Binding(input);
@@ -866,6 +928,7 @@ export function createService({store, roster, secret, clock=Date.now, leaseMs=30
         const previousPractice=s.practice?.id;
         const outcome=queueLesson4Share(s,{url,requestId:input.requestId,policy:lessonFor(s.activity).sharePolicy},clock());
         if((isFashionIdeas(s)||isPractice01Ideas(s))&&previousPractice!==s.practice.id){
+          if(isPractice01Ideas(s))resetPractice01Pair(s);
           for(const section of workflowFor(s).order){
             for(const job of s.jobs)if(job.section===section)supersede(s,job,'share_changed');
             const step=s.steps[section];
@@ -886,8 +949,10 @@ export function createService({store, roster, secret, clock=Date.now, leaseMs=30
         for(const [field,value] of Object.entries(input.responses)) {
           if(isBodyOutline(s)&&!isTwoQuestionOutline(s)&&field==='stance'){
             if(value!==''&&!validOutlineStance(s,value))fail('OUTLINE_STANCE_INVALID');
-            if(isPractice01Ideas(s)&&value!==s.responses.stance)
+            if(isPractice01Ideas(s)&&value!==s.responses.stance){
               for(const candidate of workflowFor(s).order)invalidateIdeaCheck(s,candidate,'stance_changed');
+              resetPractice01Pair(s);
+            }
             s.responses.stance=value;continue;
           }
           if(s.practice01IdeaSource && /^body[12]_idea[12]$/.test(field) && value!==s.responses[field])
@@ -896,11 +961,13 @@ export function createService({store, roster, secret, clock=Date.now, leaseMs=30
           if(!section || typeof value!=='string' || value.length>4000)fail('FIELD_INVALID');
           if(value!==s.responses[field]){
             if(isBodyOutline(s)){
-              const affected=isPractice01Ideas(s)
-                ? workflowFor(s).order.filter(candidate=>candidate===section||s.steps[section].history.length||
-                  s.steps[candidate].status==='pending')
-                : [section];
-              for(const candidate of affected)invalidateIdeaCheck(s,candidate,'content_changed');
+              invalidateIdeaCheck(s,section,'content_changed');
+              if(isPractice01Ideas(s)){
+                resetPractice01Pair(s);
+                // Jobs queued by the old release used both bodies. Do not apply their stale peer context.
+                for(const job of s.jobs)if(job.section!==section&&job.section!==Q51_PAIR&&
+                  job.snapshot?.q51Check!=='body-v2')supersede(s,job,'legacy_peer_changed');
+              }
             }else if(!available(s,section)||['pending','passed'].includes(s.steps[section].status))fail('FIELD_LOCKED',409);
           }
           s.responses[field]=value;
@@ -931,6 +998,7 @@ export function createService({store, roster, secret, clock=Date.now, leaseMs=30
         if(requiredFields(s,input.section).some(k=>!string(s.responses[k])))fail('EMPTY_RESPONSE');
         if(isPrepared(s)){const error=preparationError(s);if(error)fail(error);}
         const n=input.section==='outline'?0:localKey(input.section)==='topic'?null:Number(input.section.at(-1));
+        if(isPractice01Ideas(s)&&!s.steps[Q51_PAIR])resetPractice01Pair(s);
         const job=makeJob(s,'grade',input.section,n);
         job.requestId=input.requestId;job.requestHash=hash(input);
         s.steps[input.section].status='pending';s.steps[input.section].error=null;
@@ -1064,9 +1132,11 @@ export function createService({store, roster, secret, clock=Date.now, leaseMs=30
         j.status='completed';j.error=null;j.resultHash=hash(input.result);j.result=input.result;
         if(j.kind==='grade') {
           const step=s.steps[j.section];step.status=input.result.resultStatus==='passed'?'passed':'revision';step.error=null;
-          step.history.push({number:step.history.length+1,status:step.status,feedback:input.result.feedback,snapshot:Object.fromEntries(workflowFor(s).fields[j.section].map(k=>[k,j.snapshot.responses[k]])),jobRef:j.jobRef});
+          const fields=j.section===Q51_PAIR?Object.values(workflowFor(s).fields).flat():workflowFor(s).fields[j.section];
+          step.history.push({number:step.history.length+1,status:step.status,feedback:input.result.feedback,snapshot:Object.fromEntries(fields.map(k=>[k,j.snapshot.responses[k]])),jobRef:j.jobRef});
           if(step.status==='passed')pass(s,j.section,'ai');
-          if(isBodyOutline(s)&&!isTwoQuestionOutline(s))step.direction=input.result.direction;
+          if(isBodyOutline(s)&&!isTwoQuestionOutline(s)&&j.section!==Q51_PAIR)step.direction=input.result.direction;
+          if(isPractice01Ideas(s)&&j.section!==Q51_PAIR)queuePractice01Pair(s);
           if(isFashionIdeas(s)&&j.section==='body2_topic')step.fashionStance=input.result.stance;
           if(isLesson6Outline(s))step.dimensions=Object.keys(input.result.coverage);
         } else {

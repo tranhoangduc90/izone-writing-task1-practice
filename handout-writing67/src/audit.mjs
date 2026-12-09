@@ -16,6 +16,9 @@ export async function auditChange(tx,before,after,now,saveRequestId){
       VALUES($2,$3,$4,$5,$6,$7,$8,$9,$10,$1::timestamptz,CASE WHEN $6::uuid IS NULL THEN ${expiry} ELSE NULL END,$11::jsonb)
       ON CONFLICT(event_key) DO NOTHING`,[iso(now),key,after.ref,after.classRef,after.studentRef,job?.jobRef??null,job?.tries||null,job?.section??null,job?.ideaIndex??null,kind,JSON.stringify(details)]);
   }
+  const recovery=after.q51ApprovalRecovery;
+  if(recovery&&recovery.jobRef!==before?.q51ApprovalRecovery?.jobRef)
+    await event(`${after.ref}:q51-recovery:${recovery.jobRef}`,'q51_peer_approval_recovered',null,recovery);
   if(!before)await event(`${after.ref}:open`,'session_opened');
   if(after.lesson5IdeaSource&&!before?.lesson5IdeaSource)
     await event(`${after.ref}:lesson5-homework`,'lesson5_homework_ideas_applied',null,{...after.lesson5IdeaSource,targetVersion:after.version});

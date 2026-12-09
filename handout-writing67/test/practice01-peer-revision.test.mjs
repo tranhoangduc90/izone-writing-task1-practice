@@ -8,13 +8,13 @@ import {createStore} from '../src/store.mjs';
 import {validateLesson} from '../src/lessons.mjs';
 import {PRACTICE01_SHARE_POLICY} from '../src/writing-practice01-share.mjs';
 
-test('Q51 keeps an independent first check, rejects stale peer results and transfers one approved draft',async t=>{
+test('Q51 isolates body results, rejects stale pair results and transfers one approved draft',async t=>{
   const db=new PGlite();
   t.after(()=>db.close());
   for (const name of ['001-initial.sql','002-activity-log.sql'])
     await db.exec(await readFile(new URL('../db/'+name,import.meta.url),'utf8'));
   const store=createStore(db);
-  const classRef='K67-WRITING-PRACTICE-LAB';
+  const classRef='IC101';
   const studentRef='writing-practice-verifier';
   const assignmentId='hw-k67-writing-practice01-679d9e8f-0794-404d-803b-3bcf44e9eb7e';
   const contentVersion=1;
@@ -49,7 +49,7 @@ test('Q51 keeps an independent first check, rejects stale peer results and trans
   assert.equal((await fetch(address+own,{headers:{Authorization:'Bearer '+token,Origin:origin,'X-Handout67-Writing-Entry':writingEntryKey}})).status,403);
   assert.equal((await fetch(address+own,{headers:{Authorization:'Bearer '+token,'X-Handout67-Writing-Entry':writingEntryKey}})).status,200);
   const ref=session.ref;
-  await store.edit(ref,current=>{current.practice={status:'accepted',policy:PRACTICE01_SHARE_POLICY,id:'fixture',fingerprint:'test-fingerprint'};});
+  await store.edit(ref,current=>{current.practice={status:'accepted',policy:PRACTICE01_SHARE_POLICY,id:'fixture',fingerprint:'test-fingerprint',finishedAt:Date.now()-1000};});
 
   let version=0;
   let request=0;
@@ -74,11 +74,44 @@ test('Q51 keeps an independent first check, rejects stale peer results and trans
   const checking=await check(2);
   current=await save({body1_idea1:'Compare grocery unit prices'});
   assert.equal(current.steps.body1_topic.status,'revision');
-  assert.notEqual(current.steps.body2_topic.status,'passed');
-  assert.equal((await pass(checking)).status,'superseded');
+  assert.equal(current.steps.body2_topic.status,'pending','editing body 1 keeps a running body 2 check');
+  assert.equal((await pass(checking)).status,'completed');
 
   await pass(await check(1));
-  await pass(await check(2));
+  current=await service.read(ref,token);
+  assert.equal(current.steps.body1_topic.status,'passed');
+  assert.equal(current.steps.body2_topic.status,'passed');
+  const [oldPair]=await service.claim();
+  assert.equal(oldPair.section,'q51_pair');
+  current=await save({body2_idea1:'Discuss the household budget'});
+  assert.equal((await service.complete({...oldPair,result:{resultStatus:'passed',feedback:'Old pair'}})).status,'superseded');
+  assert.equal(current.steps.body1_topic.status,'passed','editing body 2 keeps the latest valid body 1 check');
+  assert.equal(current.steps.body2_topic.status,'revision');
+  const latestBody2=await check(2);
+  await service.receive({...latestBody2,outputText:JSON.stringify({
+    resultStatus:'passed',direction:'disagree',feedback:'Checked in Q51 QA.',
+  })});
+  current=await service.read(ref,token);
+  assert.equal(current.steps.q51_pair.status,'pending');
+  assert.equal(current.completed,false);
+
+  // Recreate a persisted legacy invalidation without deleting the original AI receipt.
+  await store.edit(ref,state=>{
+    const step=state.steps.body2_topic;
+    step.status='revision';delete step.approval;delete step.direction;
+  });
+  const recover={ref,assignmentId,classRef,
+    version,jobRef:latestBody2.jobRef};
+  await assert.rejects(service.recoverPractice01PeerApproval({...recover,version:version+1}),{message:'Q51_RECOVERY_EVIDENCE_CHANGED'});
+  assert.equal((await service.recoverPractice01PeerApproval(recover)).status,'eligible');
+  assert.equal((await store.read(ref)).steps.body2_topic.status,'revision');
+  assert.equal((await service.recoverPractice01PeerApproval({...recover,dryRun:false})).status,'recovered');
+  assert.equal((await service.recoverPractice01PeerApproval({...recover,dryRun:false})).status,'already_recovered');
+  assert.equal((await store.read(ref)).steps.body2_topic.direction,'disagree');
+  assert.ok((await store.audit.read(ref)).events.some(row=>row.kind==='q51_peer_approval_recovered'));
+  const [pair]=await service.claim();
+  assert.equal(pair.section,'q51_pair');
+  await service.complete({...pair,result:{resultStatus:'passed',feedback:'Different mechanisms'}});
   current=await service.read(ref,token);
   assert.equal(current.completed,true);
   const binding={classRef,studentRef,assignmentId,contentVersion,ideasRef:ref,ideasVersion:version};

@@ -6,6 +6,8 @@ function targetValid(job) {
   const mode=job.snapshot?.workflowMode||'guided-bax-v1';
   const multi=job.snapshot?.handoutMode==='two-bodies-v1';
   if(multi&&mode==='whole-chain-v1') {
+    if(section==='q51_pair')return kind==='grade'&&bodyIndex===0&&ideaIndex===0&&
+      job.snapshot?.activity==='practice01-ideas'&&job.snapshot?.q51Check==='pair-v2';
     if(kind==='vocab') return section===null&&ideaIndex===0&&[1,2].includes(bodyIndex);
     if(job.snapshot?.preparationMode==='ideas-first-v1'&&section==='outline') return bodyIndex===0&&ideaIndex===0;
     const matched=/^body([12])_(topic|si1|si2)$/.exec(section||'');

@@ -6,6 +6,7 @@ import {PRACTICE01_SHARE_POLICY,isPractice01Ideas} from './writing-practice01-sh
 // Hai thân bài dùng cùng chính sách chấm; khóa có tiền tố giữ đúng nguồn–đích khi lưu/AI trả muộn.
 export const GUIDED='guided-bax-v1', WHOLE='whole-chain-v1', MULTI='two-bodies-v1';
 export const PREPARATION='ideas-first-v1';
+export const Q51_PAIR='q51_pair';
 export const SOLUTIONS=['Đường tàu và tàu điện ngầm','Thêm đường và mở rộng đường bộ'];
 export const PLAN_FIELDS=['chosenSolution','body1_idea1','body1_idea2','body2_idea1','body2_idea2'];
 // Lập trường là biến thể cấu hình của cùng hành trình; bài cũ giữ nguyên schema và lựa chọn.
@@ -23,7 +24,23 @@ export function fashionDirections(session) {
   return {chat:normalize(session.practice?.stance),body:normalize(session.steps?.body2_topic?.fashionStance)};
 }
 
+export function practice01StanceRelation(session) {
+  if(session.practice?.status!=='accepted'||session.practice.policy!==PRACTICE01_SHARE_POLICY)return 'waiting';
+  const {stance}=session.responses;
+  const steps=[session.steps.body1_topic,session.steps.body2_topic];
+  if(!validOutlineDirection(stance)||steps.some(step=>step?.status!=='passed'||!validOutlineDirection(step.direction)))return 'waiting';
+  const [first,second]=steps.map(step=>step.direction);
+  if(stance==='balanced')return first!==second||first==='balanced'?'passed':'stance';
+  return [first,second].includes(stance)?'passed':'stance';
+}
+
 export function outlineRelation(s){
+ if(isPractice01Ideas(s)){
+  const stance=practice01StanceRelation(s);
+  // Legacy approvals already used for handoff have no explicit pair review step.
+  if(stance!=='passed'||!s.steps[Q51_PAIR])return stance;
+  return s.steps[Q51_PAIR].status==='passed'?'passed':'waiting';
+ }
  const steps=[s.steps?.body1_topic,s.steps?.body2_topic];
  if(isFashionIdeas(s)){
   if(s.practice?.status!=='accepted'||s.practice.policy!==FASHION_SHARE_POLICY||
@@ -40,12 +57,6 @@ export function outlineRelation(s){
  }
  if(!validOutlineDirection(stance)||steps.some(step=>step?.status!=='passed'||!validOutlineDirection(step.direction)))return 'waiting';
  const [first,second]=steps.map(step=>step.direction);
- if(isPractice01Ideas(s)){
-  if(s.practice?.status!=='accepted'||s.practice.policy!==PRACTICE01_SHARE_POLICY)return 'waiting';
-  if (stance === 'balanced')
-   return first !== second || first === 'balanced' ? 'passed' : 'stance';
-  return [first,second].includes(stance) ? 'passed' : 'stance';
- }
  if(first===second)return first===stance?'passed':'stance';
  if(first==='balanced'||second==='balanced')return (first==='balanced'?second:first)===stance?'passed':'stance';
  return stance==='balanced'||second===stance?'passed':'order';

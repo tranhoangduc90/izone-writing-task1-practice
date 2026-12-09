@@ -11,6 +11,7 @@ import {createReading67Homework} from '../src/reading-listening67/web-homework.j
 import {createHomeworkSharedStatusWriter} from '../src/reading-listening67/web-homework-shared-writer.js';
 import {locateReading67Homework, planReading67HomeworkWrite} from '../src/reading-listening67/web-homework-docs.js';
 import {waitForReading67Cta} from '../src/reading-listening67/web-homework-cta.js';
+import {WebGradingError} from '../src/reading-listening67/web-grader.js';
 import {createReading67WebRouter} from '../src/reading-listening67/web-routes.js';
 import {createListeningHomeworkApp, DOC_CONTRACT} from '../src/listening-homework67/app.js';
 import {createReading67WebStore} from '../src/reading-listening67/web-store.js';
@@ -165,9 +166,24 @@ for (const mapped of [false,true]) {
     };
     const api=express();
     const key='fixture-cta-admin-012345678901234567890123456789';
+    const teacherChecks=[];
+    const teacherIdentity={
+      async authorizeTeacher(q,_r,classId){
+        teacherChecks.push(classId);
+        if(q.headers['x-test-teacher']!=='allowed'||classId!=='1370')throw new WebGradingError('TEACHER_FORBIDDEN',403);
+      },
+      async roster(classId){
+        assert.equal(classId,'1370');
+        return [{studentRef:'fixture-student-mapping',name:'Tên học viên ERP thử'}];
+      },
+    };
+    const teacherStore={
+      async draft(scope){assert.match(scope.courseId,/^classroom-/);return {revision:1,body:{answers:{}}};},
+      async history(){return [];},async archives(){return [];},async firstCompleted(){return null;},
+    };
     api.use(createReading67WebRouter({content:{...metadata,title:'Reading Homework'},homework,classroomHomework:native,
-      identity:{},adminKey:key,registerClassroomCopy:acknowledge,
-      authenticate:async()=>({ownerId:'legacy',courseId:'87',name:'Legacy'}),store:{},grader:{pins:{}}}));
+      identity:teacherIdentity,adminKey:key,registerClassroomCopy:acknowledge,
+      authenticate:async()=>({ownerId:'legacy',courseId:'87',name:'Legacy'}),store:teacherStore,grader:{pins:{}}}));
     const client=request(api);
     const post=path=>client.post(path).set('Authorization','Bearer '+key);
     await client.post('/admin/classroom-assignment').send(f.initial).expect(401);
@@ -225,6 +241,21 @@ for (const mapped of [false,true]) {
     await client.get('/lesson').set('X-Reading-Homework-Document',ids.doc).set('Authorization','Bearer '+login.token)
       .expect(200).expect(r=>assert.equal(r.body.identity.name,'Học viên thử'));
     await client.get('/lesson').set('X-Reading-Homework-Document',ids.second).set('Authorization','Bearer '+login.token).expect(401);
+    const teacherPath='/teacher/work/'+bound.scope.courseId+'/'+bound.scope.ownerId;
+    await client.get(teacherPath).expect(403);
+    const staff=await client.get(teacherPath).set('x-test-teacher','allowed').expect(mapped?200:403);
+    if(mapped){
+      assert.deepEqual(teacherChecks,['1370','1370']);
+      assert.equal(staff.body.identity.ownerId,bound.scope.ownerId);
+      assert.equal(staff.body.identity.name,'Tên học viên ERP thử');
+      assert.equal(staff.body.readonly,true);
+      await client.get('/teacher/work/'+bound.scope.courseId+'/00000000-0000-4000-8000-000000000000')
+        .set('x-test-teacher','allowed').expect(404);
+      assert.deepEqual(teacherChecks,['1370','1370']);
+      f.settings.authorityStudentRef='different-erp-student';
+      await client.get(teacherPath).set('x-test-teacher','allowed').expect(409);
+      f.settings.authorityStudentRef='fixture-student-mapping';
+    }
     const req={headers:{authorization:'Bearer '+login.token}};
     assert.equal((await native.authenticate(req,ids.doc)).courseId,bound.scope.courseId);
     assert.equal(await native.authenticate(req,ids.second),null);

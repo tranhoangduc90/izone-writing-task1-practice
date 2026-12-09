@@ -119,7 +119,15 @@ app.use('/api',rateLimit({windowMs:60000,limit:1200,standardHeaders:'draft-8',le
 for(const lesson of additionalLessons)app.use('/api/reading-skills67'+lesson.route,lesson.router);
 app.use('/api/reading-skills67',createReading67WebRouter({store,content,grader,materialsRevisions,materialsSupport,identity,authenticate:identity.authenticate,ownerEntry:homeworkRuntime?.ownerEntry,classroomHomework:homeworkRuntime?.classroomHomework,registerClassroomCopy:homeworkRuntime?.registerClassroomCopy,homework:homeworkRuntime?.homework,registerCta,adminKey:homeworkRuntime?.adminKey,config:{studentsOpen:classroom?config.studentsOpen===true:true,homeworkEnabled:!!homeworkRuntime,homeworkMode:homeworkRuntime?.mode,demo,demoGoogle:fixtureAuthority,googleClientId,authority:fixtureAuthority?'fixture':config.demoStudentFixture?'Student fixtures; teacher live Reading V1':'Reading context V1',...(demo?{demoStudent:{classId:config.seed.classId,studentRef:config.seed.studentRef}}:{})}}));
 const pages=path.resolve(config.pagesPath);
-app.get('/reading-skills67/',(_q,r)=>r.sendFile(path.join(pages,'reading-skills67/index.html')));
+app.get(['/reading-skills67/','/reading-skills67/index.html'],(q,r)=>{
+ const entry=new URL(q.originalUrl,'http://local');
+ if(classroom&&entry.searchParams.get('server')==='1'){
+  const destination=new URL(config.homework.pageBase);
+  for(const [key,value] of entry.searchParams)destination.searchParams.append(key,value);
+  return r.redirect(302,destination.href);
+ }
+ r.sendFile(path.join(pages,'reading-skills67/index.html'));
+});
 app.use('/reading-skills67',express.static(path.join(pages,'reading-skills67'),{dotfiles:'deny',index:false}));
 for(const name of ['student-identity.js','student-identity-client.js','student-identity-migration.js','course-student-identity.js','classroom-homework-entry.mjs'])app.get('/shared/'+name,(_q,r)=>r.sendFile(path.join(pages,'shared',name)));
 for(const name of ['styles.css','annotations.js','explanation-dialog.css','term-style/computer-based.css'])app.get('/reading-practice/'+name,(_q,r)=>r.sendFile(path.join(pages,'reading-practice',name)));

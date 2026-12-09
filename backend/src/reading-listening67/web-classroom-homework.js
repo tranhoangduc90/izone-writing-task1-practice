@@ -110,6 +110,26 @@ export function createClassroomHomework({db, source, metadata, verifyGoogle, rea
     return {documentId, assignmentCode: metadata.code, version: metadata.version, classroomHomework: true};
   }
 
+  async function teacherTarget(courseId, ownerId) {
+    if (!isClassroomHomeworkScope(courseId)) fail('HOMEWORK_ENTRY_NOT_FOUND',404);
+    const {rows} = await db.query(
+      'SELECT b.target FROM ' + bindingTable + ' b WHERE ' + scopedBinding +
+      ' AND b.course_id=$1 AND b.owner_id=$2 AND b.assignment_code=$3 AND b.content_version=$4' +
+      ' AND EXISTS(SELECT 1 FROM ' + jobTable + ' j WHERE ' + verifiedJob + ')',
+      [courseId, ownerId, metadata.code, metadata.version],
+    );
+    const target = rows[0]?.target;
+    if (rows.length!==1 || target?.classId!==courseId || target?.studentRef!==ownerId)
+      fail('HOMEWORK_ENTRY_NOT_FOUND',404);
+    if (!target.authorityClassId || !target.authorityStudentRef)
+      fail('CLASSROOM_HOMEWORK_REQUIRES_ERP_REVIEW',403);
+    return {
+      classId:target.authorityClassId,
+      studentRef:target.authorityStudentRef,
+      assertCurrent:()=>source.assertTargetAuthority(target),
+    };
+  }
+
   async function challenge(documentId) {
     const row = await binding(documentId, true);
     if (!row) fail('HOMEWORK_ENTRY_NOT_FOUND', 404);
@@ -209,7 +229,7 @@ export function createClassroomHomework({db, source, metadata, verifyGoogle, rea
   }
 
   return {
-    registerAssignment, bindCopy, entry, challenge, login, authenticate, observe, logout,
+    registerAssignment, bindCopy, entry, teacherTarget, challenge, login, authenticate, observe, logout,
     isScope: isClassroomHomeworkScope,
     async verify(target) { return requireRegistration((await source.verify(target)).target); },
     url(base, target) {

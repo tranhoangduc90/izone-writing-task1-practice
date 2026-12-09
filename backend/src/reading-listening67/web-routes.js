@@ -10,6 +10,7 @@ import {WebGradingError} from './web-grader.js';
 import {READING_ENTRY_HEADER} from './web-owner-entry.js';
 import {openWebObservationStream} from './web-observation-stream.js';
 import {assertMaterialsSupportScope} from './materials-support.js';
+import {isClassroomHomeworkScope} from './web-classroom-homework-source.js';
 const ANNOTATION_LIMIT=300;
 const makeSaveInput=(flagCount=4)=>z.object({baseRevision:z.number().int().nonnegative(),mutationId:z.uuid(),body:z.object({answers:z.record(z.string(),z.string().max(12000)),annotations:z.array(z.record(z.string(),z.unknown())).max(ANNOTATION_LIMIT),notes:z.string().max(16000),flags:z.array(z.number().int().min(1).max(flagCount)).max(flagCount)}).strict()}).strict();
 const submitInput=z.object({revision:z.number().int().positive(),requestId:z.uuid()}).strict();
@@ -42,6 +43,9 @@ export function createReading67WebRouter({store,content,grader,authenticate,iden
   const route=fn=>(q,r,next)=>Promise.resolve(fn(q,r)).catch(next);
   const parse=(schema,value)=>{const result=schema.safeParse(value);if(!result.success)throw new WebGradingError('WEB_INVALID_INPUT',400);return result.data;};
   const ref=z.object({classId:z.string().regex(/^-?[1-9]\d{0,18}$/),studentRef:z.uuid()}).strict();
+  const teacherRef=ref.extend({
+    classId:z.string().max(61).refine(value=>/^-?[1-9]\d{0,18}$/.test(value)||isClassroomHomeworkScope(value)),
+  });
   const makeScope=person=>({ownerId:person.ownerId,courseId:person.courseId,code:content.code,version:content.version});
   const scope=q=>makeScope(q.webIdentity);
   const versionContent=version=>materialsRevisions?.contentForVersion(version)??content;
@@ -119,12 +123,27 @@ export function createReading67WebRouter({store,content,grader,authenticate,iden
     router.post('/teacher/logout',route(async(q,r)=>{if(q.headers['x-izone-csrf']!=='1')throw new WebGradingError('CSRF_REJECTED',403);await identity.logoutTeacher(q,r);r.json({ok:true});}));
     router.get('/teacher/classes',route(async(q,r)=>r.json({ok:true,classes:await identity.teacherClasses(q)})));
     router.get('/teacher/students/:classId',route(async(q,r)=>{await identity.authorizeTeacher(q,r,q.params.classId);r.json({ok:true,students:await identity.roster(q.params.classId)});}));
-    const teacherScope=async(q,r)=>{const p=parse(ref,{classId:q.params.classId,studentRef:q.params.studentRef});await identity.authorizeTeacher(q,r,p.classId);return {...p,scope:makeScope({ownerId:p.studentRef,courseId:p.classId})};};
-    router.get('/teacher/work/:classId/:studentRef',route(async(q,r)=>{const p=await teacherScope(q,r);const member=(await identity.roster(p.classId)).find(s=>s.studentRef===p.studentRef);const draft=await store.draft(p.scope),current=versionContent(draft.contentVersion);r.json({ok:true,content:current,...revisionContext(current),identity:{ownerId:p.studentRef,courseId:p.classId,name:member?.name||'Học viên không còn trong danh sách đang học',className:p.classId},draft,attempts:await store.history(p.scope),archives:await store.archives(p.scope),firstCompleted:await store.firstCompleted(p.scope),readonly:true});}));
+    const teacherScope=async(q,r)=>{
+      const p=parse(teacherRef,{classId:q.params.classId,studentRef:q.params.studentRef});
+      const scope=makeScope({ownerId:p.studentRef,courseId:p.classId});
+      if(!isClassroomHomeworkScope(p.classId)){
+        await identity.authorizeTeacher(q,r,p.classId);
+        return {...p,scope,rosterClassId:p.classId,rosterStudentRef:p.studentRef};
+      }
+      if(!classroomHomework)throw new WebGradingError('HOMEWORK_ENTRY_NOT_FOUND',404);
+      const target=await classroomHomework.teacherTarget(p.classId,p.studentRef);
+      await identity.authorizeTeacher(q,r,target.classId);
+      await target.assertCurrent();
+      return {...p,scope,rosterClassId:target.classId,rosterStudentRef:target.studentRef,assertCurrent:target.assertCurrent};
+    };
+    router.get('/teacher/work/:classId/:studentRef',route(async(q,r)=>{const p=await teacherScope(q,r);const member=(await identity.roster(p.rosterClassId)).find(s=>s.studentRef===p.rosterStudentRef);const draft=await store.draft(p.scope),current=versionContent(draft.contentVersion);r.json({ok:true,content:current,...revisionContext(current),identity:{ownerId:p.studentRef,courseId:p.classId,name:member?.name||'Học viên không còn trong danh sách đang học',className:p.classId},draft,attempts:await store.history(p.scope),archives:await store.archives(p.scope),firstCompleted:await store.firstCompleted(p.scope),readonly:true});}));
     router.get('/teacher/work/:classId/:studentRef/attempts/:id',route(async(q,r)=>{const p=await teacherScope(q,r);r.json({ok:true,...await viewAttempt(p.scope,parse(id,q.params.id),q.query.includeContent==='1')});}));
     if(observing){
       router.get('/teacher/work/:classId/:studentRef/status',route(async(q,r)=>{const p=await teacherScope(q,r);await observedStatus(p.scope,q,r);}));
-      router.get('/teacher/work/:classId/:studentRef/events',route(async(q,r)=>{const p=await teacherScope(q,r);await observedStream(p.scope,q,r,identity.observeTeacher(q,p.classId));}));
+      router.get('/teacher/work/:classId/:studentRef/events',route(async(q,r)=>{const p=await teacherScope(q,r);const guard=identity.observeTeacher(q,p.rosterClassId);
+        const verify=guard.verify;
+        guard.verify=async observation=>{await p.assertCurrent?.();return verify(observation);};
+        await observedStream(p.scope,q,r,guard);}));
     }
     if(practice)router.get('/teacher/work/:classId/:studentRef/practice',route(async(q,r)=>{const p=await teacherScope(q,r);r.json(await practice.status(p.scope,q.query.attemptId?parse(id,q.query.attemptId):undefined));}));
   }

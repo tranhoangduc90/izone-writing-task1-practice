@@ -12,6 +12,7 @@ import {OAuth2Client} from 'google-auth-library';
 import {createContext} from '../src/reading-listening67/authority/context.js';
 import {createContextSnapshot,parseContextSnapshot} from '../src/reading-listening67/authority/context-contract.js';
 import {createReading67WebIdentity} from '../src/reading-listening67/web-identity.js';
+import {createMaterialsRevisions} from '../src/reading-listening67/materials-revisions.js';
 import {loadReading67WebGrader} from '../src/reading-listening67/web-grader.js';
 import {createAdditionalReading67Lessons} from '../src/reading-listening67/web-additional-lessons.js';
 import {createReading67WebStore,createReading67WebWorker} from '../src/reading-listening67/web-store.js';
@@ -68,7 +69,19 @@ if(allowedClassIds.some(id=>!initial.classes.some(c=>c.erp_course_class_id===Str
 const ownerSource=config.homework?.owner?.kind==='http'?createReading67OwnerSource({context,allowedClassIds,url:config.homework.owner.url,key:(await fs.readFile(config.homework.owner.keyFile,'utf8')).trim()}):null;
 const identity=createReading67WebIdentity({db,context,allowedClassIds,verifyGoogle,ownerSource,cookiePath:publicPath+'/api/reading-skills67',includeEmptyClasses:!!config.homework?.ownerEntry});
 const homeworkRuntime=config.homework?.enabled?await createReading67HomeworkRuntime({config:config.homework,db,content,identity,ownerSource,verifyGoogle,managedCodes,sharedDocs}):null;
-const store=createReading67WebStore({db,grader,homework:homeworkRuntime?.homework,jobScope:{code:content.code,version:content.version}});await store.recoverExpired();
+let materialsRevisions;
+if(config.materialsRevision){
+ const {contentPath,graderPath,graderSha256,rollout,courseIds}=config.materialsRevision;
+ const candidateContent=JSON.parse(await fs.readFile(contentPath,'utf8'));
+ const candidateGrader=await loadReading67WebGrader({snapshotPath:graderPath,expectedSha256:graderSha256,validation:config.gradingValidation?.enabled===true});
+ materialsRevisions=createMaterialsRevisions({legacy:{content,grader},candidate:{content:candidateContent,grader:candidateGrader},rollout,courseIds});
+ if(config.database?.kind!=='postgres'){
+  await db.exec(await fs.readFile(new URL('../../docs/migrations/2026-12-09-reading67-materials-revisions.sql',import.meta.url),'utf8'));
+ }
+ await db.query('SELECT grader_hash FROM reading_listening67.web_draft LIMIT 0');
+ await db.query('SELECT grader_hash FROM reading_listening67.web_draft_archive LIMIT 0');
+}
+const store=createReading67WebStore({db,grader,materialsRevisions,homework:homeworkRuntime?.homework,jobScope:{code:content.code,version:content.version}});await store.recoverExpired();
 // Demo phát lại output AI thật đã lưu; qua cùng validator, không giả một kết quả mới.
 if(demo&&config.seed){
  const scope={ownerId:config.seed.studentRef,courseId:config.seed.classId,code:content.code,version:content.version};
@@ -84,7 +97,7 @@ const additionalLessons=await createAdditionalReading67Lessons({configs:config.a
 const ctaRegistrars=additionalLessons.map(l=>l.cta).filter(Boolean);
 if(ctaRegistrars.some(c=>c.adminKey!==homeworkRuntime?.adminKey))throw Error('CTA_ADMIN_SCOPE_MISMATCH');
 const registerCta=homeworkRuntime&&ctaRegistrars.length?createReading67CtaDispatcher({docs:homeworkRuntime.docs,registrars:[{code:content.code,registerCta:homeworkRuntime.registerCta},...ctaRegistrars]}):homeworkRuntime?.registerCta;
-const worker=createReading67WebWorker({store,grader,onError:error=>console.error(JSON.stringify({event:'reading67_worker_error',code:error.code||'FAILED'}))});
+const worker=createReading67WebWorker({store,grader,materialsRevisions,onError:error=>console.error(JSON.stringify({event:'reading67_worker_error',code:error.code||'FAILED'}))});
 const app=express();app.disable('x-powered-by');if(https)app.set('trust proxy',1);
 const origins=config.origins||[`http://127.0.0.1:${port}`,`http://localhost:${port}`];
 app.use((q,r,next)=>{
@@ -96,7 +109,7 @@ app.use((q,r,next)=>{
 });
 app.use('/api',rateLimit({windowMs:60000,limit:1200,standardHeaders:'draft-8',legacyHeaders:false}));
 for(const lesson of additionalLessons)app.use('/api/reading-skills67'+lesson.route,lesson.router);
-app.use('/api/reading-skills67',createReading67WebRouter({store,content,grader,identity,authenticate:identity.authenticate,ownerEntry:homeworkRuntime?.ownerEntry,classroomHomework:homeworkRuntime?.classroomHomework,registerClassroomCopy:homeworkRuntime?.registerClassroomCopy,homework:homeworkRuntime?.homework,registerCta,adminKey:homeworkRuntime?.adminKey,config:{studentsOpen:classroom?config.studentsOpen===true:true,homeworkEnabled:!!homeworkRuntime,homeworkMode:homeworkRuntime?.mode,demo,demoGoogle:fixtureAuthority,googleClientId,authority:fixtureAuthority?'fixture':config.demoStudentFixture?'Student fixtures; teacher live Reading V1':'Reading context V1',...(demo?{demoStudent:{classId:config.seed.classId,studentRef:config.seed.studentRef}}:{})}}));
+app.use('/api/reading-skills67',createReading67WebRouter({store,content,grader,materialsRevisions,identity,authenticate:identity.authenticate,ownerEntry:homeworkRuntime?.ownerEntry,classroomHomework:homeworkRuntime?.classroomHomework,registerClassroomCopy:homeworkRuntime?.registerClassroomCopy,homework:homeworkRuntime?.homework,registerCta,adminKey:homeworkRuntime?.adminKey,config:{studentsOpen:classroom?config.studentsOpen===true:true,homeworkEnabled:!!homeworkRuntime,homeworkMode:homeworkRuntime?.mode,demo,demoGoogle:fixtureAuthority,googleClientId,authority:fixtureAuthority?'fixture':config.demoStudentFixture?'Student fixtures; teacher live Reading V1':'Reading context V1',...(demo?{demoStudent:{classId:config.seed.classId,studentRef:config.seed.studentRef}}:{})}}));
 const pages=path.resolve(config.pagesPath);
 app.get('/reading-skills67/',(_q,r)=>r.sendFile(path.join(pages,'reading-skills67/index.html')));
 app.use('/reading-skills67',express.static(path.join(pages,'reading-skills67'),{dotfiles:'deny',index:false}));

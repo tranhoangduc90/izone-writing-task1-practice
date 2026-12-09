@@ -12,6 +12,7 @@ import {OAuth2Client} from 'google-auth-library';
 import {createContext} from '../src/reading-listening67/authority/context.js';
 import {createContextSnapshot,parseContextSnapshot} from '../src/reading-listening67/authority/context-contract.js';
 import {createReading67WebIdentity} from '../src/reading-listening67/web-identity.js';
+import {loadMaterialsSupportRuntime} from '../src/reading-listening67/materials-support-runtime.js';
 import {createMaterialsRevisions} from '../src/reading-listening67/materials-revisions.js';
 import {loadReading67WebGrader} from '../src/reading-listening67/web-grader.js';
 import {createAdditionalReading67Lessons} from '../src/reading-listening67/web-additional-lessons.js';
@@ -81,6 +82,13 @@ if(config.materialsRevision){
  await db.query('SELECT grader_hash FROM reading_listening67.web_draft LIMIT 0');
  await db.query('SELECT grader_hash FROM reading_listening67.web_draft_archive LIMIT 0');
 }
+const materialsSupport=await loadMaterialsSupportRuntime({
+ config:config.materialsLearningSupport,identity,content:materialsRevisions?.candidate.content,
+ log:entry=>console.log(JSON.stringify(entry)),
+}).catch(error=>{
+ console.error(JSON.stringify({event:'materials_support_startup_error',errorCode:/^MATERIALS_[A-Z_]+$/.test(error.message)?error.message:'MATERIALS_SUPPORT_SETUP_FAILED'}));
+ return null;
+});
 const store=createReading67WebStore({db,grader,materialsRevisions,homework:homeworkRuntime?.homework,jobScope:{code:content.code,version:content.version}});await store.recoverExpired();
 // Demo phát lại output AI thật đã lưu; qua cùng validator, không giả một kết quả mới.
 if(demo&&config.seed){
@@ -109,15 +117,15 @@ app.use((q,r,next)=>{
 });
 app.use('/api',rateLimit({windowMs:60000,limit:1200,standardHeaders:'draft-8',legacyHeaders:false}));
 for(const lesson of additionalLessons)app.use('/api/reading-skills67'+lesson.route,lesson.router);
-app.use('/api/reading-skills67',createReading67WebRouter({store,content,grader,materialsRevisions,identity,authenticate:identity.authenticate,ownerEntry:homeworkRuntime?.ownerEntry,classroomHomework:homeworkRuntime?.classroomHomework,registerClassroomCopy:homeworkRuntime?.registerClassroomCopy,homework:homeworkRuntime?.homework,registerCta,adminKey:homeworkRuntime?.adminKey,config:{studentsOpen:classroom?config.studentsOpen===true:true,homeworkEnabled:!!homeworkRuntime,homeworkMode:homeworkRuntime?.mode,demo,demoGoogle:fixtureAuthority,googleClientId,authority:fixtureAuthority?'fixture':config.demoStudentFixture?'Student fixtures; teacher live Reading V1':'Reading context V1',...(demo?{demoStudent:{classId:config.seed.classId,studentRef:config.seed.studentRef}}:{})}}));
+app.use('/api/reading-skills67',createReading67WebRouter({store,content,grader,materialsRevisions,materialsSupport,identity,authenticate:identity.authenticate,ownerEntry:homeworkRuntime?.ownerEntry,classroomHomework:homeworkRuntime?.classroomHomework,registerClassroomCopy:homeworkRuntime?.registerClassroomCopy,homework:homeworkRuntime?.homework,registerCta,adminKey:homeworkRuntime?.adminKey,config:{studentsOpen:classroom?config.studentsOpen===true:true,homeworkEnabled:!!homeworkRuntime,homeworkMode:homeworkRuntime?.mode,demo,demoGoogle:fixtureAuthority,googleClientId,authority:fixtureAuthority?'fixture':config.demoStudentFixture?'Student fixtures; teacher live Reading V1':'Reading context V1',...(demo?{demoStudent:{classId:config.seed.classId,studentRef:config.seed.studentRef}}:{})}}));
 const pages=path.resolve(config.pagesPath);
 app.get('/reading-skills67/',(_q,r)=>r.sendFile(path.join(pages,'reading-skills67/index.html')));
 app.use('/reading-skills67',express.static(path.join(pages,'reading-skills67'),{dotfiles:'deny',index:false}));
 for(const name of ['student-identity.js','student-identity-client.js','student-identity-migration.js','course-student-identity.js','classroom-homework-entry.mjs'])app.get('/shared/'+name,(_q,r)=>r.sendFile(path.join(pages,'shared',name)));
 for(const name of ['styles.css','annotations.js','explanation-dialog.css','term-style/computer-based.css'])app.get('/reading-practice/'+name,(_q,r)=>r.sendFile(path.join(pages,'reading-practice',name)));
 app.use('/reading-practice/fonts',express.static(path.join(pages,'reading-practice/fonts'),{dotfiles:'deny',index:false}));
-app.get('/health',async(_q,r)=>{try{await db.query('SELECT 1');r.json({ok:true,demo,studentsOpen:classroom?config.studentsOpen===true:true,authority:fixtureAuthority?'fixture':config.demoStudentFixture?'student_fixture_teacher_live':'live_context_read_only',homework:homeworkRuntime?.mode||'disabled',deployment:classroom?'IC2304 Lesson 10':'preview'});}catch{r.sendStatus(503);}});
+app.get('/health',async(_q,r)=>{try{await db.query('SELECT 1');r.json({ok:true,demo,studentsOpen:classroom?config.studentsOpen===true:true,authority:fixtureAuthority?'fixture':config.demoStudentFixture?'student_fixture_teacher_live':'live_context_read_only',homework:homeworkRuntime?.mode||'disabled',...(config.materialsLearningSupport?{materialsLearningSupport:materialsSupport?'ready':'disabled'}:{}),deployment:classroom?'IC2304 Lesson 10':'preview'});}catch{r.sendStatus(503);}});
 app.get('/favicon.ico',(_q,r)=>r.sendStatus(204));app.get('/',(_q,r)=>r.redirect(publicPath+'/reading-skills67/?server=1'));
 const mounted=express();mounted.use(publicPath||'/',app);
 const server=mounted.listen(port,https?'0.0.0.0':'127.0.0.1',()=>{if(config.workersEnabled!==false){worker.start();homeworkRuntime?.start();for(const lesson of additionalLessons)lesson.start();}console.log(JSON.stringify({ready:true,port,demo,homework:homeworkRuntime?.mode||'disabled'}));});
-let closing=false;async function close(){if(closing)return;closing=true;server.close();await worker.close();await homeworkRuntime?.close();for(const lesson of additionalLessons)await lesson.close();await sharedDocs?.close();await db.close();process.exit(0);}process.on('SIGINT',close);process.on('SIGTERM',close);
+let closing=false;async function close(){if(closing)return;closing=true;server.close();await worker.close();await materialsSupport?.close();await homeworkRuntime?.close();for(const lesson of additionalLessons)await lesson.close();await sharedDocs?.close();await db.close();process.exit(0);}process.on('SIGINT',close);process.on('SIGTERM',close);

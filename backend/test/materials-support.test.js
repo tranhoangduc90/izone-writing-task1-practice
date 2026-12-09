@@ -16,50 +16,36 @@ const gradeScope = {classId: '1293', contactId: '63', test: 'mini-test-lesson-5'
 const authenticated = {courseId: '-12', ownerId: '22222222-2222-4222-8222-222222222222', classroomHomework: true};
 const authority = {classId: '1293', studentRef: student};
 const bundle = {version, preHomework: {title: 'Fixture Pre'}, glossary: {A: [{text: 'fixture'}]}};
-const complete = (reading, listening) => ({...gradeScope, state: 'complete', reading, listening});
-const missing = (reading = null, listening = null) => ({...gradeScope, state: 'missing', reading, listening});
-
-function makeSupport({official = complete(5.5, 6), native, logs = [], budgetMs} = {}) {
+function makeSupport({decision='needs_support', source, logs=[], budgetMs, allowedClassIds}={}){
   return createMaterialsSupport({
-    version,
-    bundle,
-    identity: {async member(classId, learner) {
-      assert.deepEqual({classId, studentRef: learner}, authority);
-      return {courseId: classId, ownerId: learner, erpId: gradeScope.contactId};
+    version,bundle,
+    identity:{async member(classId,learner){
+      assert.deepEqual({classId,studentRef:learner},authority);
+      return {courseId:classId,ownerId:learner,erpId:gradeScope.contactId};
     }},
-    async readOfficial(subject, options) {
-      assert.deepEqual(subject, gradeScope);
-      return typeof official === 'function' ? official(options) : official;
+    async readClassification(subject,options){
+      assert.deepEqual(subject,gradeScope);
+      return source?source(options):{...gradeScope,decision};
     },
-    readNative: native ? async subject => {
-      assert.deepEqual(subject, gradeScope);
-      return native;
-    } : undefined,
-    log: event => logs.push(event),
-    budgetMs,
+    log:event=>logs.push(event),budgetMs,allowedClassIds,
   });
 }
 
 const classroomLearner = () => Object.defineProperty({...authenticated}, materialsAuthority, {value: authority});
 
-test('ERP 5.75 gets both supports and exactly 6.0 does not', async () => {
-  const below = makeSupport().forLearner(classroomLearner());
-  const onThreshold = makeSupport({official: complete(5.5, 6.5)}).forLearner(classroomLearner());
-  assert.deepEqual(await below, bundle);
-  assert.equal(await onThreshold, null);
-});
-
-test('Native fallback needs a scoped complete pair consistent with any known official band', async () => {
-  assert.deepEqual(await makeSupport({official: missing(), native: complete(4.5, 7)}).forLearner(classroomLearner()), bundle);
-  assert.equal(await makeSupport({official: missing(6), native: complete(4.5, 7)}).forLearner(classroomLearner()), null);
-  assert.equal(await makeSupport({official: missing(), native: {...gradeScope, state: 'conflict'}}).forLearner(classroomLearner()), null);
-  assert.equal(await makeSupport({official: missing()}).forLearner(classroomLearner()), null);
+test('Only the stored support label returns the two aids', async () => {
+  assert.deepEqual(await makeSupport().forLearner(classroomLearner()),bundle);
+  for(const decision of ['standard','pending','conflict']){
+    assert.equal(await makeSupport({decision}).forLearner(classroomLearner()),null);
+  }
+  const outside=makeSupport({allowedClassIds:['555'],source:()=>assert.fail('outside canary must not query')});
+  assert.equal(await outside.forLearner(classroomLearner()),null);
 });
 
 test('A different learner, a different class, or no mapped authority does not receive aids', async () => {
-  const other = makeSupport({official: {...complete(4, 6), contactId: '555'}});
+  const other = makeSupport({source:()=>({...gradeScope,decision:'needs_support',contactId:'555'})});
   assert.equal(await other.forLearner(classroomLearner()), null);
-  const otherClass = makeSupport({official: missing(), native: {...complete(4, 6), classId: '24'}});
+  const otherClass = makeSupport({source:()=>({...gradeScope,decision:'needs_support',classId:'24'})});
   assert.equal(await otherClass.forLearner(classroomLearner()), null);
   assert.equal(await makeSupport().forLearner(authenticated), null);
 });
@@ -67,13 +53,13 @@ test('A different learner, a different class, or no mapped authority does not re
 test('A timeout or failing score system leaves the common lesson accessible', async () => {
   const logs = [];
   const stalled = makeSupport({
-    official: ({signal}) => new Promise(resolve => signal.addEventListener('abort', () => resolve(missing()), {once: true})),
+    source: ({signal}) => new Promise(resolve => signal.addEventListener('abort', () => resolve({...gradeScope,decision:'pending'}), {once:true})),
     budgetMs: 15,
     logs,
   });
   assert.equal(await stalled.forLearner(classroomLearner()), null);
-  assert.deepEqual(logs, [{event: 'materials_support_resolved', outcome: 'source_timeout', version}]);
-  const failed = makeSupport({official: () => { throw Error('mock outage'); }});
+  assert.deepEqual(logs, [{event: 'materials_support_resolved', assignmentCode:code, outcome: 'source_timeout', version}]);
+  const failed = makeSupport({source: () => { throw Error('mock outage'); }});
   assert.equal(await failed.forLearner(classroomLearner()), null);
 });
 
@@ -86,8 +72,8 @@ test('Feature can only mount on the configured Materials version', () => {
 
 test('The lesson route includes support only after auth and never sends subject or band data in it', async () => {
   const docId = 'synthetic-homework-document-12345';
-  let score = complete(5.5, 6);
-  const support = makeSupport({official: () => score});
+  let decision='needs_support';
+  const support=makeSupport({source:()=>({...gradeScope,decision})});
   const app = express();
   const classroomHomework = {
     async authenticate(req, doc, options) {
@@ -106,7 +92,7 @@ test('The lesson route includes support only after auth and never sends subject 
   const active = await get().expect(200).expect('Cache-Control', 'no-store');
   assert.deepEqual(active.body.learningSupport, bundle);
   assert.deepEqual(active.body.identity, authenticated);
-  score = complete(5.5, 6.5);
+  decision='standard';
   const standard = await get().expect(200);
   assert.equal(Object.hasOwn(standard.body, 'learningSupport'), false);
 });

@@ -131,10 +131,11 @@ export function createPracticeCtaInventoryAdapter({name,request,docs,fallbackDoc
     if(!contract.code.test(code)||!fileId.test(documentId)||!/^[A-Za-z0-9_-]{1,200}$/.test(submissionId)||
         !/^[1-9][0-9]{0,39}$/.test(googleUserId))fail('CTA_PRACTICE_COPY_INVALID');
     const {work,path,templates}=await coursework(readClassroom,courseId,courseWorkId);
+    const verifiedTemplateDocumentId=await locateTemplate(templates,code,accountIndex);
     if(assignment.observedSourceVersion!=null&&(work.updateTime!==assignment.observedSourceVersion||
       (await releaseOf(work,templates))!==assignment.classroomReleaseAt)||
-      await locateTemplate(templates,code,accountIndex)!==assignment.templateDocumentId||
-      templates.includes(documentId)||!templates.includes(assignment.templateDocumentId)||
+      (assignment.templateDocumentId!=null&&verifiedTemplateDocumentId!==assignment.templateDocumentId)||
+      templates.includes(documentId)||
       (work.assigneeMode==='INDIVIDUAL_STUDENTS'&&!work.individualStudentsOptions?.studentIds?.includes(googleUserId)))
       fail('CTA_PRACTICE_SOURCE_CHANGED');
     const [submission,student]=await Promise.all([
@@ -298,7 +299,7 @@ export function createPracticeCtaInventoryAdapter({name,request,docs,fallbackDoc
       if(course?.id!==courseId||course.courseState!=='ACTIVE'||teacher?.courseId!==courseId||
         !/^[1-9][0-9]{0,39}$/.test(teacher.userId||''))fail('CTA_PRACTICE_SOURCE_CHANGED');
       const proof=await attest({doc_id:documentId,classroom_course_id:courseId,coursework_id:courseWorkId,
-        submission_id:submissionId,student_id:googleUserId},code,{templateDocumentId},readClassroom,{account,accountIndex});
+        submission_id:submissionId,student_id:googleUserId},code,account?{}:{templateDocumentId},readClassroom,{account,accountIndex});
       if(proof.tabId!==tabId||typeof proof.name!=='string'||!proof.name.trim())fail('CTA_PRACTICE_COPY_OWNER_CHANGED');
       if(account){
         const binding={document_id:documentId,tab_id:tabId,code};

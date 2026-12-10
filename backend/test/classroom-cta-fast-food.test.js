@@ -557,3 +557,29 @@ test('one Homework Docs sends both Reading codes and the Listening code to their
   assert.equal(replay.verified,3);
   assert.deepEqual([...linked],[first,listening,second]);
 });
+
+test('registered Homework CTA codes accept a different Classroom template ID', async () => {
+  const cases = [
+    ['reading_homework', {code:'67-reading-materials-beyond-concrete-matching-information-nen-cap-1',route:'/'}],
+    ['listening_homework', {code:'67-listening-horton-castle'}],
+  ];
+  const sourceVersion='2026-12-10T09:00:00Z';
+  const pinnedFixture='formerly_pinned_template_fixture';
+  const actualTemplate='current_source_template_fixture';
+  for (const [name, lesson] of cases) {
+    const adapter=createNativeHomeworkCtaAdapter({
+      name, settings:{lessons:[{...lesson,templateDocumentId:pinnedFixture}]},
+      async request(path, body) {
+        assert.ok(path.endsWith('/classroom-assignment'));
+        assert.deepEqual(body,{classroom_course_id:'101',coursework_id:'202',source_version:sourceVersion,check_only:true});
+        return {ok:true,courseId:'101',courseWorkId:'202',code:lesson.code,version:'fixture-v1',
+          templateDocumentId:actualTemplate,status:'eligible',created:false};
+      },
+    });
+    const result=await adapter.registerAssignment({
+      courseId:'101',courseWorkId:'202',assignmentCode:lesson.code,templateDocumentId:actualTemplate,
+      sourceVersion,readOnly:true,
+    });
+    assert.equal(result.code,lesson.code);
+  }
+});

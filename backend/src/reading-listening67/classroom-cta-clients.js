@@ -1,4 +1,5 @@
 import { request } from 'node:http';
+import { ctaErrorDetail } from './classroom-cta-diagnostics.js';
 
 const officialSpeakingPath = '/api/speaking-homework';
 const writingSocket = '/run/k67-cta/writing-intake/intake.sock';
@@ -39,8 +40,12 @@ export function createK67InternalClient({ origin, token, credentialHeader = 'aut
     if (!response.ok || payload?.ok === false) {
       const reason = payload?.error?.code ?? payload?.code ?? payload?.error;
       const code = /^[A-Z0-9_]{1,100}$/.test(reason || '') ? reason : 'CTA_NATIVE_HTTP_' + response.status;
+      const ctaDiagnostic = ctaErrorDetail({
+        ...(payload?.error?.ctaDiagnostic ?? payload?.ctaDiagnostic),
+        requestId: payload?.error?.requestId ?? payload?.requestId, httpStatus: response.status,
+      });
       throw Object.assign(new Error(code), { code, status: response.status,
-        retryAfter: response.headers?.get('Retry-After') });
+        retryAfter: response.headers?.get('Retry-After'), ctaDiagnostic });
     }
     requireClient(payload && typeof payload === 'object' && !Array.isArray(payload), 'CTA_NATIVE_HTTP_RESPONSE_INVALID');
     return payload;

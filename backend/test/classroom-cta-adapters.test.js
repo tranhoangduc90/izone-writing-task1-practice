@@ -18,14 +18,14 @@ function doc(...paragraphs) {
   ] }] };
 }
 
-test('nhận mã theo vị trí và giữ đúng ngoại lệ Reading cũ', () => {
+test('nhận mã theo vị trí, cùng mã Materials được chuyển tới registrar ở mọi lớp', () => {
   const lesson2 = doc(lesson2Speaking, listeningAnchor, lesson2Listening);
   assert.equal(findK67SpeakingCode(lesson2), lesson2Speaking);
   assert.equal(findK67ListeningHomeworkCode(lesson2), lesson2Listening);
   assert.equal(findK67ListeningHomeworkCode(doc(lesson2Listening)), null);
   assert.equal(findK67ReadingHomeworkCode(lesson2, '111'), null);
   assert.equal(findK67ReadingHomeworkCode(doc(readingOld), '826336470852'), readingOld);
-  assert.equal(findK67ReadingHomeworkCode(doc(readingOld), '111'), null);
+  assert.equal(findK67ReadingHomeworkCode(doc(readingOld), '111'), readingOld);
   assert.throws(() => findK67ReadingHomeworkCode(doc(readingOld + ' mixed'), '826336470852'),
     { code: 'READING67_CTA_CODE_AMBIGUOUS' });
   assert.throws(() => findK67SpeakingCode(doc(lesson2Speaking, '67-speaking-other')),

@@ -59,19 +59,35 @@ test('Reading Share reads an Octane transcript with a pending empty final assist
 
 // Existing stopping-rule tests only supplied plain JSON. Real providers may wrap JSON
 // in Markdown; this must neither quarantine an unfinished practice nor bypass evidence.
-const messages=[{role:'user',text:'Tôi thử nén lại.'},{role:'assistant',text:'Hôm nay chúng ta tạm nghỉ để tránh quá tải.'}];
+const practice=[
+ {role:'assistant',text:'[Level 2 – Band 6.0]\nMany students take the bus to school.\nNén câu này bằng tiếng Việt.'},
+ {role:'user',text:'Học sinh.'},
+ {role:'assistant',text:'Chưa đạt. Em thử nén lại câu trên.'},
+ {role:'user',text:'Xe buýt.'},
+ {role:'assistant',text:'Chưa đạt. Em thử lại một lần nữa.'},
+ {role:'user',text:'Đi học.'},
+ {role:'assistant',text:'Chưa đạt. Em vẫn thiếu ý về phương tiện.'},
+];
+const stopText='Hôm nay chúng ta tạm nghỉ để tránh quá tải.';
+const messages=[...practice,{role:'assistant',text:stopText}];
 const target='Reading nén cấp 1';
-const value={stopped:true,matched:true,confidence:.99,reason:'mercy_rule',candidateId:'m1'};
+const events=[
+ {questionId:'t1',answerId:'t2',assessmentId:'t3',level:2,outcome:'incorrect'},
+ {questionId:'t3',answerId:'t4',assessmentId:'t5',level:2,outcome:'incorrect'},
+ {questionId:'t5',answerId:'t6',assessmentId:'t7',level:2,outcome:'incorrect'},
+];
+const value={stopped:true,matched:true,confidence:.99,reason:'mercy_rule',candidateId:'m7',events};
 const call=raw=>async()=>new Response(JSON.stringify({candidates:[{content:{parts:[{thought:true,text:'ignore this'},{text:raw}]}}]}));
 for(const fenced of [false,true]){
  const encode=v=>fenced?'\n```json\n'+JSON.stringify(v)+'\n```\n':JSON.stringify(v);
  test(`Reading Share ${fenced?'fenced':'plain'} JSON: unfinished remains rejected and valid stop retains evidence`,async()=>{
-  const stop=(m,t)=>analyzeReadingStop(m,t,call(encode({...value,stopped:false})));
+  const stop=(m,t)=>analyzeReadingStop(m,t,call(encode({stopped:false,context:'sufficient'})));
   const result=await verifyReadingPractice({messages},target,async()=>({completed:false,confidence:.99}),stop);
   assert.equal(result.status,'rejected');assert.equal(result.evidence,null);
   assert.match(result.message,/tiếp tục luyện/);
   const accepted=await analyzeReadingStop(messages,target,call(encode(value)));
-  assert.equal(accepted.quote,messages[1].text);assert.equal(accepted.reason,'mercy_rule');
+  assert.equal(accepted.quote,stopText);assert.equal(accepted.reason,'mercy_rule');
+  assert.equal(accepted.events.length,3);
   for(const invalid of [{...value,candidateId:'m99'},{...value,matched:false},{...value,confidence:.2}]){
    await assert.rejects(()=>analyzeReadingStop(messages,target,call(encode(invalid))),{code:'SHARE_EVIDENCE_INVALID'});
   }
@@ -85,14 +101,14 @@ test('Reading Share malformed or empty JSON is an explicit analysis failure, nev
 
 test('Reading Share selects the exact paragraph when one message has two stopping candidates',async()=>{
  const final='**Hôm nay dừng buổi** để tránh quá\ttải.';
- const chat=[messages[0],{role:'assistant',text:'Có thể tạm nghỉ giữa hai câu.\r\n\r\n'+final}];
+ const chat=[...practice,{role:'assistant',text:'Có thể tạm nghỉ giữa hai câu.\r\n\r\n'+final}];
  const checked=await analyzeReadingStop(chat,target,async(url,options)=>{
   const {prompt}=JSON.parse(options.body);
   const candidates=JSON.parse(prompt.match(/<CANDIDATES>([\s\S]*?)<\/CANDIDATES>/u)[1]);
-  assert.deepEqual(candidates.map(candidate=>candidate.id),['m1.p1','m1.p2']);
-  return call(JSON.stringify({...value,candidateId:'m1.p2'}))(url,options);
+  assert.deepEqual(candidates.map(candidate=>candidate.id),['m7.p1','m7.p2']);
+  return call(JSON.stringify({...value,candidateId:'m7.p2'}))(url,options);
  });
  assert.equal(checked.quote,final);
- assert.equal(checked.message,2);
+ assert.equal(checked.message,8);
  await assert.rejects(()=>analyzeReadingStop(chat,target,call(JSON.stringify(value))),{code:'SHARE_EVIDENCE_INVALID'});
 });

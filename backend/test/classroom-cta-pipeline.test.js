@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
+import { createK67InternalClient } from '../src/reading-listening67/classroom-cta-clients.js';
 import { createClassroomCtaDiscovery } from '../src/reading-listening67/classroom-cta-discovery.js';
 import {
   createClassroomCtaDocumentLock, createClassroomCtaProcessor, createClassroomCtaProducer, createK67NativeScanLock,
@@ -121,7 +122,7 @@ test('quyền nhận lớp không sửa owner cũ và công tắc khóa trước
       [{ course_id: '100', owner: 'n8n', epoch: 3 }, { course_id: '900', owner: 'backend', epoch: 8 }]);
   });
 
-async function harness(t, { failListening = false, loseConfirmation = false } = {}) {
+async function harness(t, { failListening = false, loseConfirmation = false, listeningPractice } = {}) {
   const database = process.env.K67_CTA_REPLAY_DB;
   let db, pool, applyMigration;
   if (database) {
@@ -158,6 +159,7 @@ async function harness(t, { failListening = false, loseConfirmation = false } = 
     '2026-10-07-reading-listening67-cta-dispatch.sql',
     '2026-11-06-homework-cta-recovery.sql',
     '2026-11-19-k67-cta-native-runtime.sql',
+    '2026-12-10-k67-cta-native-failure-detail.sql',
     '2026-11-19-k67-cta-writing-source.sql',
   ]) {
     const sql = await readFile(new URL('../../docs/migrations/' + file, import.meta.url), 'utf8');
@@ -213,7 +215,7 @@ async function harness(t, { failListening = false, loseConfirmation = false } = 
     store, ownsScope, log, lockDocument: createClassroomCtaDocumentLock({ pool }),
     adapters: {
       speaking: verified('speaking'), listening_homework: verified('listening_homework'),
-      reading_homework: absent, reading_practice: absent, listening_practice: absent, legacy: absent,
+      reading_homework: absent, reading_practice: absent, listening_practice: listeningPractice ?? absent, legacy: absent,
     },
     async verifyProof(_, proof) {
       assert.equal(proof.length, 6);
@@ -262,15 +264,17 @@ for (const autoEnroll of [false, true]) test(autoEnroll
   const anchors = ['NHẤN VÀO ĐÂY ĐỂ LUYỆN TẬP SPEAKING', 'NHẤN VÀO ĐÂY ĐỂ LUYỆN TẬP LISTENING'];
   const links = ['speaking-homework', 'listening-homework'].map((page, i) =>
     `https://tranhoangduc90.github.io/izone-ai-team-pages/${page}/?documentId=${documentId}&class=${classCode}&assignmentCode=${[speakingCode, listeningCode][i]}`);
-  const paragraphs = [...anchors, speakingCode, listeningCode].map((content, index) => ({
-    paragraph: { elements: [{ startIndex: 1 + 100 * index, endIndex: 1 + 100 * index + content.length,
-      textRun: { content } }] },
-  }));
+  const paragraph = (text, index) => ({
+    paragraph: { elements: [{ startIndex: 1 + 100 * index, endIndex: 2 + 100 * index + text.length,
+      textRun: { content: text + '\n' } }] },
+  });
+  const buttons = anchors.map((text, index) => paragraph(text, 2 * index));
+  const paragraphs = [buttons[0], paragraph(speakingCode, 1), buttons[1], paragraph(listeningCode, 3)];
   const document = { documentId, revisionId: 'r0', tabs: [{ tabProperties: { tabId },
     documentTab: { body: { content: paragraphs } } }] };
   const writes = [], reads = [], checks = [], events = [], roster = new Map();
   function commitLink(index) {
-    const run = paragraphs[index].paragraph.elements[0].textRun;
+    const run = buttons[index].paragraph.elements[0].textRun;
     assert.equal(run.textStyle, undefined);
     run.textStyle = { link: { url: links[index] } };
     writes.push(index);
@@ -381,7 +385,7 @@ for (const autoEnroll of [false, true]) test(autoEnroll
   assert.equal((await call('/manual-docs/status', docRequest)).results[0].status, 'queued');
   assert.equal((await stack.runtime.workOnce()).status, 'ready', JSON.stringify(events.filter(event => event.errorCode)));
   assert.equal(checks.length, 1);
-  assert.deepEqual(paragraphs.slice(0, 2).map(p => p.paragraph.elements[0].textRun.textStyle.link.url), links);
+  assert.deepEqual(buttons.map(p => p.paragraph.elements[0].textRun.textStyle.link.url), links);
   for (const product of [0, 1]) {
     const canEnter = userId => roster.get(product) === userId;
     assert.equal(canEnter(googleUserId), true);
@@ -479,6 +483,8 @@ test('hàng bền giữ nguyên token khi restart, chặn ACK cũ và chỉ ch�
   const result = await h.process(next);
   assert.equal(result.state, 'ready');
   await native.settle(next, result);
+  const receipt = await h.db.query('SELECT failure_detail FROM reading_listening67.cta_native_job WHERE dispatch_token=$1', [next.dispatchToken]);
+  assert.equal(receipt.rows[0].failure_detail, null);
   assert.equal(await native.claim(), null);
   assert.deepEqual(await native.checkedUnchanged([event.source]), [{
     documentId, courseId, courseworkId: courseWorkId, submissionId: '400', saved: true, ctaNeeded: false,
@@ -561,4 +567,40 @@ test('Writing dùng nguồn chung đúng registry, giữ trạng thái chờ và
   unboundLesson5.classroom.ctaCode = 'hw-writing-56-67-other';
   await h.db.query('UPDATE assignments SET definition=$2 WHERE id=$1', ['not-yet-bound', JSON.stringify(unboundLesson5)]);
   await assert.rejects(() => readRegistry({ courseId, erpClassId: '99' }), { code: 'CTA_WRITING_REGISTRY_INVALID' });
+});
+
+test('Listening CTA holds distinct reasons in the native receipt without leaking downstream payload', async t => {
+  const requestId = 'f4035d60-2e7d-4f0f-b898-7eef98e3099f';
+  for (const [reason, step] of [
+    ['SOURCE_DOC_ID_MISMATCH', 'read_source'],
+    ['DOC_LINKED_TO_OTHER_BINDING', 'verify_binding'],
+  ]) {
+    await t.test(reason, async t => {
+      const request = createK67InternalClient({
+        origin: 'https://fixture.invalid', token: 'fixture-'.repeat(5),
+        async fetcher() {
+          return Response.json({ error: {
+            code: 'DOC_IDENTITY_MISMATCH', requestId, message: 'sensitive fixture detail',
+            ctaDiagnostic: { reason, fields: ['documentId', 'fake@example.test'], link: 'https://private.invalid' },
+          } }, { status: 409 });
+        },
+      });
+      const h = await harness(t, { listeningPractice: () => request('/api/admin/register-cta', {}) });
+      await h.db.query("INSERT INTO reading_listening67.cta_native_owner(course_id,class_code,owner,epoch) VALUES('100','QA67','backend',3)");
+      await h.produce(scope);
+      await h.native.publish(h.inbox[0]);
+      const job = await h.native.claim();
+      const result = await h.process(job);
+      assert.equal(result.errorCode, 'DOC_IDENTITY_MISMATCH');
+      await h.native.settle(job, result);
+      const { rows } = await h.db.query('SELECT failure_detail FROM reading_listening67.cta_native_job WHERE dispatch_token=$1', [job.dispatchToken]);
+      const { sourceTag, ...recorded } = rows[0].failure_detail;
+      assert.match(sourceTag, /^[a-f0-9]{20}$/);
+      assert.deepEqual(recorded, {
+        stage: 'product', code: 'DOC_IDENTITY_MISMATCH', product: 'listening_practice',
+        httpStatus: 409, requestId, reason, step, fields: ['documentId'],
+      });
+      assert.ok(h.events.some(event => event.failureDetail?.reason === reason && event.executionId === job.executionId));
+    });
+  }
 });

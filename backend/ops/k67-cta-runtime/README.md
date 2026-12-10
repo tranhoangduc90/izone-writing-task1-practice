@@ -59,6 +59,55 @@ Tuyến tự nhận theo mã chạy theo nhịp một phút, tối đa 12 lớp 
 - `POST /manual-docs/submit` và `POST /manual-docs/status` dùng cùng Bearer nội bộ. JSON nhận tối đa 20 `docId` duy nhất. Kết quả theo từng Doc, gồm tìm nguồn, nguồn mơ hồ, chưa xử lý, đã lên hàng và đã xác minh. Tích hợp nhánh web qua gateway có phiên vận hành. Giữ token trong gateway, ngoài mã Pages. Trang tương thích cũ còn gọi cả hai webhook n8n, cần chuyển cả gửi và kiểm trạng thái.
 - `POST /operator/cta/submit` và `POST /operator/cta/status` dùng cùng hợp đồng Docs qua phiên giảng viên IZONE. Khi chuyển trang, cấp khóa consumer SSO `k67-cta` và đặt file JSON danh sách Google subject được vận hành. Chỉ công bố hai path này sau gateway HTTPS. Trang gọi từ origin được duyệt với `credentials: include` và `X-Izone-Csrf: 1`. Giữ `manualPage.enabled=false` cho đến khi xác minh phiên thật và quyền cả hai nút. Log chỉ ghi hành động, số Docs và mã kết quả xác thực.
 
+## Tra lý do gắn link thất bại
+
+Áp dụng migration 2026-12-10-k67-cta-native-failure-detail.sql trước khi chạy worker mới.
+Mã tra cứu là tiền tố cta-job- cộng dispatch_token của biên nhận, giữ nguyên khi tiếp tục
+cùng việc. sourceTag dùng để nối các lần thử của cùng một bản nộp. requestId bên trong chi tiết là mã yêu cầu riêng từ dịch vụ đích. error_code
+vẫn được giữ để đọc log và biên nhận cũ. Dữ liệu trước migration để trống chi tiết.
+
+Dùng role vận hành có quyền đọc và truyền mã lớp cùng ID bài giao cho truy vấn dưới.
+Dùng run_id để thu hẹp theo lượt quét. Khi có mã tra cứu, thêm điều kiện
+job.dispatch_token = '<UUID lấy từ mã tra cứu>'::uuid. Kết quả không lấy tên, email,
+tài liệu học viên hoặc URL.
+
+```sql
+SELECT source.class_code, source.coursework_id, job.run_id,
+       'cta-job-' || job.dispatch_token AS trace_id,
+       job.state, job.error_code, job.enqueued_at, job.finished_at,
+       job.failure_detail->>'sourceTag' AS source_tag,
+       job.failure_detail->>'product' AS product,
+       coalesce(job.failure_detail->>'step', job.failure_detail->>'stage') AS phase,
+       coalesce(job.failure_detail->>'code', job.error_code) AS originating_code,
+       job.failure_detail->>'requestId' AS product_request_id,
+       job.failure_detail->>'httpStatus' AS http_status,
+       job.failure_detail->'fields' AS mismatch_fields,
+       CASE job.failure_detail->>'reason'
+         WHEN 'SOURCE_DOC_ID_MISMATCH' THEN 'Nguồn Google trả về tài liệu khác'
+         WHEN 'DOC_PLAN_TARGET_MISMATCH' THEN 'Đích khi lập kế hoạch ghi không khớp'
+         WHEN 'EXISTING_HOMEWORK_TARGET_MISMATCH' THEN 'Hồ sơ đã gắn với bài giao khác'
+         WHEN 'DOC_LINKED_TO_OTHER_BINDING' THEN 'Tài liệu đã gắn với hồ sơ khác'
+         WHEN 'CTA_DOC_READ_TIMEOUT' THEN 'Hết thời gian đọc tài liệu'
+         WHEN 'CTA_CLASSROOM_PROOF_TIMEOUT' THEN 'Hết thời gian xác minh bản sao Classroom'
+         WHEN 'CTA_OWNER_LOOKUP_TIMEOUT' THEN 'Hết thời gian đối chiếu chủ tài liệu'
+         WHEN 'CTA_BINDING_CHECK_TIMEOUT' THEN 'Hết thời gian đối chiếu hồ sơ gắn link'
+         WHEN 'CTA_HOMEWORK_DEPENDENCY_TIMEOUT' THEN 'Dịch vụ phụ trợ không phản hồi khi đăng ký Homework'
+         WHEN 'CTA_HOMEWORK_READBACK_PENDING' THEN 'Đang chờ ghi và đọc lại nút Homework'
+         WHEN 'CTA_HOMEWORK_REGISTRATION_FAILED' THEN 'Dịch vụ Homework gặp lỗi khi đăng ký'
+         ELSE 'Chưa ghi nhận lý do cụ thể'
+       END AS explanation
+FROM reading_listening67.cta_native_job job
+JOIN reading_listening67.source_document source USING (source_id)
+WHERE source.class_code = $1 AND source.coursework_id = $2
+  AND job.state IN ('error', 'review')
+ORDER BY job.finished_at DESC NULLS LAST
+LIMIT 100;
+```
+
+Việc mới kết thúc với trạng thái review có thể mang CTA_RETRY_EXHAUSTED ở biên nhận tổng.
+Dùng originating_code và explanation để tra lý do ngay tại lần thử đó. Chỉ cùng dispatch_token
+mới là cùng lần giao việc. Các lần thử mới giữ biên nhận cũ để đối chiếu.
+
 ## Nhiều nút Speaking trong một Docs
 
 Mỗi nút Speaking phải đứng ngay trước một mã bài duy nhất trong cùng ô bảng hoặc cùng vùng văn bản. Có thể xuống dòng trong nhãn. Nút có thể nằm trong bảng con một ô ngay trước mã của thẻ. Khi Docs chứa nhiều mã Speaking, worker xác minh bản sao và chủ Classroom, rồi kiểm từng mã đang mở cho đúng lớp và gắn link vào bài tương ứng qua màn chọn tên của Speaking. Docs một mã tiếp tục dùng lối liên kết bản sao cá nhân hiện hành.

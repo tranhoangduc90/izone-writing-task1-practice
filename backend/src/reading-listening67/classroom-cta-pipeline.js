@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { classroomSourceKey } from './classroom-cta-discovery.js';
+import { ctaErrorDetail } from './classroom-cta-diagnostics.js';
 
 const products = [
   'reading_practice', 'speaking', 'listening_homework',
@@ -143,6 +144,7 @@ export function createClassroomCtaProcessor({ store, adapters, verifyProof, owns
       }
       const proof = [];
       let failure;
+      let failureDetail;
       let needsReview;
       let unsafeToContinue = false;
       const rejected = new Set();
@@ -155,6 +157,7 @@ export function createClassroomCtaProcessor({ store, adapters, verifyProof, owns
         }
       } catch (error) {
         failure = errorCode(error, 'CTA_COPY_PROOF_FAILED');
+        failureDetail = { stage: 'copy_proof', code: failure };
         unsafeToContinue = true;
         log({ stage: 'copy_proof', runId, executionId, sourceTag, outcome: 'error', errorCode: failure });
       }
@@ -174,9 +177,11 @@ export function createClassroomCtaProcessor({ store, adapters, verifyProof, owns
           : undefined;
         try {
           const result = previous ?? await adapters[product](context);
-          if (product === 'legacy' && result?.documentId === item.documentId && result.status === 'review'
+          if (['legacy', 'reading_practice', 'listening_practice'].includes(product)
+            && result?.documentId === item.documentId && result.status === 'review'
             && /^[A-Z0-9_|-]{1,200}$/.test(result.errorCode || '')) {
-            needsReview = result.errorCode;
+            needsReview ??= result.errorCode;
+            failureDetail ??= { stage: 'product', product, code: result.errorCode };
             log({ stage: 'product', runId, executionId, sourceTag, product, outcome: 'review', errorCode: needsReview });
             continue;
           }
@@ -186,17 +191,20 @@ export function createClassroomCtaProcessor({ store, adapters, verifyProof, owns
             outcome: result.status, resumed: Boolean(previous), durationMs: Math.round(performance.now() - started) });
         } catch (error) {
           const code = errorCode(error, 'CTA_PRODUCT_FAILED');
+          const detail = { stage: 'product', product, code, ...ctaErrorDetail(error?.ctaDiagnostic) };
           log({ stage: 'product', runId, executionId, sourceTag, product,
-            outcome: 'error', errorCode: code, durationMs: Math.round(performance.now() - started) });
+            outcome: 'error', errorCode: code, failureDetail: detail, durationMs: Math.round(performance.now() - started) });
           // Only explicit registrar rejections allow another product to write this copy.
           const credentialRejected = ['WEB_UNAUTHORIZED', 'CTA_NATIVE_HTTP_401', 'CTA_PRODUCT_CREDENTIAL_PAUSED'].includes(code);
           if (credentialRejected || (product === 'reading_practice' && code === 'CTA_NATIVE_HTTP_403')) {
             failure ??= code;
+            failureDetail ??= detail;
             rejected.add(product);
             continue;
           }
           unsafeToContinue = true;
           failure = code;
+          failureDetail = detail;
           break;
         }
       }
@@ -207,6 +215,7 @@ export function createClassroomCtaProcessor({ store, adapters, verifyProof, owns
             'CTA_FINAL_READBACK_INVALID');
           if (invalid.length) {
             failure ??= 'CTA_FINAL_READBACK_FAILED';
+            failureDetail ??= { stage: 'final_readback', code: failure };
             for (let index = proof.length - 1; index >= 0; index--) {
               if (invalid.includes(proof[index].product)) proof.splice(index, 1);
             }
@@ -215,6 +224,7 @@ export function createClassroomCtaProcessor({ store, adapters, verifyProof, owns
           const code = errorCode(error, 'CTA_FINAL_READBACK_UNAVAILABLE');
           if (rejected.size) log({ stage: 'partial_readback', runId, executionId, sourceTag, outcome: 'unknown', errorCode: code });
           failure ??= code;
+          failureDetail ??= { stage: 'final_readback', code: failure };
         }
       }
       await context.assertOwnership();
@@ -224,7 +234,7 @@ export function createClassroomCtaProcessor({ store, adapters, verifyProof, owns
       requireCta(result?.saved === true && result.documentId === item.documentId && result.changed === 1
         && (failure ? ['error', 'review'].includes(result.state) : result.state === state), 'CTA_FINISH_ACK_INVALID');
       log({ stage: 'finish', runId, executionId, sourceTag, outcome: result.state, errorCode: reason });
-      return { state: result.state, proof, errorCode: reason };
+      return { state: result.state, proof, errorCode: reason, ...(failureDetail ? { failureDetail: { ...failureDetail, sourceTag } } : {}) };
     });
   };
 }

@@ -212,6 +212,18 @@ export function createReading67WebRouter({store,content,grader,authenticate,iden
         annotationCount:Array.isArray(draft?.annotations)?draft.annotations.length:undefined,annotationLimit:ANNOTATION_LIMIT,
         requestBytes:tooLarge?error.length:Buffer.byteLength(JSON.stringify(q.body??null))}));
     }
-    r.status(known?error.status:error.type==='entity.parse.failed'?400:tooLarge?413:503).json({ok:false,error:known?error.code:tooLarge?'DRAFT_TOO_LARGE':'WEB_UNAVAILABLE',...(known?{details:error.details}:{})});
+    const status=known?error.status:error.type==='entity.parse.failed'?400:tooLarge?413:503;
+    const code=known?error.code:tooLarge?'DRAFT_TOO_LARGE':'WEB_UNAVAILABLE';
+    const isCtaRegistration=q.method==='POST'&&['/admin/register-cta','/admin/classroom-assignment','/admin/classroom-copy'].includes(q.path);
+    let diagnostic;
+    if(isCtaRegistration&&status>=500){
+      const requestId=randomUUID();
+      const reason=error.name==='TimeoutError'?'CTA_HOMEWORK_DEPENDENCY_TIMEOUT'
+        :code==='CTA_PENDING'?'CTA_HOMEWORK_READBACK_PENDING':'CTA_HOMEWORK_REGISTRATION_FAILED';
+      diagnostic={requestId,ctaDiagnostic:{reason}};
+      console.warn(JSON.stringify({event:'reading_homework_cta_rejected',version:1,requestId,
+        lessonCode:content.code,endpoint:q.path,reason,code,status}));
+    }
+    r.status(status).json({ok:false,error:code,...(known?{details:error.details}:{}),...diagnostic});
   });return router;
 }

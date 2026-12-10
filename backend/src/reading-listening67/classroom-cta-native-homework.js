@@ -2,7 +2,6 @@ import { findK67ListeningHomeworkCode, findReadingHomeworkCode, standaloneHomewo
 import { hasHomeworkCtaLabel } from './web-homework-docs.js';
 
 const listeningLabel = 'NHẤN VÀO ĐÂY ĐỂ LUYỆN TẬP LISTENING';
-const legacyReading = '67-reading-materials-beyond-concrete-matching-information-nen-cap-1';
 const routes = {
   reading_homework: '/api/reading-skills67',
   listening_homework: '/api/listening-homework67',
@@ -19,8 +18,7 @@ export function createNativeHomeworkCtaAdapter({name, request, settings}) {
   if (!base || !Array.isArray(lessons) || !lessons.length || new Set(lessons.map(row=>row?.code)).size!==lessons.length ||
       lessons.some(row=>!(reading ? /^67-reading-[a-z0-9-]+$/ : /^67-listening-[a-z0-9-]+$/).test(row?.code || '') ||
         (reading && !/^\/(?:[a-z0-9-]+)?$/.test(row.route || 'invalid')) ||
-        (!reading && row.route!==undefined) ||
-        (row.code===legacyReading && !/^[A-Za-z0-9_-]{20,200}$/.test(row.templateDocumentId || ''))) ||
+        (!reading && row.route!==undefined)) ||
       (!readOnly && !scopes.length && settings.writeAllScopes!==true))
     throw Error('CTA_NATIVE_HOMEWORK_CONFIG_INVALID');
   const lessonByCode = new Map(lessons.map(row=>[row.code,row]));
@@ -57,15 +55,12 @@ export function createNativeHomeworkCtaAdapter({name, request, settings}) {
       return standaloneHomeworkCodes(document,lessonByCode);
     },
     accepts(code) { return lessonByCode.has(code); },
-    async registerAssignment({courseId,courseWorkId,assignmentCode,templateDocumentId,sourceVersion,readOnly}) {
-      const lesson=lessonByCode.get(assignmentCode);
-      if(lesson.templateDocumentId && lesson.templateDocumentId!==templateDocumentId)
-        requireReceipt(false,'CTA_LEGACY_TEMPLATE_REVIEW_REQUIRED');
+    async registerAssignment({courseId,courseWorkId,assignmentCode,sourceVersion,readOnly}) {
       const {path,search}=endpoint(assignmentCode,'assignment');
       const result=await request(path,{classroom_course_id:courseId,coursework_id:courseWorkId,
         source_version:sourceVersion,...(readOnly ? {check_only:true} : {})},search);
       requireReceipt(result?.ok===true && result.courseId===courseId && result.courseWorkId===courseWorkId &&
-        result.code===assignmentCode && result.templateDocumentId===templateDocumentId &&
+        result.code===assignmentCode &&
         typeof result.version==='string' && result.version.length>0 && (!readOnly || result.created===false),
       'CTA_NATIVE_HOMEWORK_ASSIGNMENT_RECEIPT_INVALID');
       return result;

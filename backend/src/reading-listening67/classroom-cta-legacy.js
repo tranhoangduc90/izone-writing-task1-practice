@@ -143,13 +143,8 @@ function planOldLinks(paragraphs, event) {
   return { links, registrations, errors };
 }
 
-function planPracticeLink(paragraphs, event, proof) {
-  const matches = paragraphs.map((p, index) => practiceCodes.includes(normalizedCode(p)) ? index : -1).filter(index => index >= 0);
-  if (!matches.length) {
-    requireLegacy(!paragraphs.some(p => practiceCodes.some(code => normalizedCode(p).includes(code))),
-      'READING9_CTA_CODE_POSITION_INVALID');
-    return null;
-  }
+function planPracticeLink(paragraphs, event, proof, code) {
+  const matches = paragraphs.map((p, index) => normalizedCode(p) === code ? index : -1).filter(index => index >= 0);
   requireLegacy(matches.length === 1, 'READING9_CTA_CODE_DUPLICATE');
   const codeParagraph = paragraphs[matches[0]], target = paragraphs[matches[0] - 1];
   const label = ctaParagraphsEndingAt(paragraphs, matches[0] - 1, practiceAnchor);
@@ -160,7 +155,6 @@ function planPracticeLink(paragraphs, event, proof) {
       || target.parents.some(parent => parent.table === codeParent.table && parent.cell === codeParent.cell)),
     'READING11_CTA_TABLE_PAIR_INVALID');
   }
-  const code = normalizedCode(codeParagraph);
   requireLegacy(proof?.documentId === event.doc_id && proof.status === 'verified'
     && proof.code === code && typeof proof.entryUrl === 'string', 'READING_CTA_OWNER_PROOF_REQUIRED');
   const studentUrl = root + 'reading-practice/?' + new URLSearchParams({
@@ -176,9 +170,12 @@ function planPracticeLink(paragraphs, event, proof) {
   const validPersonal = proof.entryMode === 'homework'
     && [proof.bindingId, proof.assignmentId, proof.studentRef].every(id => typeof id === 'string' && uuid.test(id))
     && proof.entryUrl.startsWith(personalPrefix) && /^[A-Za-z0-9_-]{43}$/.test(proof.entryUrl.slice(personalPrefix.length));
-  requireLegacy(proof.entryUrl === studentUrl || validConfirmation || validPersonal, 'READING_CTA_OWNER_LINK_MISMATCH');
+  const validClassroom = proof.entryMode === 'classroom' && typeof proof.bindingId === 'string'
+    && uuid.test(proof.bindingId) && proof.entryUrl === root + 'reading-practice/?'
+      + new URLSearchParams({ lesson: code }) + '#classroom=' + proof.bindingId;
+  requireLegacy(proof.entryUrl === studentUrl || validConfirmation || validPersonal || validClassroom, 'READING_CTA_OWNER_LINK_MISMATCH');
   const links = linksFor(label, proof.entryUrl);
-  if (validPersonal) {
+  if (validPersonal || validClassroom) {
     requireLegacy(links.length > 0 && links.every(link => link.correct), 'READING_CTA_PERSONAL_NOT_READ_BACK');
   }
   return links;
@@ -239,18 +236,25 @@ export function createK67LegacyCta({ docs, register, practiceProof }) {
     const before = await docs.read(event.doc_id);
     requireLegacy(before?.documentId === event.doc_id && before.revisionId, 'CTA_LEGACY_DOC_IDENTITY_INVALID');
     const paragraphs = walkDocument(before);
-    const hasPractice = paragraphs.some(p => practiceCodes.some(code => normalizedCode(p).includes(code)));
+    const mentioned = practiceCodes.filter(code => paragraphs.some(p => normalizedCode(p).includes(code)));
     const old = planOldLinks(paragraphs, event);
-    let special;
-    if (hasPractice) {
-      try { special = planPracticeLink(paragraphs, event, await practiceProof(event, context)); }
-      catch (error) {
-        if (!old.links.length || !/^READING(?:9|11)?_CTA_/.test(error.code || '')) throw error;
-        old.errors.push(error.code);
+    const special = [];
+    if (mentioned.length) {
+      const proof = await practiceProof(event, context);
+      const targets = Array.isArray(proof?.targets) ? proof.targets : [proof];
+      for (const code of mentioned) {
+        try {
+          requireLegacy(paragraphs.some(p => normalizedCode(p) === code), 'READING9_CTA_CODE_POSITION_INVALID');
+          special.push(...planPracticeLink(paragraphs, event, targets.find(target => target?.code === code), code));
+        } catch (error) {
+          if ((!old.links.length && mentioned.length === 1 && proof?.status !== 'review')
+            || !/^READING(?:9|11)?_CTA_/.test(error.code || '')) throw error;
+          old.errors.push(error.code);
+        }
       }
     }
     const errorCode = old.errors.join('|').slice(0, 200);
-    const links = [...(special ?? []), ...old.links];
+    const links = [...special, ...old.links];
     if (!links.length) return { documentId: event.doc_id,
       ...(errorCode ? { status: 'review', errorCode } : { status: 'not_applicable' }) };
     const expected = canonicalSpans(before, links, false);

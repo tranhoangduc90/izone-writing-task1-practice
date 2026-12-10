@@ -1,4 +1,4 @@
-import { hasHomeworkCtaLabel } from './web-homework-docs.js';
+import { hasHomeworkCtaLabel, hasStructuredHomeworkCta } from './web-homework-docs.js';
 
 const readingLegacyCode = '67-reading-materials-beyond-concrete-matching-information-nen-cap-1';
 const readingCodes = [
@@ -87,9 +87,9 @@ export const findK67ReadingHomeworkCode = findReadingHomeworkCode;
 
 export function findK67ListeningHomeworkCode(document) {
   const paragraphs = documentParagraphs(document);
-  return hasHomeworkCtaLabel(document, listeningAnchor)
-    ? exclusiveMarker(paragraphs, listeningCodes, 'LISTENING_HW_CODE_AMBIGUOUS')
-    : null;
+  const candidates = hasHomeworkCtaLabel(document, listeningAnchor) ? listeningCodes :
+    listeningCodes.filter(code=>hasStructuredHomeworkCta(document,code));
+  return exclusiveMarker(paragraphs, candidates, 'LISTENING_HW_CODE_AMBIGUOUS');
 }
 
 export function findK67SpeakingCodes(document) {

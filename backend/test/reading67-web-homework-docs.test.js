@@ -177,3 +177,25 @@ test('two Reading Homework cards and one Listening Homework card keep three dist
  assert.equal(plan(doc,binding,completed).requests[0].insertText.location.index,1400);
  assert.equal(plan(doc,{...binding,code:listeningCode},completed,listeningContract).requests[0].insertText.location.index,3400);
 });
+
+test('Mã Materials giữ đúng nút khi đổi chữ trên thẻ một ô',()=>{
+ const doc=document(),cards=doc.tabs[0].childTabs[0].documentTab.body.content;
+ const other=cards[0].table.tableRows[0].tableCells[0].content;
+ const card=cards[1].table.tableRows[0].tableCells[0].content;
+ const caption='Mở bài Materials';
+ const button=paragraph(2000,caption,{bold:true,foregroundColor:{color:{rgbColor:{red:1,green:1,blue:1}}}});
+ button.paragraph.paragraphStyle={alignment:'CENTER'};
+ const wrapper={table:{tableRows:[{tableCells:[{content:[button]}]}]}};
+ card[0]=wrapper;
+ const url='https://page.test/materials';
+ const payload={kind:'cta',payload:{url}};
+ const changes=plan(doc,binding,payload).requests;
+ assert.deepEqual(changes.map(r=>r.updateTextStyle.range),[{tabId:'child',startIndex:2000,endIndex:2000+caption.length}]);
+ assert.equal(other[0].paragraph.elements[0].textRun.content,CTA+'\n');
+ Object.assign(button.paragraph.elements[0].textRun.textStyle,{link:{url},underline:false});
+ assert.deepEqual(plan(doc,binding,payload).requests,[]);
+ card.unshift(structuredClone(wrapper));
+ assert.throws(()=>plan(doc,binding,payload),{code:'DOC_CTA_PAIR_INVALID'});
+ card.splice(0,2,paragraph(2000,'Ghi chú trước mã'));
+ assert.throws(()=>plan(doc,binding,payload),{code:'DOC_CTA_PAIR_INVALID'});
+});

@@ -264,15 +264,17 @@ for (const autoEnroll of [false, true]) test(autoEnroll
   const anchors = ['NHẤN VÀO ĐÂY ĐỂ LUYỆN TẬP SPEAKING', 'NHẤN VÀO ĐÂY ĐỂ LUYỆN TẬP LISTENING'];
   const links = ['speaking-homework', 'listening-homework'].map((page, i) =>
     `https://tranhoangduc90.github.io/izone-ai-team-pages/${page}/?documentId=${documentId}&class=${classCode}&assignmentCode=${[speakingCode, listeningCode][i]}`);
-  const paragraphs = [...anchors, speakingCode, listeningCode].map((content, index) => ({
-    paragraph: { elements: [{ startIndex: 1 + 100 * index, endIndex: 1 + 100 * index + content.length,
-      textRun: { content } }] },
-  }));
+  const paragraph = (text, index) => ({
+    paragraph: { elements: [{ startIndex: 1 + 100 * index, endIndex: 2 + 100 * index + text.length,
+      textRun: { content: text + '\n' } }] },
+  });
+  const buttons = anchors.map((text, index) => paragraph(text, 2 * index));
+  const paragraphs = [buttons[0], paragraph(speakingCode, 1), buttons[1], paragraph(listeningCode, 3)];
   const document = { documentId, revisionId: 'r0', tabs: [{ tabProperties: { tabId },
     documentTab: { body: { content: paragraphs } } }] };
   const writes = [], reads = [], checks = [], events = [], roster = new Map();
   function commitLink(index) {
-    const run = paragraphs[index].paragraph.elements[0].textRun;
+    const run = buttons[index].paragraph.elements[0].textRun;
     assert.equal(run.textStyle, undefined);
     run.textStyle = { link: { url: links[index] } };
     writes.push(index);
@@ -383,7 +385,7 @@ for (const autoEnroll of [false, true]) test(autoEnroll
   assert.equal((await call('/manual-docs/status', docRequest)).results[0].status, 'queued');
   assert.equal((await stack.runtime.workOnce()).status, 'ready', JSON.stringify(events.filter(event => event.errorCode)));
   assert.equal(checks.length, 1);
-  assert.deepEqual(paragraphs.slice(0, 2).map(p => p.paragraph.elements[0].textRun.textStyle.link.url), links);
+  assert.deepEqual(buttons.map(p => p.paragraph.elements[0].textRun.textStyle.link.url), links);
   for (const product of [0, 1]) {
     const canEnter = userId => roster.get(product) === userId;
     assert.equal(canEnter(googleUserId), true);

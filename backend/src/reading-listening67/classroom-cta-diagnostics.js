@@ -3,6 +3,13 @@ const reasonStages = new Map([
   ['DOC_PLAN_TARGET_MISMATCH', 'plan_write'],
   ['EXISTING_HOMEWORK_TARGET_MISMATCH', 'verify_binding'],
   ['DOC_LINKED_TO_OTHER_BINDING', 'verify_binding'],
+  ['CTA_DOC_READ_TIMEOUT', 'read_source'],
+  ['CTA_CLASSROOM_PROOF_TIMEOUT', 'copy_proof'],
+  ['CTA_OWNER_LOOKUP_TIMEOUT', 'verify_owner'],
+  ['CTA_BINDING_CHECK_TIMEOUT', 'verify_binding'],
+  ['CTA_HOMEWORK_DEPENDENCY_TIMEOUT', 'register'],
+  ['CTA_HOMEWORK_READBACK_PENDING', 'readback'],
+  ['CTA_HOMEWORK_REGISTRATION_FAILED', 'register'],
 ]);
 const identityFields = ['classId', 'studentRef', 'code', 'documentId', 'tabId', 'courseId', 'courseWorkId', 'submissionId'];
 

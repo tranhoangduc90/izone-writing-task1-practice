@@ -3,6 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import express from 'express';
 import request from 'supertest';
+import {createK67InternalClient} from '../src/reading-listening67/classroom-cta-clients.js';
 import {createReading67WebRouter} from '../src/reading-listening67/web-routes.js';
 import {createReading67CtaRegistrar,createReading67CtaDispatcher} from '../src/reading-listening67/web-homework-cta.js';
 import {HOMEWORK_CTA,HOMEWORK_STATUS} from '../src/reading-listening67/web-homework-docs.js';
@@ -57,4 +58,27 @@ test('HTTP admin không nhận cookie/học viên thay khóa; input sai hoặc l
  const ok=await request(app).post('/api/admin/register-cta').set('Authorization','Bearer '+key).send({...event,untrusted_link:'https://wrong.test'}).expect(200);assert.equal(ok.body.status,'verified');
  const pending=await request(app).post('/api/admin/register-cta').set('Authorization','Bearer '+key).send({...event,class_name:'PENDING'}).expect(503);assert.equal(pending.body.error,'CTA_PENDING');assert.equal(calls,2);
  await request(app).get('/api/homework').expect(401);
+});
+
+test('HTTP Homework timeout keeps the legacy code and forwards a safe cross-service request ID',async t=>{
+ const key='private-test-cta-key-32-characters-minimum';
+ const raw='private provider message and credential';
+ const logged=t.mock.method(console,'warn',()=>{});
+ const app=express();
+ app.use('/api',createReading67WebRouter({content:{code,version},store:{},
+  authenticate:async()=>null,adminKey:key,registerCta:async()=>{
+   throw Object.assign(new Error(raw),{name:'TimeoutError'});
+  }}));
+ const response=await request(app).post('/api/admin/register-cta').set('Authorization','Bearer '+key).send(event).expect(503);
+ assert.equal(response.body.error,'WEB_UNAVAILABLE');
+ const client=createK67InternalClient({origin:'https://example.test',token:key,fetcher:async()=>
+  new Response(JSON.stringify(response.body),{status:503})});
+ await assert.rejects(client('/api/admin/register-cta',event),error=>{
+  assert.equal(error.code,'WEB_UNAVAILABLE');
+  assert.equal(error.ctaDiagnostic.reason,'CTA_HOMEWORK_DEPENDENCY_TIMEOUT');
+  assert.equal(error.ctaDiagnostic.requestId,response.body.requestId);
+  return true;
+ });
+ assert.equal(JSON.parse(logged.mock.calls[0].arguments[0]).requestId,response.body.requestId);
+ assert.ok(!JSON.stringify([response.body,logged.mock.calls[0].arguments]).includes(raw));
 });

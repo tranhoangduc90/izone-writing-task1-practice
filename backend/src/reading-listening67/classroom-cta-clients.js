@@ -41,7 +41,8 @@ export function createK67InternalClient({ origin, token, credentialHeader = 'aut
       const reason = payload?.error?.code ?? payload?.code ?? payload?.error;
       const code = /^[A-Z0-9_]{1,100}$/.test(reason || '') ? reason : 'CTA_NATIVE_HTTP_' + response.status;
       const ctaDiagnostic = ctaErrorDetail({
-        ...payload?.error?.ctaDiagnostic, requestId: payload?.error?.requestId, httpStatus: response.status,
+        ...(payload?.error?.ctaDiagnostic ?? payload?.ctaDiagnostic),
+        requestId: payload?.error?.requestId ?? payload?.requestId, httpStatus: response.status,
       });
       throw Object.assign(new Error(code), { code, status: response.status,
         retryAfter: response.headers?.get('Retry-After'), ctaDiagnostic });

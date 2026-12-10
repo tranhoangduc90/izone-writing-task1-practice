@@ -87,6 +87,13 @@ SELECT source.class_code, source.coursework_id, job.run_id,
          WHEN 'DOC_PLAN_TARGET_MISMATCH' THEN 'Đích khi lập kế hoạch ghi không khớp'
          WHEN 'EXISTING_HOMEWORK_TARGET_MISMATCH' THEN 'Hồ sơ đã gắn với bài giao khác'
          WHEN 'DOC_LINKED_TO_OTHER_BINDING' THEN 'Tài liệu đã gắn với hồ sơ khác'
+         WHEN 'CTA_DOC_READ_TIMEOUT' THEN 'Hết thời gian đọc tài liệu'
+         WHEN 'CTA_CLASSROOM_PROOF_TIMEOUT' THEN 'Hết thời gian xác minh bản sao Classroom'
+         WHEN 'CTA_OWNER_LOOKUP_TIMEOUT' THEN 'Hết thời gian đối chiếu chủ tài liệu'
+         WHEN 'CTA_BINDING_CHECK_TIMEOUT' THEN 'Hết thời gian đối chiếu hồ sơ gắn link'
+         WHEN 'CTA_HOMEWORK_DEPENDENCY_TIMEOUT' THEN 'Dịch vụ phụ trợ không phản hồi khi đăng ký Homework'
+         WHEN 'CTA_HOMEWORK_READBACK_PENDING' THEN 'Đang chờ ghi và đọc lại nút Homework'
+         WHEN 'CTA_HOMEWORK_REGISTRATION_FAILED' THEN 'Dịch vụ Homework gặp lỗi khi đăng ký'
          ELSE 'Chưa ghi nhận lý do cụ thể'
        END AS explanation
 FROM reading_listening67.cta_native_job job

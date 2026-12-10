@@ -183,9 +183,9 @@ export function createK67NativeStore({ pool }) {
       required(terminal.has(result.state), 'CTA_NATIVE_RESULT_INVALID');
       const reason = /^[A-Z0-9_|-]{1,200}$/.test(result.errorCode || '') ? result.errorCode : null;
       const { rows } = await pool.query(`
-        UPDATE reading_listening67.cta_native_job SET state=$3,lease_token=NULL,lease_until=NULL,finished_at=now(),error_code=$4
+        UPDATE reading_listening67.cta_native_job SET state=$3,lease_token=NULL,lease_until=NULL,finished_at=now(),error_code=$4,failure_detail=$5::jsonb
         WHERE dispatch_token=$1 AND state='running' AND lease_token=$2 AND lease_until>now() RETURNING state`,
-      [job.dispatchToken, job.leaseToken, result.state, reason]);
+      [job.dispatchToken, job.leaseToken, result.state, reason, result.failureDetail ? JSON.stringify(result.failureDetail) : null]);
       required(rows.length === 1 && rows[0].state === result.state, 'CTA_NATIVE_RECEIPT_UNSAVED');
       return { state: rows[0].state };
     },

@@ -1,0 +1,23 @@
+const reasonStages = new Map([
+  ['SOURCE_DOC_ID_MISMATCH', 'read_source'],
+  ['DOC_PLAN_TARGET_MISMATCH', 'plan_write'],
+  ['EXISTING_HOMEWORK_TARGET_MISMATCH', 'verify_binding'],
+  ['DOC_LINKED_TO_OTHER_BINDING', 'verify_binding'],
+]);
+const identityFields = ['classId', 'studentRef', 'code', 'documentId', 'tabId', 'courseId', 'courseWorkId', 'submissionId'];
+
+export function ctaErrorDetail(value) {
+  const { reason, fields, requestId, httpStatus: status } = value ?? {};
+  const detail = {};
+  if (Number.isInteger(status) && status >= 400 && status <= 599) detail.httpStatus = status;
+  if (typeof requestId === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(requestId)) {
+    detail.requestId = requestId;
+  }
+  const stage = reasonStages.get(reason);
+  if (stage) {
+    detail.reason = reason;
+    detail.step = stage;
+    if (Array.isArray(fields)) detail.fields = identityFields.filter(field => fields.includes(field));
+  }
+  return detail;
+}

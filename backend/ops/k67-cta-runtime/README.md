@@ -77,6 +77,8 @@ SELECT source.class_code, source.coursework_id, job.run_id,
        job.state, job.error_code, job.enqueued_at, job.finished_at,
        job.failure_detail->>'sourceTag' AS source_tag,
        job.failure_detail->>'product' AS product,
+       job.failure_detail->>'runtimeVersion' AS runtime_revision,
+       job.failure_detail->>'attemptNo' AS attempt_no_at_claim,
        coalesce(job.failure_detail->>'step', job.failure_detail->>'stage') AS phase,
        coalesce(job.failure_detail->>'code', job.error_code) AS originating_code,
        job.failure_detail->>'requestId' AS product_request_id,
@@ -107,11 +109,14 @@ LIMIT 100;
 Việc mới kết thúc với trạng thái review có thể mang CTA_RETRY_EXHAUSTED ở biên nhận tổng.
 Dùng originating_code và explanation để tra lý do ngay tại lần thử đó. Chỉ cùng dispatch_token
 mới là cùng lần giao việc. Các lần thử mới giữ biên nhận cũ để đối chiếu.
+Lượt worker mới lưu số lần thử của nguồn khi nhận việc. Lượt cũ chưa lưu trường này để trống.
+Bản phát scanner truyền SHA đầy đủ qua K67_CTA_RUNTIME_REVISION. Nhật ký và biên nhận lỗi ghi cùng SHA.
 
 ### Tra lỗi của lịch tự động
 
 Sau migration 2026-12-11-k67-cta-automatic-failure-details, biên nhận mỗi nhịp giữ các lỗi xác minh mẫu, đăng ký và gắn CTA.
-Lần từ mã lượt ở cột run_id, thời điểm và mã bài giao. Các lượt cũ có mảng lỗi rỗng. Nhật ký trên máy có cùng mã lượt, dấu băm nguồn và mã yêu cầu dịch vụ nếu có.
+Lần từ mã lượt ở cột run_id, thời điểm và mã bài giao. Các lượt cũ có mảng lỗi rỗng.
+recorded_failures đếm các lỗi đã lưu của cùng đích đến nhịp đó. Kết quả thành công không được cộng. Nhật ký trên máy có cùng mã lượt, dấu băm nguồn và mã yêu cầu dịch vụ nếu có.
 
 ```sql
 SELECT slot.slot_at, slot.run_id, slot.status,
@@ -119,6 +124,11 @@ SELECT slot.slot_at, slot.run_id, slot.status,
        detail->>'product' AS product,
        detail->>'stage' AS stage,
        detail->>'step' AS step,
+       detail->>'runtimeVersion' AS runtime_revision,
+       count(*) OVER (
+         PARTITION BY detail->>'product', detail->>'assignmentCode', detail->>'sourceTag'
+         ORDER BY slot.slot_at
+       ) AS recorded_failures,
        detail->>'sourceTag' AS source_tag,
        detail->>'code' AS error_code,
        detail->>'reason' AS reason,

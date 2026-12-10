@@ -28,7 +28,8 @@ export async function releaseUnstartedK67CtaJobs(pool, { courseId, classCode, dr
   return { released: rows.length };
 }
 
-export function createK67NativeStore({ pool }) {
+export function createK67NativeStore({ pool, runtimeVersion }) {
+  const versionDetail = /^[a-f0-9]{40}$/.test(runtimeVersion || '') ? { runtimeVersion } : {};
   async function ownership({ courseId, classCode, epoch }) {
     const { rows } = await pool.query("SELECT epoch FROM reading_listening67.cta_native_owner"
       + " WHERE course_id=$1 AND class_code=$2 AND owner='backend'", [courseId, classCode]);
@@ -63,7 +64,8 @@ export function createK67NativeStore({ pool }) {
         status = result.status;
         if (enforceCooldown) {
           if (result.rateLimitUntil !== undefined) rateLimitUntil = new Date(result.rateLimitUntil);
-          failureDetails = (result.failureDetails ?? []).map(automaticCtaFailureDetail).filter(Boolean);
+          failureDetails = (result.failureDetails ?? []).map(automaticCtaFailureDetail).filter(Boolean)
+            .map(detail => ({ ...detail, ...versionDetail }));
         }
         return result;
       } finally {
@@ -171,13 +173,15 @@ export function createK67NativeStore({ pool }) {
         FROM candidate, reading_listening67.source_document source
         WHERE job.dispatch_token=candidate.dispatch_token AND source.source_id=job.source_id
         RETURNING job.dispatch_token,job.run_id,job.epoch,source.document_id,source.course_id,source.coursework_id,
-          source.submission_id,source.student_id,source.class_code,source.homework_title,source.source_version,source.source_event_id`,
+          source.submission_id,source.student_id,source.class_code,source.homework_title,source.source_version,source.source_event_id,
+          CASE WHEN source.cta_dispatch_token=job.dispatch_token THEN source.cta_attempts END AS attempt_no`,
       [leaseToken]);
       const row = rows[0];
       if (!row) return null;
       return {
         dispatchToken: row.dispatch_token, runId: row.run_id, epoch: row.epoch, leaseToken,
         executionId: 'cta-job-' + row.dispatch_token,
+        ...(Number.isSafeInteger(row.attempt_no) && row.attempt_no > 0 ? { attemptNo: row.attempt_no } : {}),
         source: { documentId: row.document_id, classroom: { courseId: row.course_id, courseworkId: row.coursework_id,
           submissionId: row.submission_id, studentId: row.student_id, classCode: row.class_code,
           homeworkTitle: row.homework_title, sourceVersion: row.source_version, sourceEventId: row.source_event_id } },
@@ -186,10 +190,15 @@ export function createK67NativeStore({ pool }) {
     async settle(job, result) {
       required(terminal.has(result.state), 'CTA_NATIVE_RESULT_INVALID');
       const reason = /^[A-Z0-9_|-]{1,200}$/.test(result.errorCode || '') ? result.errorCode : null;
+      const attempt = Number.isSafeInteger(job.attemptNo) && job.attemptNo > 0 ? { attemptNo: job.attemptNo } : {};
+      const metadata = { ...versionDetail, ...attempt };
+      const needsTrace = result.failureDetail
+        || (reason && (result.state === 'error' || result.state === 'review') && Object.keys(metadata).length);
+      const failureDetail = needsTrace ? { ...result.failureDetail, ...metadata } : null;
       const { rows } = await pool.query(`
         UPDATE reading_listening67.cta_native_job SET state=$3,lease_token=NULL,lease_until=NULL,finished_at=now(),error_code=$4,failure_detail=$5::jsonb
         WHERE dispatch_token=$1 AND state='running' AND lease_token=$2 AND lease_until>now() RETURNING state`,
-      [job.dispatchToken, job.leaseToken, result.state, reason, result.failureDetail ? JSON.stringify(result.failureDetail) : null]);
+      [job.dispatchToken, job.leaseToken, result.state, reason, failureDetail ? JSON.stringify(failureDetail) : null]);
       required(rows.length === 1 && rows[0].state === result.state, 'CTA_NATIVE_RECEIPT_UNSAVED');
       return { state: rows[0].state };
     },

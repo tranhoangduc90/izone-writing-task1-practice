@@ -110,11 +110,11 @@ export function verifyK67FinalProof(docs) {
   };
 }
 
-export function createK67CtaStack({ pool, getPortal, getMappings, classroomGet, classroomFallbackGet, resolveSpeakingCourse,
+export function createK67CtaStack({ pool, runtimeVersion, getPortal, getMappings, classroomGet, classroomFallbackGet, resolveSpeakingCourse,
   docs, verifyCopy, speakingApi, readingHomework, listeningHomework, readingPractice, listeningPractice,
   writingConfiguration, scanAutomatic, speakingInventory, autoEnroll = false, onWorkAvailable = () => {}, log = () => {} }) {
   const store = createReadingListening67Store({ pool });
-  const nativeStore = createK67NativeStore({ pool });
+  const nativeStore = createK67NativeStore({ pool, runtimeVersion });
   const writing = writingConfiguration
     ? createK67WritingSourceLane({ ...writingConfiguration, pool, ownsScope: nativeStore.ownsScope, log })
     : null;

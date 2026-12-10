@@ -31,7 +31,7 @@ export async function loadMaterialsSupportRuntime({config, identity, content, lo
   });
   try {
     const support = createMaterialsSupport({
-      identity, version: bundle.version, bundle, readClassification: createLearnerSupportReader(db), log, budgetMs,
+      identity, version: bundle.version, bundle, readClassification: createLearnerSupportReader(db, {useTeacherDecisions: config.useTeacherDecisions === true}), log, budgetMs,
       allowedClassIds: rollout === 'canary' ? courseIds : undefined,
       latestCompletePolicy: config.latestCompletePolicy,
       entryIntro: config.entryIntro,
@@ -39,6 +39,9 @@ export async function loadMaterialsSupportRuntime({config, identity, content, lo
     await db.query('SELECT decision FROM assessment_support.learner_classification LIMIT 0');
     if (config.latestCompletePolicy) {
       await db.query('SELECT decision, policy_version, active FROM assessment_support.k67_classification LIMIT 0');
+    }
+    if (config.useTeacherDecisions) {
+      await db.query('SELECT decision FROM assessment_support.k67_effective_classification LIMIT 0');
     }
     return {...support, close:()=>db.close()};
   } catch (error) {

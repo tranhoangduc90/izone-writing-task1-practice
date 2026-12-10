@@ -77,9 +77,9 @@ export function createReading67WebIdentity({db,context,allowedClassIds,verifyGoo
   const row=(await db.query('SELECT * FROM reading_listening67.web_teacher_session WHERE token_hash=$1 AND expires_at>$2 AND absolute_expires_at>$2',[sha256(token),new Date(clock()).toISOString()])).rows[0];
   if(!row)denied('TEACHER_LOGIN_REQUIRED',401);return {...row,token};
  }
- async function authorizeTeacher(q,r,classId){
+ async function authorizeTeacher(q,r,classId,options){
   await courseAllowed(classId);const session=await readTeacher(q);
-  if(!await context.teacher(String(classId),session.email,session.google_subject))denied();
+  if(!await context.teacher(String(classId),session.email,session.google_subject,options))denied();
   if(session.remembered){session.expires_at=new Date(Math.min(Date.parse(session.absolute_expires_at),clock()+90*DAY)).toISOString();await db.query('UPDATE reading_listening67.web_teacher_session SET expires_at=$2 WHERE token_hash=$1',[sha256(session.token),session.expires_at]);}
   writeCookie(q,r,session.token,session);return session;
  }

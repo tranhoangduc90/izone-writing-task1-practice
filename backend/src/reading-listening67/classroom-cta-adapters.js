@@ -154,9 +154,9 @@ export function createK67ProductAdapters({ readDocument, readingHomework, listen
     await context.assertOwnership();
     const result = await register(event, context);
     requireAdapter(result?.ok !== false && result?.documentId === event.doc_id
-      && ['verified', 'not_applicable'].includes(result.status), ackCode);
+      && ['verified', 'not_applicable', 'review'].includes(result.status), ackCode);
     context.nativeReceipts?.set(product, result);
-    return { documentId: event.doc_id, status: result.status };
+    return { documentId: event.doc_id, status: result.status, errorCode: result.errorCode };
   }
   return {
     reading_practice: context => verified(context, 'reading_practice', readingPractice, 'READING_PRACTICE_CTA_READBACK_REQUIRED'),

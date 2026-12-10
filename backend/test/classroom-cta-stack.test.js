@@ -59,3 +59,27 @@ test('đọc lại bốn CTA Lesson 11 phát hiện hai link Reading đổi ch�
   [first.link, second.link] = [second.link, first.link];
   assert.deepEqual(await verify(context, proof), ['reading_homework', 'reading_practice']);
 });
+
+test('đọc lại tất cả bản ghi của cùng sản phẩm và bắt đúng mã bị đổi link', async () => {
+  const first={code:readingCode,entryUrl:rawReading};
+  const second={code:readingCode+'_second',entryUrl:rawReading.replace(readingCode,readingCode+'_second')};
+  const targets=[first,second];
+  let next=1;
+  const run=(content,link)=>{
+    const startIndex=next;
+    next+=content.length;
+    return{startIndex,endIndex:next,textRun:{content,textStyle:link?{link:{url:link}}:{}}};
+  };
+  const paragraph=(...elements)=>({paragraph:{elements}});
+  const content=targets.flatMap(({code,entryUrl})=>[
+    paragraph(run('NHẤN VÀO ĐÂY ĐỂ LUYỆN TẬP READING',entryUrl),run('\n')), paragraph(run(code+'\n')),
+  ]);
+  const document={documentId:docId,revisionId:'fixture',tabs:[{tabProperties:{tabId:'fixture'},
+    documentTab:{body:{content}}}]};
+  const context={source:{documentId:docId,classroom:{classCode}},nativeReceipts:new Map([['reading_practice',{targets}]])};
+  const verify=verifyK67FinalProof({read:async()=>document});
+  const proof=[{product:'reading_practice',status:'verified'}];
+  assert.deepEqual(await verify(context,proof),[]);
+  content[2].paragraph.elements[0].textRun.textStyle.link.url=first.entryUrl;
+  assert.deepEqual(await verify(context,proof),['reading_practice']);
+});

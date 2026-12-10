@@ -177,9 +177,11 @@ export function createClassroomCtaProcessor({ store, adapters, verifyProof, owns
           : undefined;
         try {
           const result = previous ?? await adapters[product](context);
-          if (product === 'legacy' && result?.documentId === item.documentId && result.status === 'review'
+          if (['legacy', 'reading_practice', 'listening_practice'].includes(product)
+            && result?.documentId === item.documentId && result.status === 'review'
             && /^[A-Z0-9_|-]{1,200}$/.test(result.errorCode || '')) {
-            needsReview = result.errorCode;
+            needsReview ??= result.errorCode;
+            failureDetail ??= { stage: 'product', product, code: result.errorCode };
             log({ stage: 'product', runId, executionId, sourceTag, product, outcome: 'review', errorCode: needsReview });
             continue;
           }

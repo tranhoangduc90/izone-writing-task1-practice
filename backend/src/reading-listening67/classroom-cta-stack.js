@@ -88,19 +88,24 @@ export function verifyK67FinalProof(docs) {
       if (row.product === 'speaking' && receipt?.targets) {
         return !verifyK67MultiSpeaking(current, receipt.targets);
       }
-      const expected = receipt?.entryUrls ?? (receipt?.entryUrl ? [receipt.entryUrl] : []);
-      const code = receipt?.assignmentCode ?? receipt?.code;
+      const readingOrListening = ['reading_practice', 'listening_practice'].includes(row.product);
+      const receipts = readingOrListening && Array.isArray(receipt?.targets) ? receipt.targets : [receipt];
       const label = finalCtaLabels[row.product];
-      const candidateUrls = current.tabs?.length && code && label ? pairedCtaUrls(current, code, label) : urls;
-      if (Array.isArray(expected) && expected.length && expected.every(url => candidateUrls.has(url))) return false;
-      if (['reading_practice', 'listening_practice'].includes(row.product) && receipt?.code) {
-        // The native Reading legacy receipt omits its stored URL. Listening may add class/mode to the reply.
-        for (const url of candidateUrls) {
-          if (nativePracticeUrl(url, row.product, docId, receipt.code, context.source.classroom.classCode)
-            && (!receipt.entryUrl || comparablePracticeUrl(url) === comparablePracticeUrl(receipt.entryUrl))) return false;
+      const verifyTarget = target => {
+        const expected = target?.entryUrls ?? (target?.entryUrl ? [target.entryUrl] : []);
+        const code = target?.assignmentCode ?? target?.code;
+        const candidateUrls = current.tabs?.length && code && label ? pairedCtaUrls(current, code, label) : urls;
+        if (Array.isArray(expected) && expected.length && expected.every(url => candidateUrls.has(url))) return true;
+        if (readingOrListening && target?.code) {
+          // Legacy replies may omit the stored URL or add class/mode.
+          for (const url of candidateUrls) {
+            if (nativePracticeUrl(url, row.product, docId, target.code, context.source.classroom.classCode)
+              && (!target.entryUrl || comparablePracticeUrl(url) === comparablePracticeUrl(target.entryUrl))) return true;
+          }
         }
-      }
-      return true;
+        return false;
+      };
+      return !receipts.length || !receipts.every(verifyTarget);
     }).map(row => row.product);
   };
 }

@@ -597,7 +597,20 @@ test('automatic Practice copy records a named timeout and still verifies the oth
   const event=logs.find(entry=>entry.stage==='automatic_classroom_copy'&&entry.product==='listening_practice');
   assert.equal(event.errorCode,'CTA_AUTOMATIC_DEPENDENCY_TIMEOUT');
   assert.deepEqual(result.failureDetails,[{stage:'automatic_classroom_copy',code:event.errorCode,
-    courseId,courseWorkId,product:'listening_practice',assignmentCode:codes.listening_practice,sourceTag:event.sourceTag}]);
+    courseId,courseWorkId,product:'listening_practice',assignmentCode:codes.listening_practice,sourceTag:event.sourceTag,step:'inspect_copy'}]);
 
   assert.ok(!JSON.stringify(logs).includes('provider dump'));
+});
+
+test('automatic CTA records a template 404 before registration without leaking the source file', async () => {
+  const f=fixture();
+  const scan=createAutomaticClassroomCtaScan({get:f.get,docs:{...f.docs,
+    read:async () => { throw Object.assign(new Error('private provider response'), {code:'CTA_TEMPLATE_HTTP_404'}); },
+  },adapters:f.adapters});
+  const result=await scan({runId:'template-read-404'});
+  assert.equal(result.status,'partial');
+  assert.equal(f.requests.length,0);
+  assert.deepEqual(result.failureDetails,Object.keys(codes).map(product=>({
+    stage:'automatic_classroom_assignment',code:'CTA_TEMPLATE_HTTP_404',courseId,courseWorkId,product,step:'read_template',
+  })));
 });

@@ -208,10 +208,10 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
     const started = clock();
     const result = { status: 'done', courses: 0, assignments: 0, created: 0, verified: 0, pending: 0, deferred: 0, readOnly };
     const failures = [];
-    const recordFailure = (stage, scope, error) => {
+    const recordFailure = (stage, step, scope, error) => {
       const errorCode = automaticCtaErrorCode(error);
       const diagnostic = ctaErrorDetail(error?.ctaDiagnostic);
-      const details = {...scope, errorCode, ...(Object.keys(diagnostic).length ? {failureDetail:diagnostic} : {})};
+      const details = {...scope, step, errorCode, ...(Object.keys(diagnostic).length ? {failureDetail:diagnostic} : {})};
       emit(stage, runId, details);
       const receipt = automaticCtaFailureDetail({stage, ...details});
       if (receipt) failures.push(receipt);
@@ -394,13 +394,15 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
             matches = await templateMatches(templateIds,product,item,selectedReader);
           } catch (error) {
             result.status = 'partial';
-            recordFailure('automatic_classroom_assignment', {...productScope,readOnly}, error);
+            const step = /^CTA_TEMPLATE_HTTP_[45]\d\d$/.test(automaticCtaErrorCode(error)) ? 'read_template' : 'match_source';
+            recordFailure('automatic_classroom_assignment', step, {...productScope,readOnly}, error);
             if (throttled(error) && await postpone(error, courseId, courseworkId)) break scan;
             continue;
           }
           let countedInventory = false;
           for (const match of matches) {
             const logScope = {...productScope,assignmentCode:match.code,templateAccountIndex:match.templateAccountIndex};
+            let assignmentStep = 'register_assignment';
             try {
               if (!product.readOnly && beforeRollout) logScope.writeDeferred = 'before_rollout';
               if (match.errorCode) throw Object.assign(Error(match.errorCode), {code:match.errorCode});
@@ -412,6 +414,7 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
                 throw Object.assign(Error('CTA_ASSIGNMENT_REGISTRATION_UNVERIFIED'), {code:'CTA_ASSIGNMENT_REGISTRATION_UNVERIFIED'});
               }
               if (receipt.created) result.created++;
+              assignmentStep = 'discover_copies';
               native ||= await discover({ ...scope, shared: true, classroomName: course.classroomName,
                 classCode: course.classroomName, templateIds });
               const { submissions, waitingForDocs, attachedTemplateOnly } = native.copyInventory;
@@ -455,7 +458,7 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
                   if (errorId === 'CTA_PENDING') result.pending++;
                   else {
                     result.status = 'partial';
-                    recordFailure('automatic_classroom_copy', {...logScope,sourceTag}, error);
+                    recordFailure('automatic_classroom_copy', readOnly ? 'inspect_copy' : 'register_copy', {...logScope,sourceTag}, error);
                     if (throttled(error) && await postpone(error, courseId, courseworkId)) break scan;
                   }
                 }
@@ -470,7 +473,7 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
                 continue;
               }
               result.status = 'partial';
-              recordFailure('automatic_classroom_assignment', {...logScope,readOnly}, error);
+              recordFailure('automatic_classroom_assignment', match.errorCode ? 'match_source' : assignmentStep, {...logScope,readOnly}, error);
               if (throttled(error) && await postpone(error, courseId, courseworkId)) break scan;
             }
           }

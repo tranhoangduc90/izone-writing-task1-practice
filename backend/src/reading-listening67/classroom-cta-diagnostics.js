@@ -30,6 +30,7 @@ export function ctaErrorDetail(value) {
 }
 
 const automaticStages = new Set(['automatic_classroom_copy', 'automatic_classroom_assignment']);
+const automaticSteps = new Set(['read_template', 'match_source', 'register_assignment', 'discover_copies', 'register_copy', 'inspect_copy']);
 const identifier = /^[1-9][0-9]{0,19}$/;
 export function automaticCtaFailureDetail(value) {
   const code = value?.errorCode ?? value?.code;
@@ -37,10 +38,12 @@ export function automaticCtaFailureDetail(value) {
   if (!identifier.test(value.courseId || '') || !identifier.test(value.courseWorkId || '')
     || !/^[a-z0-9_]{1,32}$/.test(value.product || '')) return null;
   const assignmentCode = /^[a-z0-9_-]{1,100}$/.test(value.assignmentCode || '') ? value.assignmentCode : undefined;
+  const detail = ctaErrorDetail(value.failureDetail ?? value);
+  const step = detail.step ?? (automaticSteps.has(value.step) ? value.step : undefined);
   return {
     stage: value.stage, code, courseId: value.courseId, courseWorkId: value.courseWorkId, product: value.product,
     ...(assignmentCode ? {assignmentCode} : {}),
     ...(/^[a-f0-9]{24}$/.test(value.sourceTag || '') ? {sourceTag:value.sourceTag} : {}),
-    ...ctaErrorDetail(value.failureDetail ?? value),
+    ...detail, ...(step ? {step} : {}),
   };
 }

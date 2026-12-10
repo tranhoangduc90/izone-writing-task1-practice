@@ -583,3 +583,18 @@ test('Native Reading and Listening keep a verified learner link after Classroom 
     await assert.rejects(adapter.verifyCopy(original,reader,account),{code:'CTA_PRACTICE_COPY_OWNER_CHANGED'});
   }
 });
+
+test('automatic Practice copy records a named timeout and still verifies the other code', async () => {
+  const f=fixture();
+  const logs=[];
+  const scan=createAutomaticClassroomCtaScan({get:f.get,docs:f.docs,log:event=>logs.push(event),
+    adapters:f.adapters.map(adapter=>adapter.name==='listening_practice'?
+      {...adapter,inspectCopy:async()=>{throw new DOMException('provider dump must stay private','TimeoutError');}}:adapter),
+  });
+  const result=await scan({runId:'copy-timeout'});
+  assert.equal(result.status,'partial');
+  assert.equal(result.eligible,1);
+  const event=logs.find(entry=>entry.stage==='automatic_classroom_copy'&&entry.product==='listening_practice');
+  assert.equal(event.errorCode,'CTA_AUTOMATIC_DEPENDENCY_TIMEOUT');
+  assert.ok(!JSON.stringify(logs).includes('provider dump'));
+});

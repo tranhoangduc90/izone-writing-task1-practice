@@ -2,11 +2,16 @@ import { createHash } from 'node:crypto';
 import { classroomSourceKey, createClassroomCtaDiscovery, createClassroomCtaInventory } from './classroom-cta-discovery.js';
 
 import { googleRetryAfterAt } from './classroom-cta-google.js';
+import { ctaErrorDetail } from './classroom-cta-diagnostics.js';
 
 const id = value => typeof value === 'string' && /^[1-9][0-9]{0,19}$/.test(value);
-const errorCode = error => /^[A-Z0-9_]{1,100}$/.test(error?.code || '') ? error.code : 'CTA_AUTOMATIC_UNKNOWN';
+function automaticCtaErrorCode(error) {
+  if (typeof error?.code === 'string' && /^[A-Z0-9_]{1,100}$/.test(error.code)) return error.code;
+  if (error?.name === 'TimeoutError') return 'CTA_AUTOMATIC_DEPENDENCY_TIMEOUT';
+  return 'CTA_AUTOMATIC_UNKNOWN';
+}
 const scopedQuota = error => error?.scopedGoogleQuota === true;
-const throttled = error => scopedQuota(error) || error?.status === 429 || /(?:RATE_LIMITED|_429)$/.test(errorCode(error));
+const throttled = error => scopedQuota(error) || error?.status === 429 || /(?:RATE_LIMITED|_429)$/.test(automaticCtaErrorCode(error));
 const draftTemplateCacheMs = 60_000;
 const publishedTemplateCacheMs = 15 * 60_000;
 const maxDraftCourseReadsPerRun = 240;
@@ -90,7 +95,7 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
         try {
           doc = await readTemplate(reader.docs, id);
         } catch (error) {
-          if (!fallbackDocs || !templateAccessError(errorCode(error))) throw error;
+          if (!fallbackDocs || !templateAccessError(automaticCtaErrorCode(error))) throw error;
           templateAccountIndex = reader.accountIndex === 0 ? 1 : 0;
           doc = await readTemplate(templateAccountIndex === 1 ? fallbackDocs : docs, id);
         }
@@ -105,7 +110,7 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
                 throw Object.assign(Error('CTA_TEMPLATE_CODES_INVALID'), {code:'CTA_TEMPLATE_CODES_INVALID'});
               markers.set(adapter.name, {codes:[...new Set(codes)]});
             }
-            catch (error) { markers.set(adapter.name, {errorCode:errorCode(error)}); }
+            catch (error) { markers.set(adapter.name, {errorCode:automaticCtaErrorCode(error)}); }
           }
           memo = { markers, templateAccountIndex, readAt: clock() };
         }
@@ -132,7 +137,7 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
   function reportScheduleError(course, reader, runId, result, error, courseWorkId) {
     result.status = 'partial';
     emit('automatic_classroom_release_observation', runId, {
-      courseId:course.courseId, accountIndex:reader.accountIndex, errorCode:errorCode(error),
+      courseId:course.courseId, accountIndex:reader.accountIndex, errorCode:automaticCtaErrorCode(error),
       ...(courseWorkId ? {courseWorkId} : {}),
     });
   }
@@ -168,7 +173,7 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
         await observeDrafts(course, reader, runId, result);
         return null;
       } catch (error) {
-        if (['CTA_CLASSROOM_GET_403', 'CTA_CLASSROOM_GET_404'].includes(errorCode(error)) &&
+        if (['CTA_CLASSROOM_GET_403', 'CTA_CLASSROOM_GET_404'].includes(automaticCtaErrorCode(error)) &&
             index + 1 < course.readers.length) continue;
         reportScheduleError(course, reader, runId, result, error);
         return throttled(error) ? error : null;
@@ -249,7 +254,7 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
           else managed.set(course.courseId, { ...course, readers: [reader] });
         }
       } catch (error) {
-        const errorId = errorCode(error);
+        const errorId = automaticCtaErrorCode(error);
         result.status = 'partial';
         emit('automatic_classroom_inventory', runId, { accountIndex: reader.accountIndex, errorCode: errorId });
         if (throttled(error) && recordRateLimit(error)) break;
@@ -296,7 +301,7 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
         dueCourse = managed.get(next);
       } catch (error) {
         result.status = 'partial';
-        emit('automatic_classroom_schedule_priority', runId, {errorCode:errorCode(error)});
+        emit('automatic_classroom_schedule_priority', runId, {errorCode:automaticCtaErrorCode(error)});
       }
     }
     const priority = [...new Set([...scoped, dueCourse, ...recentlyAdded].filter(Boolean))].slice(0, priorityLimit);
@@ -354,7 +359,7 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
           }
           break;
         } catch (error) {
-          const errorId = errorCode(error);
+          const errorId = automaticCtaErrorCode(error);
           emit('automatic_classroom_course', runId, {
             courseId: course.courseId, accountIndex: reader.accountIndex, errorCode: errorId,
           });
@@ -379,7 +384,7 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
           try {
             matches = await templateMatches(templateIds,product,item,selectedReader);
           } catch (error) {
-            const code = errorCode(error);
+            const code = automaticCtaErrorCode(error);
             result.status = 'partial';
             emit('automatic_classroom_assignment', runId, { ...productScope, errorCode:code, readOnly });
             if (throttled(error) && await postpone(error, courseId, courseworkId)) break scan;
@@ -438,11 +443,13 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
                   emit('automatic_classroom_copy', runId, { ...logScope, sourceTag, status: proof.status,
                     ...(linkStatus ? {linkStatus} : {}) });
                 } catch (error) {
-                  const errorId = errorCode(error);
+                  const errorId = automaticCtaErrorCode(error);
                   if (errorId === 'CTA_PENDING') result.pending++;
                   else {
                     result.status = 'partial';
-                    emit('automatic_classroom_copy', runId, { ...logScope, sourceTag, errorCode: errorId });
+                    const diagnostic = ctaErrorDetail(error?.ctaDiagnostic);
+                    emit('automatic_classroom_copy', runId, { ...logScope, sourceTag, errorCode: errorId,
+                      ...(Object.keys(diagnostic).length ? { failureDetail: diagnostic } : {}) });
                     if (throttled(error) && await postpone(error, courseId, courseworkId)) break scan;
                   }
                 }
@@ -450,7 +457,7 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
               emit('automatic_classroom_assignment', runId, { ...logScope, status: receipt.status, created: receipt.created,
                 submissions, waitingForDocs, attachedTemplateOnly, copyCount: copies.length, attemptedCopies: batch.length, readOnly });
             } catch (error) {
-              const errorId = errorCode(error);
+              const errorId = automaticCtaErrorCode(error);
               if(product.name==='speaking_homework' &&
                   ['CLASSROOM_SPEAKING_USE_NAME_PICKER','CLASSROOM_SPEAKING_EXISTING_SOURCE'].includes(errorId)) {
                 emit('automatic_classroom_assignment',runId,{...logScope,status:'name_picker',reason:errorId,readOnly});

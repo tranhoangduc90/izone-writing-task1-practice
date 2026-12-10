@@ -1,0 +1,9 @@
+[Unit]
+Description=Open missing Writing Practice Q51 releases for verified active K67 classes
+Requires=docker.service
+After=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /opt/izone-q51-k67-release-sync/sync-q51-k67-term-releases.py --apply
+TimeoutStartSec=120

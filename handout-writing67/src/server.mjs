@@ -80,15 +80,18 @@ function fashionCourseRoster(){
 }
 let q51CurrentRoster;
 const q51Activities=[PRACTICE01_IDEAS,'practice01-outline'];
-const q51CourseScope=(process.env.HANDOUT67_Q51_COURSE_SCOPE||'').split(',').filter(Boolean);
-if(q51CourseScope.some(ref=>!/^IC[0-9]+$/.test(ref))||new Set(q51CourseScope).size!==q51CourseScope.length||
+const q51CourseScope=(process.env.HANDOUT67_Q51_COURSE_SCOPE||'').split(',').map(ref=>ref.trim()).filter(Boolean);
+const allK67Q51=q51CourseScope.length===1&&q51CourseScope[0]==='*';
+if((!allK67Q51&&q51CourseScope.some(ref=>!/^IC[0-9]+$/.test(ref)))||new Set(q51CourseScope).size!==q51CourseScope.length||
    q51CourseScope.length&&(!courseRosterPath||q51Activities.some(activity=>!lessons[activity])))
   throw Error('Q51_COURSE_SCOPE_INVALID');
 if(q51CourseScope.length){
   const allowed=new Set(q51CourseScope);
-  const available=()=>lesson5CourseRoster()?.classes.filter(row=>allowed.has(row.classRef))??null;
+  const available=()=>lesson5CourseRoster()?.classes.filter(row=>
+    allK67Q51?/^IC[0-9]+$/.test(row.classRef):allowed.has(row.classRef))??null;
   for(const activity of q51Activities){
-    Object.defineProperty(lessons[activity],'classes',{enumerable:true,get:()=>q51CourseScope});
+    Object.defineProperty(lessons[activity],'classes',{enumerable:true,
+      get:()=>allK67Q51?(available()?.map(row=>row.classRef)??[]):q51CourseScope});
   }
   q51CurrentRoster=available;
 }

@@ -23,7 +23,7 @@ test('Q51 accepts Vietnamese notes, blocks missing X at the right cell and trans
     return [activity,validateLesson({...definition,classes:[classRef],promptVersion:activity+'-rubric-v1'},activity)];
   })));
   const service=createService({store,secret:'q51-lesson-security'.padEnd(40,'x'),lessons,
-    roster:async()=>[{classRef,students:[{studentRef}]}],q51GuidedClasses:[classRef],renderJob:job=>JSON.stringify(job.snapshot)});
+    roster:async()=>[{classRef,students:[{studentRef}]}],q51GuidedClasses:['*'],renderJob:job=>JSON.stringify(job.snapshot)});
   const launch={activity:'practice01-ideas',classRef,studentRef,writingEntry:{assignmentId,contentVersion}};
   await assert.rejects(service.open(launch),{message:'WRITING_ENTRY_REQUIRED'});
   const writingEntryKey='q51-handout-bridge'.padEnd(43,'x');

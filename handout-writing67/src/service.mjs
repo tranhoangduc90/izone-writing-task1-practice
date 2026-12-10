@@ -1214,6 +1214,8 @@ export function createService({store, roster, secret, clock=Date.now, leaseMs=30
       try{result=parseAiResult(input.outputText,j.operationKey);}catch(error){
         return api.complete({...input,error:'TECHNICAL_FAILURE',errorCode:error.message==='AI_OPERATION_MISMATCH'?'AI_OPERATION_MISMATCH':'AI_JSON_INVALID'});
       }
+      if(q51GuidedJob(j)&&Array.isArray(result?.focusField)&&result.focusField.length===1&&typeof result.focusField[0]==='string')
+        result={...result,focusField:result.focusField[0]};
       if(!resultValid(j,result))return api.complete({...input,error:'TECHNICAL_FAILURE',errorCode:'AI_RESULT_INVALID'});
       return api.complete({...input,result});
     }

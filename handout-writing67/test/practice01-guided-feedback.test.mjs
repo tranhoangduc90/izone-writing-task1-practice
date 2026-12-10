@@ -160,7 +160,8 @@ test('Q51 accepts Vietnamese notes, blocks missing X at the right cell and trans
       await saveOutline({[a]:fields[a],[x]:'Để hẹn được lịch',[b]:fields[b]});
       const check=await claimOutline(n,'si1');
       await assert.rejects(service.complete({...check,result:{resultStatus:'needs_revision',feedback:'Hỏi em làm gì.',reasonCode:'missing_link',focusField:b}}),{message:'RESULT_INVALID'});
-      await service.complete({...check,result:{resultStatus:'needs_revision',feedback:'Nhóm làm gì để tìm được giờ chung?',reasonCode:'missing_link',focusField:x}});
+      await assert.rejects(service.complete({...check,result:{resultStatus:'needs_revision',feedback:'Hỏi em làm gì.',reasonCode:'missing_link',focusField:[x,b]}}),{message:'RESULT_INVALID'});
+      await service.receive({...check,outputText:JSON.stringify({resultStatus:'needs_revision',feedback:'Nhóm làm gì để tìm được giờ chung?',reasonCode:'missing_link',focusField:[x]})});
       const state=await service.read(outline.ref,stored.token);
       assert.equal(state.steps[pref+'si1'].history.at(-1).focusField,x);
       assert.equal(state.steps[pref+'si2'].status,'draft');

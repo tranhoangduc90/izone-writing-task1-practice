@@ -83,10 +83,7 @@ export function findReadingHomeworkCode(document) {
   return exclusiveMarker(documentParagraphs(document), readingCodes, 'READING67_CTA_CODE_AMBIGUOUS');
 }
 
-export function findK67ReadingHomeworkCode(document, courseId) {
-  const code = findReadingHomeworkCode(document);
-  return code === readingLegacyCode && courseId !== '826336470852' ? null : code;
-}
+export const findK67ReadingHomeworkCode = findReadingHomeworkCode;
 
 export function findK67ListeningHomeworkCode(document) {
   const paragraphs = documentParagraphs(document);

@@ -43,13 +43,12 @@ export function createClassroomHomework({db, source, metadata, verifyGoogle, rea
   }
   async function registration(target) {
     const {rows} = await db.query(
-      'SELECT content_version,template_document_id FROM ' + assignmentTable +
+      'SELECT content_version FROM ' + assignmentTable +
       ' WHERE course_id=$1 AND coursework_id=$2 AND assignment_code=$3',
       [target.courseId, target.courseWorkId, target.code],
     );
     if (!rows.length) return false;
-    if (rows[0].content_version !== target.version || rows[0].template_document_id !== target.templateDocumentId)
-      fail('DOC_TARGET_CHANGED');
+    if (rows[0].content_version !== target.version) fail('DOC_TARGET_CHANGED');
     return true;
   }
 
@@ -65,7 +64,7 @@ export function createClassroomHomework({db, source, metadata, verifyGoogle, rea
       [candidate.courseId, candidate.courseWorkId, candidate.code, candidate.version,
         candidate.templateDocumentId, event.source_version],
     );
-    // Re-read both values, including when another writer won the unique key.
+    // Re-read the registered content version, including when another writer won the unique key.
     if (!await registration(candidate)) fail('CLASSROOM_HOMEWORK_REGISTRATION_UNAVAILABLE', 503);
     const created=written.rows.length===1;
     if(created)log({event:'classroom_homework_assignment_registered',courseId:candidate.courseId,

@@ -1,3 +1,4 @@
+import { pairedHomeworkCtaFragments } from './web-homework-docs.js';
 import { createClassroomCtaDiscovery } from './classroom-cta-discovery.js';
 import { createK67ClassroomScope } from './classroom-cta-scope.js';
 import { createReadingListening67Store } from './store.js';
@@ -51,6 +52,24 @@ function comparablePracticeUrl(value) {
   } catch { return null; }
 }
 
+const finalCtaLabels = {
+  reading_practice: 'NHẤN VÀO ĐÂY ĐỂ LUYỆN TẬP READING',
+  reading_homework: 'NHẤN VÀO ĐÂY ĐỂ LUYỆN TẬP READING',
+  listening_practice: 'NHẤN VÀO ĐÂY ĐỂ LUYỆN TẬP LISTENING',
+  listening_homework: 'NHẤN VÀO ĐÂY ĐỂ LUYỆN TẬP LISTENING',
+};
+
+function pairedCtaUrls(document, code, label) {
+  try {
+    const fragments = pairedHomeworkCtaFragments(document, code, label);
+    const links = fragments.flatMap(fragment => fragment.chars.map(({ style }) => style.link?.url));
+    return links.length && links.every(url => url && url === links[0]) ? new Set([links[0]]) : new Set();
+  } catch (error) {
+    if (!['DOC_CODE_MISMATCH', 'DOC_CTA_PAIR_INVALID', 'DOC_RANGE_INVALID', 'DOC_STATUS_INVALID'].includes(error.code)) throw error;
+    return new Set();
+  }
+}
+
 export function verifyK67FinalProof(docs) {
   return async (context, proof) => {
     const docId = context.source.documentId;
@@ -70,10 +89,13 @@ export function verifyK67FinalProof(docs) {
         return !verifyK67MultiSpeaking(current, receipt.targets);
       }
       const expected = receipt?.entryUrls ?? (receipt?.entryUrl ? [receipt.entryUrl] : []);
-      if (Array.isArray(expected) && expected.length && expected.every(url => urls.has(url))) return false;
+      const code = receipt?.assignmentCode ?? receipt?.code;
+      const label = finalCtaLabels[row.product];
+      const candidateUrls = current.tabs?.length && code && label ? pairedCtaUrls(current, code, label) : urls;
+      if (Array.isArray(expected) && expected.length && expected.every(url => candidateUrls.has(url))) return false;
       if (['reading_practice', 'listening_practice'].includes(row.product) && receipt?.code) {
         // The native Reading legacy receipt omits its stored URL. Listening may add class/mode to the reply.
-        for (const url of urls) {
+        for (const url of candidateUrls) {
           if (nativePracticeUrl(url, row.product, docId, receipt.code, context.source.classroom.classCode)
             && (!receipt.entryUrl || comparablePracticeUrl(url) === comparablePracticeUrl(receipt.entryUrl))) return false;
         }

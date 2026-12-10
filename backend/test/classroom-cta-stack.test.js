@@ -26,3 +26,36 @@ test('đọc lại link native, kể cả Reading cũ thiếu URL trong ACK và 
   urls = [rawReading.replace(docId, 'wrong_document'), rawListening.replace('#', '&class=IC2340#')];
   assert.deepEqual(await verify(context, proof), ['reading_practice', 'listening_practice', 'speaking']);
 });
+
+test('đọc lại bốn CTA Lesson 11 phát hiện hai link Reading đổi chỗ', async () => {
+  const materials = '67-reading-materials-beyond-concrete-matching-information-nen-cap-1';
+  const cards = [
+    ['reading_homework', 'READING', materials, pages + 'reading-homework/?documentId=' + docId],
+    ['reading_practice', 'READING', readingCode, rawReading],
+    ['listening_practice', 'LISTENING', listeningCode, rawListening],
+    ['speaking', 'SPEAKING', '67-speaking-paraphrase', exact],
+  ];
+  const nativeReceipts = new Map(cards.map(([product, , code, entryUrl]) => [product, { code, entryUrl }]));
+  const proof = cards.map(([product]) => ({ product, documentId: docId, status: 'verified' }));
+  const context = { nativeReceipts, source: { documentId: docId, classroom: { classCode } } };
+  let index = 1;
+  const run = (content, url) => {
+    const startIndex = index;
+    index += content.length;
+    return { startIndex, endIndex: index, textRun: { content, textStyle: url ? { link: { url } } : {} } };
+  };
+  const paragraph = (...elements) => ({ paragraph: { elements } });
+  const paragraphs = cards.flatMap(([, skill, code, url]) => [
+    paragraph(run('NHẤN VÀO ĐÂY ĐỂ LUYỆN TẬP ' + skill, url), run('\n')),
+    paragraph(run(code + '\n')),
+  ]);
+  const document = { documentId: docId, revisionId: 'fixture-r1', tabs: [
+    { tabProperties: { tabId: 'fixture-tab' }, documentTab: { body: { content: paragraphs } } },
+  ] };
+  const verify = verifyK67FinalProof({ read: async () => document });
+  assert.deepEqual(await verify(context, proof), []);
+  const first = paragraphs[0].paragraph.elements[0].textRun.textStyle;
+  const second = paragraphs[2].paragraph.elements[0].textRun.textStyle;
+  [first.link, second.link] = [second.link, first.link];
+  assert.deepEqual(await verify(context, proof), ['reading_homework', 'reading_practice']);
+});

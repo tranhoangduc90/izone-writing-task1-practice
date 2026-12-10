@@ -195,3 +195,23 @@ test('a duplicate and a different existing link leave unrelated cards usable',as
   assert.equal(conflicting.textStyle.link.url,'https://example.test/existing');
   assert.deepEqual(h.writes,[2]);
 });
+
+test('legacy reads a verified Classroom Reading link and refuses a different or absent binding', async () => {
+  const bindingId = '12345678-1234-4234-8234-123456789012';
+  const entryUrl = 'https://tranhoangduc90.github.io/izone-ai-team-pages/reading-practice/?'
+    + new URLSearchParams({ lesson: code }) + '#classroom=' + bindingId;
+  const personalProof = { documentId, status: 'verified', code, entryMode: 'classroom', entryUrl, bindingId };
+  const verified = harness([practice, code, 'Giữ nguyên'], { personalProof, existingPersonalLink: entryUrl });
+  assert.deepEqual(await verified.adapter(event, context), { documentId, status: 'verified', entryUrls: [entryUrl] });
+  assert.equal((await verified.adapter(event, context)).status, 'verified');
+  assert.deepEqual(verified.writes, []);
+  const absent = harness([practice, code], { personalProof });
+  await assert.rejects(absent.adapter(event, context), { code: 'READING_CTA_PERSONAL_NOT_READ_BACK' });
+  const other = harness([practice, code], {
+    personalProof: { ...personalProof, bindingId: '87654321-4321-4234-8234-123456789012' },
+    existingPersonalLink: entryUrl,
+  });
+  await assert.rejects(other.adapter(event, context), { code: 'READING_CTA_OWNER_LINK_MISMATCH' });
+  assert.deepEqual(other.writes, []);
+  assert.deepEqual(absent.writes, []);
+});

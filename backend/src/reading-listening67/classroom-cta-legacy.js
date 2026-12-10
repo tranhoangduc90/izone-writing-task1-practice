@@ -176,9 +176,12 @@ function planPracticeLink(paragraphs, event, proof) {
   const validPersonal = proof.entryMode === 'homework'
     && [proof.bindingId, proof.assignmentId, proof.studentRef].every(id => typeof id === 'string' && uuid.test(id))
     && proof.entryUrl.startsWith(personalPrefix) && /^[A-Za-z0-9_-]{43}$/.test(proof.entryUrl.slice(personalPrefix.length));
-  requireLegacy(proof.entryUrl === studentUrl || validConfirmation || validPersonal, 'READING_CTA_OWNER_LINK_MISMATCH');
+  const validClassroom = proof.entryMode === 'classroom' && typeof proof.bindingId === 'string'
+    && uuid.test(proof.bindingId) && proof.entryUrl === root + 'reading-practice/?'
+      + new URLSearchParams({ lesson: code }) + '#classroom=' + proof.bindingId;
+  requireLegacy(proof.entryUrl === studentUrl || validConfirmation || validPersonal || validClassroom, 'READING_CTA_OWNER_LINK_MISMATCH');
   const links = linksFor(label, proof.entryUrl);
-  if (validPersonal) {
+  if (validPersonal || validClassroom) {
     requireLegacy(links.length > 0 && links.every(link => link.correct), 'READING_CTA_PERSONAL_NOT_READ_BACK');
   }
   return links;

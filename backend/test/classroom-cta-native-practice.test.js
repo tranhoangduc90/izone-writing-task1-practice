@@ -596,5 +596,8 @@ test('automatic Practice copy records a named timeout and still verifies the oth
   assert.equal(result.eligible,1);
   const event=logs.find(entry=>entry.stage==='automatic_classroom_copy'&&entry.product==='listening_practice');
   assert.equal(event.errorCode,'CTA_AUTOMATIC_DEPENDENCY_TIMEOUT');
+  assert.deepEqual(result.failureDetails,[{stage:'automatic_classroom_copy',code:event.errorCode,
+    courseId,courseWorkId,product:'listening_practice',assignmentCode:codes.listening_practice,sourceTag:event.sourceTag}]);
+
   assert.ok(!JSON.stringify(logs).includes('provider dump'));
 });

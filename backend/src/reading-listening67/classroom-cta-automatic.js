@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { classroomSourceKey, createClassroomCtaDiscovery, createClassroomCtaInventory } from './classroom-cta-discovery.js';
 
 import { googleRetryAfterAt } from './classroom-cta-google.js';
-import { ctaErrorDetail } from './classroom-cta-diagnostics.js';
+import { automaticCtaFailureDetail, ctaErrorDetail } from './classroom-cta-diagnostics.js';
 
 const id = value => typeof value === 'string' && /^[1-9][0-9]{0,19}$/.test(value);
 function automaticCtaErrorCode(error) {
@@ -207,6 +207,15 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
   return async ({ runId }) => {
     const started = clock();
     const result = { status: 'done', courses: 0, assignments: 0, created: 0, verified: 0, pending: 0, deferred: 0, readOnly };
+    const failures = [];
+    const recordFailure = (stage, scope, error) => {
+      const errorCode = automaticCtaErrorCode(error);
+      const diagnostic = ctaErrorDetail(error?.ctaDiagnostic);
+      const details = {...scope, errorCode, ...(Object.keys(diagnostic).length ? {failureDetail:diagnostic} : {})};
+      emit(stage, runId, details);
+      const receipt = automaticCtaFailureDetail({stage, ...details});
+      if (receipt) failures.push(receipt);
+    };
     const managed = new Map();
     const recordRateLimit = error => {
       if (scopedQuota(error)) {
@@ -384,9 +393,8 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
           try {
             matches = await templateMatches(templateIds,product,item,selectedReader);
           } catch (error) {
-            const code = automaticCtaErrorCode(error);
             result.status = 'partial';
-            emit('automatic_classroom_assignment', runId, { ...productScope, errorCode:code, readOnly });
+            recordFailure('automatic_classroom_assignment', {...productScope,readOnly}, error);
             if (throttled(error) && await postpone(error, courseId, courseworkId)) break scan;
             continue;
           }
@@ -447,9 +455,7 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
                   if (errorId === 'CTA_PENDING') result.pending++;
                   else {
                     result.status = 'partial';
-                    const diagnostic = ctaErrorDetail(error?.ctaDiagnostic);
-                    emit('automatic_classroom_copy', runId, { ...logScope, sourceTag, errorCode: errorId,
-                      ...(Object.keys(diagnostic).length ? { failureDetail: diagnostic } : {}) });
+                    recordFailure('automatic_classroom_copy', {...logScope,sourceTag}, error);
                     if (throttled(error) && await postpone(error, courseId, courseworkId)) break scan;
                   }
                 }
@@ -464,7 +470,7 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
                 continue;
               }
               result.status = 'partial';
-              emit('automatic_classroom_assignment', runId, { ...logScope, errorCode: errorId, readOnly });
+              recordFailure('automatic_classroom_assignment', {...logScope,readOnly}, error);
               if (throttled(error) && await postpone(error, courseId, courseworkId)) break scan;
             }
           }
@@ -474,6 +480,6 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
       }
     }
     emit('automatic_classroom_scan', runId, { ...result, elapsedMs: clock() - started });
-    return result;
+    return failures.length ? {...result,failureDetails:failures} : result;
   };
 }

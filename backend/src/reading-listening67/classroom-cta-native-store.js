@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { automaticCtaPeriod, legacyCtaPeriod } from './classroom-cta-runtime.js';
+import { automaticCtaFailureDetail } from './classroom-cta-diagnostics.js';
 
 const terminal = new Set(['ready', 'review', 'error', 'skipped', 'held']);
 function required(condition, code) {
@@ -55,17 +56,20 @@ export function createK67NativeStore({ pool }) {
         run_id=EXCLUDED.run_id,status='running',started_at=now(),finished_at=NULL
         WHERE slot.status='running' RETURNING run_id`, [time, runId]);
       if (!claimed.rows.length) return { status: 'already_run' };
-      let status = 'failure', rateLimitUntil = null;
+      let status = 'failure', rateLimitUntil = null, failureDetails = [];
       try {
         const result = await handler(runId);
         required(['done', 'partial'].includes(result.status), 'CTA_NATIVE_SLOT_RESULT_INVALID');
         status = result.status;
-        if (enforceCooldown && result.rateLimitUntil !== undefined) rateLimitUntil = new Date(result.rateLimitUntil);
+        if (enforceCooldown) {
+          if (result.rateLimitUntil !== undefined) rateLimitUntil = new Date(result.rateLimitUntil);
+          failureDetails = (result.failureDetails ?? []).map(automaticCtaFailureDetail).filter(Boolean);
+        }
         return result;
       } finally {
-        const cooldownColumn = enforceCooldown ? ',rate_limit_until=$4' : '';
+        const cooldownColumn = enforceCooldown ? ',rate_limit_until=$4,failure_details=$5::jsonb' : '';
         await client.query(`UPDATE reading_listening67.${table} SET status=$3,finished_at=now()${cooldownColumn} WHERE slot_at=$1 AND run_id=$2`,
-          enforceCooldown ? [time, runId, status, rateLimitUntil] : [time, runId, status]);
+          enforceCooldown ? [time, runId, status, rateLimitUntil, JSON.stringify(failureDetails)] : [time, runId, status]);
       }
     } finally {
       if (held) {

@@ -108,6 +108,27 @@ Việc mới kết thúc với trạng thái review có thể mang CTA_RETRY_EXH
 Dùng originating_code và explanation để tra lý do ngay tại lần thử đó. Chỉ cùng dispatch_token
 mới là cùng lần giao việc. Các lần thử mới giữ biên nhận cũ để đối chiếu.
 
+### Tra lỗi của lịch tự động
+
+Sau migration 2026-12-11-k67-cta-automatic-failure-details, biên nhận mỗi nhịp giữ các lỗi xác minh mẫu, đăng ký và gắn CTA.
+Lần từ mã lượt ở cột run_id, thời điểm và mã bài giao. Các lượt cũ có mảng lỗi rỗng. Nhật ký trên máy có cùng mã lượt, dấu băm nguồn và mã yêu cầu dịch vụ nếu có.
+
+```sql
+SELECT slot.slot_at, slot.run_id, slot.status,
+       detail->>'assignmentCode' AS cta_code,
+       detail->>'product' AS product,
+       detail->>'stage' AS stage,
+       detail->>'sourceTag' AS source_tag,
+       detail->>'code' AS error_code,
+       detail->>'reason' AS reason,
+       detail->>'requestId' AS product_request_id
+FROM reading_listening67.cta_automatic_slot slot
+CROSS JOIN LATERAL jsonb_array_elements(slot.failure_details) detail
+WHERE detail->>'courseId' = $1 AND detail->>'courseWorkId' = $2
+ORDER BY slot.slot_at DESC
+LIMIT 100;
+```
+
 ## Nhiều nút Speaking trong một Docs
 
 Mỗi nút Speaking phải đứng ngay trước một mã bài duy nhất trong cùng ô bảng hoặc cùng vùng văn bản. Có thể xuống dòng trong nhãn. Nút có thể nằm trong bảng con một ô ngay trước mã của thẻ. Khi Docs chứa nhiều mã Speaking, worker xác minh bản sao và chủ Classroom, rồi kiểm từng mã đang mở cho đúng lớp và gắn link vào bài tương ứng qua màn chọn tên của Speaking. Docs một mã tiếp tục dùng lối liên kết bản sao cá nhân hiện hành.

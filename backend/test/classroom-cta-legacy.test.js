@@ -215,3 +215,18 @@ test('legacy reads a verified Classroom Reading link and refuses a different or 
   assert.deepEqual(other.writes, []);
   assert.deepEqual(absent.writes, []);
 });
+
+test('Hai nút Chấm ngay có chữ khác nhau vẫn ghép theo mã',async()=>{
+  const h=harness(['Chấm Reading','67-reading-01','Chấm Listening','67-listening-01','Giữ nguyên']);
+  const content=h.current().tabs[0].documentTab.body.content;
+  for(const i of [0,2]){
+    const {paragraph}=content[i];
+    paragraph.paragraphStyle={alignment:'CENTER'};
+    paragraph.elements[0].textRun.textStyle.foregroundColor={color:{rgbColor:{red:1,green:1,blue:1}}};
+  }
+  const first=await h.adapter(event,context);
+  assert.deepEqual(first.entryUrls.map(url=>new URL(url).searchParams.get('assignmentCode')),
+    ['67-reading-01','67-listening-01']);
+  assert.equal((await h.adapter(event,context)).status,'verified');
+  assert.deepEqual(h.writes,[4]);
+});

@@ -1,5 +1,5 @@
 import { findK67ListeningHomeworkCode, findReadingHomeworkCode, standaloneHomeworkCodes } from './classroom-cta-adapters.js';
-import { hasHomeworkCtaLabel } from './web-homework-docs.js';
+import { hasHomeworkCtaLabel, hasStructuredHomeworkCta } from './web-homework-docs.js';
 
 const listeningLabel = 'NHẤN VÀO ĐÂY ĐỂ LUYỆN TẬP LISTENING';
 const routes = {
@@ -49,10 +49,10 @@ export function createNativeHomeworkCtaAdapter({name, request, settings}) {
   return {
     name, findCode, readOnly, writeNotBefore, scopes, excludedCourseIds,
     findCodes(document) {
-      if (!reading && !hasHomeworkCtaLabel(document,listeningLabel)) return [];
-      // Per-lesson source verification checks occurrence count, exact CTA and
-      // status cell. A duplicate of one code cannot suppress other cards.
-      return standaloneHomeworkCodes(document,lessonByCode);
+      // Verify each card independently after discovering its code.
+      const codes=standaloneHomeworkCodes(document,lessonByCode);
+      if (reading || hasHomeworkCtaLabel(document,listeningLabel)) return codes;
+      return codes.filter(code=>hasStructuredHomeworkCta(document,code));
     },
     accepts(code) { return lessonByCode.has(code); },
     async registerAssignment({courseId,courseWorkId,assignmentCode,sourceVersion,readOnly}) {

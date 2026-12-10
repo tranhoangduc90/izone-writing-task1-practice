@@ -81,34 +81,82 @@ function charsBetween(rs,start,end){
 }
 function linked(rs,start,end,url){return charsBetween(rs,start,end).every(c=>c.style.link?.url===url);}
 
-// The marker and its CTA must belong to the same body or cell text flow.
-export function pairedHomeworkCtaFragments(document, code, label) {
+function nonemptyContentBefore(marker){
+ return marker.series.slice(0,marker.series.indexOf(marker.item)).filter(e=>
+  !e.paragraph?.elements?.every(part=>part.textRun&&!part.textRun.content.trim()));
+}
+
+function singleCellButton(item){
+ const rows=item?.table?.tableRows;
+ if(rows?.length!==1||rows[0].tableCells?.length!==1)return [];
+ const content=rows[0].tableCells[0].content;
+ if(!content?.every(e=>e.paragraph?.elements?.every(part=>part.textRun)))return [];
+ return scan(content).paragraphs.filter(p=>p.text.trim());
+}
+
+function styledButton(paragraph){
+ if(paragraph.item.paragraph.paragraphStyle?.alignment!=='CENTER')return false;
+ return paragraph.item.paragraph.elements.filter(run=>run.textRun?.content.trim()).every(({textRun})=>{
+  const style=textRun.textStyle||{};
+  const color=style.foregroundColor?.color?.rgbColor;
+  return style.bold===true&&color?.red===1&&color.green===1&&color.blue===1;
+ });
+}
+
+export function structuredButtonParts(paragraphs,index){
+ const marker=paragraphs[index];
+ if(!marker.flow)return [];
+ const preceding=nonemptyContentBefore(marker);
+ const previous=preceding.at(-1);
+ const singleCell=singleCellButton(previous);
+ if(singleCell.length===1&&styledButton(singleCell[0])){
+  if(singleCellButton(preceding.at(-2)).some(styledButton))return [];
+  return singleCell;
+ }
+ const [button]=paragraphs.slice(index-1,index);
+ if(!button||button.item!==previous||button.flow!==marker.flow||!styledButton(button))return [];
+ const before=paragraphs[index-2];
+ if(before?.flow===marker.flow&&styledButton(before))return [];
+ return [button];
+}
+
+function namedButtonParts(paragraphs,index,label){
+ const marker=paragraphs[index];
+ if(!marker.flow)return [];
+ const parts=ctaParagraphsEndingAt(paragraphs,index-1,label);
+ if(parts.length&&parts[0].flow===marker.flow){
+  const preceding=index-parts.length-1;
+  if(paragraphs[preceding]?.flow===marker.flow&&ctaParagraphsEndingAt(paragraphs,preceding,label).length)return [];
+  return parts;
+ }
+ const candidates=singleCellButton(nonemptyContentBefore(marker).at(-1));
+ const matched=ctaParagraphsEndingAt(candidates,candidates.length-1,label);
+ return matched.length===candidates.length?matched:[];
+}
+
+function homeworkMarkers(document,code){
+ const tabs=allTabs(document.tabs);
+ if(!tabs.length&&document.body)tabs.push({documentTab:{body:document.body}});
  const markers=[];
- for(const tab of allTabs(document.tabs)){
+ for(const tab of tabs){
   const paragraphs=scan(tab.documentTab?.body?.content).paragraphs.filter(p=>p.text.trim());
   for(const [index,p] of paragraphs.entries())if(p.text.trim()===code)markers.push({tabId:tab.tabProperties?.tabId,paragraphs,index});
  }
+ return markers;
+}
+
+export function hasStructuredHomeworkCta(document,code){
+ return homeworkMarkers(document,code).some(({paragraphs,index})=>structuredButtonParts(paragraphs,index).length>0);
+}
+
+// The marker and its CTA must belong to the same body or card.
+export function pairedHomeworkCtaFragments(document, code, label) {
+ const markers=homeworkMarkers(document,code);
  if(markers.length!==1)fail('DOC_CODE_MISMATCH');
- const {tabId,paragraphs,index}=markers[0],marker=paragraphs[index];
- let parts=ctaParagraphsEndingAt(paragraphs,index-1,label);
- if(!tabId||!marker.flow)fail('DOC_CTA_PAIR_INVALID');
- if(parts.length&&parts[0].flow===marker.flow){
-  const preceding=index-parts.length-1;
-  if(paragraphs[preceding]?.flow===marker.flow&&ctaParagraphsEndingAt(paragraphs,preceding,label).length)
-   fail('DOC_CTA_PAIR_INVALID');
- }else{
-  // Classroom's card template places the button inside a single-cell table
-  // directly before the marker in the enclosing cell. Never cross to a sibling.
-  const previous=marker.series.slice(0,marker.series.indexOf(marker.item)).findLast(e=>
-   !e.paragraph?.elements?.every(part=>part.textRun&&!part.textRun.content.trim()));
-  const rows=previous?.table?.tableRows;
-  if(rows?.length!==1||rows[0].tableCells?.length!==1)fail('DOC_CTA_PAIR_INVALID');
-  const content=rows[0].tableCells[0].content;
-  if(!content?.every(e=>e.paragraph?.elements?.every(part=>part.textRun)))fail('DOC_CTA_PAIR_INVALID');
-  const candidates=scan(content).paragraphs.filter(p=>p.text.trim());
-  parts=ctaParagraphsEndingAt(candidates,candidates.length-1,label);
-  if(!parts.length||parts.length!==candidates.length)fail('DOC_CTA_PAIR_INVALID');
- }
+ const {tabId,paragraphs,index}=markers[0];
+ const structured=structuredButtonParts(paragraphs,index);
+ const parts=structured.length?structured:namedButtonParts(paragraphs,index,label);
+ if(!tabId||!parts.length)fail('DOC_CTA_PAIR_INVALID');
  return parts.flatMap(p=>[...p.text.matchAll(/[^\r\n\v\u2028\u2029]+/gu)].flatMap(span=>{
   const text=span[0].trim();
   if(!text)return [];
@@ -131,11 +179,9 @@ export function locateReading67Homework(document,binding,contract={}){
  if(mentions.length!==1||markerTabs.length!==1||markerTabs[0]!==binding.tab_id)fail('DOC_CODE_MISMATCH');
  const ctaLabel=normalizedCtaLabel(contract.cta||HOMEWORK_CTA);
  const code=mentions[0],at=paragraphs.indexOf(code);
- const labelParagraphs=ctaParagraphsEndingAt(paragraphs,at-1,ctaLabel);
+ const structured=structuredButtonParts(paragraphs,at);
+ const labelParagraphs=structured.length?structured:namedButtonParts(paragraphs,at,ctaLabel);
  if(!labelParagraphs.length)fail('DOC_CTA_PAIR_INVALID');
- const preceding=at-labelParagraphs.length-1;
- if(paragraphs[preceding]?.flow===labelParagraphs[0].flow&&ctaParagraphsEndingAt(paragraphs,preceding,ctaLabel).length)
-  fail('DOC_CTA_PAIR_INVALID');
  const fragments=[];
  for(const p of labelParagraphs)for(const span of p.text.matchAll(/[^\r\n\v\u2028\u2029]+/gu)){
   const text=span[0].trim();

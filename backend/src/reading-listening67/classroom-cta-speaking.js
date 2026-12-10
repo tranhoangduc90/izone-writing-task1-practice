@@ -1,4 +1,5 @@
 import { findK67SpeakingCode } from './classroom-cta-adapters.js';
+import { pairedHomeworkCtaFragments } from './web-homework-docs.js';
 import { createK67MultiSpeakingCta } from './classroom-cta-speaking-multi.js';
 
 const codes = new Set([
@@ -59,7 +60,7 @@ function copySnapshot(scope, snapshot) {
 
 function validatePlan(plan, document, { id, classCode, assignmentCode }) {
   requireSpeaking(plan?.documentId === id && plan.revisionId === document.revisionId
-    && typeof plan.url === 'string' && Array.isArray(plan.requests) && plan.requests.length <= 1,
+    && typeof plan.url === 'string' && Array.isArray(plan.requests) && plan.requests.length <= 12,
   'SPEAKING_PLAN_INVALID');
   let href;
   try { href = new URL(plan.url); } catch { requireSpeaking(false, 'SPEAKING_PLAN_LINK_MISMATCH'); }
@@ -68,11 +69,32 @@ function validatePlan(plan, document, { id, classCode, assignmentCode }) {
     && href.searchParams.get('documentId') === id && href.searchParams.get('class') === classCode
     && href.searchParams.get('assignmentCode') === assignmentCode, 'SPEAKING_PLAN_LINK_MISMATCH');
   if (!plan.requests.length) return;
-  const request = plan.requests[0], update = request?.updateTextStyle;
-  requireSpeaking(update && Object.keys(request).length === 1 && update.textStyle?.link?.url === plan.url
-    && Object.keys(update.textStyle).sort().join(',') === 'foregroundColor,link,underline'
-    && String(update.fields).split(',').sort().join(',') === 'foregroundColor,link,underline',
-  'SPEAKING_PLAN_WRITE_INVALID');
+  const updates = plan.requests.map(request => {
+    const update = request?.updateTextStyle;
+    requireSpeaking(update && Object.keys(request).length === 1 && update.textStyle?.link?.url === plan.url
+      && Object.keys(update.textStyle).sort().join(',') === 'foregroundColor,link,underline'
+      && String(update.fields).split(',').sort().join(',') === 'foregroundColor,link,underline',
+    'SPEAKING_PLAN_WRITE_INVALID');
+    return update;
+  });
+  let paired;
+  try {
+    paired = pairedHomeworkCtaFragments(document, assignmentCode, anchor);
+  } catch (error) {
+    if (!['DOC_CODE_MISMATCH','DOC_CTA_PAIR_INVALID'].includes(error.code)) throw error;
+  }
+  if (paired?.length) {
+    const ranges = updates.map(update=>update.range).sort((a,b)=>a?.startIndex-b?.startIndex);
+    requireSpeaking(ranges.every((range,index)=>Number.isSafeInteger(range?.startIndex)
+      && Number.isSafeInteger(range.endIndex) && range.startIndex < range.endIndex
+      && (!index || ranges[index-1].endIndex <= range.startIndex)
+      && paired.some(fragment=>range.tabId===fragment.tabId
+        && range.startIndex>=fragment.start && range.endIndex<=fragment.end)),
+    'SPEAKING_PLAN_RANGE_MISMATCH');
+    return;
+  }
+  requireSpeaking(updates.length === 1, 'SPEAKING_PLAN_RANGE_MISMATCH');
+  const [update] = updates;
   const hits = [];
   function walk(value, tabId) {
     if (!value || typeof value !== 'object') return;

@@ -555,3 +555,31 @@ test('a sibling of an unconfirmed same-product practice write cannot reserve a s
   assert.deepEqual(await adapter.registerCopy(event,other,{templateDocumentId:templateId,version:other+'-version'}, {readClassroom:f.get,accountIndex:0}),
     {documentId:docId,status:'pending'});
 });
+
+test('Native Reading and Listening keep a verified learner link after Classroom replaces its material', async () => {
+  for(const [name,code] of Object.entries(codes)){
+    const f=fixture(), replacement='fixture-current-practice-template';
+    f.state.work.materials=[{driveFile:{shareMode:'STUDENT_COPY',driveFile:{id:replacement}}}];
+    f.state.docs.set(replacement,doc(replacement));
+    f.state.person.profile={...person.profile,name:{fullName:'QA learner'}};
+    const url='https://example.test/practice/?lesson='+code+'#classroom=fixture';
+    const document=f.state.docs.get(docId);
+    const table=document.tabs[0].documentTab.body.content[name==='reading_practice'?0:1].table;
+    table.tableRows[0].tableCells[0].content[0].paragraph.elements[0].textRun.textStyle={link:{url}};
+    const reader=async (path,params)=>{
+      if(path==='courses/'+courseId)return {id:courseId,courseState:'ACTIVE'};
+      if(path==='courses/'+courseId+'/teachers/me')return {courseId,userId:'500'};
+      return f.get(path,params);
+    };
+    const adapter=createPracticeCtaInventoryAdapter({name,docs:f.docs,request:()=>assert.fail('No assignment mutation'),
+      authorizeSource:async()=>({state:'unmapped'})});
+    const original={courseId,courseWorkId,code,documentId:docId,submissionId,googleUserId,
+      tabId:'t.0',templateDocumentId:templateId,entryUrl:url};
+    const account={sub:googleUserId,email:person.profile.emailAddress};
+    assert.deepEqual(await adapter.verifyCopy(original,reader,account),{name:'QA learner'});
+    await assert.rejects(adapter.verifyCopy(original,reader),{code:'CTA_PRACTICE_SOURCE_CHANGED'});
+    assert.deepEqual(await adapter.verifyCopy({...original,templateDocumentId:replacement},reader),{name:'QA learner'});
+    f.state.fileOwner='other@example.test';
+    await assert.rejects(adapter.verifyCopy(original,reader,account),{code:'CTA_PRACTICE_COPY_OWNER_CHANGED'});
+  }
+});

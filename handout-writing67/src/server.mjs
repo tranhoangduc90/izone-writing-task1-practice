@@ -140,7 +140,8 @@ const writingEntryKey=process.env.HANDOUT67_WRITING_ENTRY_KEY_FILE?
   fs.readFileSync(process.env.HANDOUT67_WRITING_ENTRY_KEY_FILE,'utf8').trim():null;
 if((lesson4ShareEnabled(lessons.lesson4)||lesson6ShareEnabled(lessons.lesson6)||fashionShareEnabled(lessons.lesson8)||practice01ShareEnabled(lessons[PRACTICE01_IDEAS])||lessons['practice01-outline'])&&(!writingEntryKey||writingEntryKey.length<32||
   [settings.internalSecret,settings.secret].includes(writingEntryKey)))throw Error('WRITING_ENTRY_CONFIG_REQUIRED');
-const service=createService({store,roster,secret:settings.secret,renderJob,lessons,
+const q51GuidedClasses=(process.env.HANDOUT67_Q51_GUIDED_CLASSES||'').split(',').map(value=>value.trim()).filter(Boolean);
+const service=createService({store,roster,secret:settings.secret,renderJob,lessons,q51GuidedClasses,
   fashionHomeworkImport:process.env.HANDOUT67_LESSON9_HOMEWORK==='1',legacyFashionClasses,
   lesson5HomeworkImport:process.env.HANDOUT67_LESSON5_HOMEWORK==='1',
   lesson7HomeworkImport:process.env.HANDOUT67_LESSON7_HOMEWORK==='1',lesson7CanOpen:lesson7Scope.length>0,retryDelays:[0,5000,15000]});

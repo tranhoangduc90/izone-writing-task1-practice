@@ -135,7 +135,8 @@ export function createService({store, roster, secret, clock=Date.now, leaseMs=30
   if(!Number.isSafeInteger(maxJobMs)||maxJobMs<leaseMs*3||retryDelays.length!==3||retryDelays.some(v=>!Number.isSafeInteger(v)||v<0))fail('CONFIG_INVALID');
   const sign = value => createHmac('sha256',secret).update(value).digest('base64url');
   const lessonFor=activity=>{if(!Object.hasOwn(lessons,activity))fail('LESSON_NOT_FOUND',404);return lessons[activity];};
-  const q51Guided=s=>q51Activity(s.activity)&&q51GuidedClasses.includes(s.classRef);
+  const allQ51Guided=q51GuidedClasses.length===1&&q51GuidedClasses[0]==='*';
+  const q51Guided=s=>q51Activity(s.activity)&&(allQ51Guided||q51GuidedClasses.includes(s.classRef));
   const versionAvailable=j=>j.promptVersion===lessonFor(j.snapshot?.activity||'lesson5').promptVersion+(j.snapshot?.q51GuidedFeedback?Q51_GUIDED_SUFFIX:'');
   function lesson6RecheckSections(session) {
     if(!isLesson6Outline(session)||session.practice?.status!=='accepted'||

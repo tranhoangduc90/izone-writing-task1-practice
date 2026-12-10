@@ -1,0 +1,10 @@
+[Unit]
+Description=Check for new verified K67 classes for Writing Practice Q51
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=5min
+Unit=izone-q51-k67-term-releases.service
+
+[Install]
+WantedBy=timers.target

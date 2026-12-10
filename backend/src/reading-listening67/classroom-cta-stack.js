@@ -237,7 +237,7 @@ export function createK67CtaStack({ pool, getPortal, getMappings, classroomGet, 
     await pool.query('SELECT 1 FROM reading_listening67.cta_native_owner LIMIT 0');
     await pool.query('SELECT 1 FROM reading_listening67.cta_native_job LIMIT 0');
     await pool.query('SELECT 1 FROM reading_listening67.cta_native_slot LIMIT 0');
-    if (scanAutomatic) await pool.query('SELECT 1 FROM reading_listening67.cta_automatic_slot LIMIT 0');
+    if (scanAutomatic) await pool.query('SELECT failure_details FROM reading_listening67.cta_automatic_slot LIMIT 0');
     if (autoEnroll) {
       const { rows } = await pool.query("SELECT has_function_privilege('reading_listening67.enroll_cta_native_scope(text,text,text,timestamptz)', 'EXECUTE') AS allowed");
       if (rows[0]?.allowed !== true) throw Error('CTA_ENROLLMENT_PERMISSION_REQUIRED');

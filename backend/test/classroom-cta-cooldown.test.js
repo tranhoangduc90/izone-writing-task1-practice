@@ -25,6 +25,9 @@ test('Google Retry-After keeps Classroom idle after a scanner restart and leaves
   const cooldownMigration = await migration('2026-12-06-classroom-cta-automatic-cooldown');
   await db.exec(cooldownMigration);
   await db.exec(cooldownMigration);
+  const failureMigration = await migration('2026-12-11-k67-cta-automatic-failure-details');
+  await db.exec(failureMigration);
+  await db.exec(failureMigration);
   await db.exec('SET ROLE reading_listening67_api');
   const pool = { connect: async () => ({ query: db.query.bind(db), release() {} }) };
   let now = Date.now(), requests = 0;
@@ -59,6 +62,19 @@ test('Google Retry-After keeps Classroom idle after a scanner restart and leaves
   assert.equal((await restarted.tickAutomatic()).status, 'done');
   assert.equal((await makeRuntime().tickAutomatic()).status, 'already_run');
   assert.equal(requests, 2);
+  const slotStore = createK67NativeStore({pool});
+  const failure = {stage:'automatic_classroom_copy',code:'CTA_AUTOMATIC_DEPENDENCY_TIMEOUT',
+    courseId:'100',courseWorkId:'200',product:'listening_practice',assignmentCode:'67-practice-fixture',
+    sourceTag:'a'.repeat(24),reason:'CTA_DOC_READ_TIMEOUT',requestId:'01234567-89ab-cdef-abcd-0123456789ab'};
+  const slot = new Date(Math.floor(now/60_000)*60_000+60_000);
+  await slotStore.withAutomaticSlot(slot,async()=>({status:'partial',failureDetails:[
+    {...failure,documentId:'private-doc',rawResponse:'private'},
+  ]}));
+  const read = await db.query('SELECT failure_details FROM reading_listening67.cta_automatic_slot WHERE slot_at=$1',[slot]);
+  assert.deepEqual(read.rows[0].failure_details,[{...failure,step:'read_source'}]);
+  assert.deepEqual(await createK67NativeStore({pool}).withAutomaticSlot(slot,()=>assert.fail('slot must not replay')),
+    {status:'already_run'});
+
 });
 
 test('Google Retry-After accepts an HTTP date and discards an invalid header', async () => {

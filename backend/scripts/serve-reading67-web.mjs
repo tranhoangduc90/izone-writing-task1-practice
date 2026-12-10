@@ -12,6 +12,7 @@ import {OAuth2Client} from 'google-auth-library';
 import {createContext} from '../src/reading-listening67/authority/context.js';
 import {createContextSnapshot,parseContextSnapshot} from '../src/reading-listening67/authority/context-contract.js';
 import {createReading67WebIdentity} from '../src/reading-listening67/web-identity.js';
+import {loadTeacherSupportRuntime} from '../src/reading-listening67/teacher-support-runtime.js';
 import {loadMaterialsSupportRuntime} from '../src/reading-listening67/materials-support-runtime.js';
 import {createMaterialsRevisions} from '../src/reading-listening67/materials-revisions.js';
 import {loadReading67WebGrader} from '../src/reading-listening67/web-grader.js';
@@ -116,6 +117,10 @@ app.use((q,r,next)=>{
  if(q.method==='OPTIONS')return r.sendStatus(204);next();
 });
 app.use('/api',rateLimit({windowMs:60000,limit:1200,standardHeaders:'draft-8',legacyHeaders:false}));
+const teacherSupport = await loadTeacherSupportRuntime({
+ config: config.teacherSupport, identity, context, origins, log: event => console.info(JSON.stringify(event)),
+}).catch(() => { console.error(JSON.stringify({event:'k67_teacher_support_startup_error'})); return null; });
+if (teacherSupport) app.use('/api/reading-skills67/teacher/support', teacherSupport.router);
 for(const lesson of additionalLessons)app.use('/api/reading-skills67'+lesson.route,lesson.router);
 app.use('/api/reading-skills67',createReading67WebRouter({store,content,grader,materialsRevisions,materialsSupport,identity,authenticate:identity.authenticate,ownerEntry:homeworkRuntime?.ownerEntry,classroomHomework:homeworkRuntime?.classroomHomework,registerClassroomCopy:homeworkRuntime?.registerClassroomCopy,homework:homeworkRuntime?.homework,registerCta,adminKey:homeworkRuntime?.adminKey,config:{studentsOpen:classroom?config.studentsOpen===true:true,homeworkEnabled:!!homeworkRuntime,homeworkMode:homeworkRuntime?.mode,demo,demoGoogle:fixtureAuthority,googleClientId,authority:fixtureAuthority?'fixture':config.demoStudentFixture?'Student fixtures; teacher live Reading V1':'Reading context V1',...(demo?{demoStudent:{classId:config.seed.classId,studentRef:config.seed.studentRef}}:{})}}));
 const pages=path.resolve(config.pagesPath);
@@ -136,4 +141,4 @@ app.get('/health',async(_q,r)=>{try{await db.query('SELECT 1');r.json({ok:true,d
 app.get('/favicon.ico',(_q,r)=>r.sendStatus(204));app.get('/',(_q,r)=>r.redirect(publicPath+'/reading-skills67/?server=1'));
 const mounted=express();mounted.use(publicPath||'/',app);
 const server=mounted.listen(port,https?'0.0.0.0':'127.0.0.1',()=>{if(config.workersEnabled!==false){worker.start();homeworkRuntime?.start();for(const lesson of additionalLessons)lesson.start();}console.log(JSON.stringify({ready:true,port,demo,homework:homeworkRuntime?.mode||'disabled'}));});
-let closing=false;async function close(){if(closing)return;closing=true;server.close();await worker.close();await materialsSupport?.close();await homeworkRuntime?.close();for(const lesson of additionalLessons)await lesson.close();await sharedDocs?.close();await db.close();process.exit(0);}process.on('SIGINT',close);process.on('SIGTERM',close);
+let closing=false;async function close(){if(closing)return;closing=true;server.close();await worker.close();await materialsSupport?.close();await teacherSupport?.close();await homeworkRuntime?.close();for(const lesson of additionalLessons)await lesson.close();await sharedDocs?.close();await db.close();process.exit(0);}process.on('SIGINT',close);process.on('SIGTERM',close);

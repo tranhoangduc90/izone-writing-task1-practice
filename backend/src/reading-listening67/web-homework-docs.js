@@ -96,13 +96,14 @@ function singleCellButton(item){
 
 function styledButton(paragraph){
  if(paragraph.item.paragraph.paragraphStyle?.alignment!=='CENTER')return false;
- return paragraph.runs.filter(run=>run.text.trim()).every(({style})=>{
+ return paragraph.item.paragraph.elements.filter(run=>run.textRun?.content.trim()).every(({textRun})=>{
+  const style=textRun.textStyle||{};
   const color=style.foregroundColor?.color?.rgbColor;
   return style.bold===true&&color?.red===1&&color.green===1&&color.blue===1;
  });
 }
 
-function structuredButtonParts(paragraphs,index){
+export function structuredButtonParts(paragraphs,index){
  const marker=paragraphs[index];
  if(!marker.flow)return [];
  const preceding=nonemptyContentBefore(marker);

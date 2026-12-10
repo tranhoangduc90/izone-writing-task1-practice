@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
-import { ctaParagraphsEndingAt } from './web-homework-docs.js';
+import { ctaParagraphsEndingAt, structuredButtonParts } from './web-homework-docs.js';
 
 const legacyAnchor = 'NHẤN VÀO ĐÂY ĐỂ CHẤM BÀI NGAY';
 const practiceAnchor = 'NHẤN VÀO ĐÂY ĐỂ LUYỆN TẬP READING';
@@ -27,7 +27,7 @@ function walkDocument(doc) {
         const runs = item.paragraph.elements || [];
         const raw = runs.map(run => run.textRun?.content || '').join('');
         const plain = runs.every(run => typeof run.textRun?.content === 'string');
-        paragraphs.push({ raw, text: raw.trim(), tabId, parents, runs, flow: plain ? flow : null });
+        paragraphs.push({ raw, text: raw.trim(), tabId, parents, runs, flow: plain ? flow : null, series:items, item });
         if (!plain) flow = {};
         continue;
       }
@@ -106,18 +106,33 @@ function linksFor(paragraphs, url) {
 }
 
 const normalizedCode = value => value?.text.normalize('NFKC').toLowerCase();
+const checkNowCode=/^67-(?:reading-0[1-6]|listening-0[1-5])$/;
+function codedButton(paragraphs,marker){
+  const nonempty=paragraphs.filter(p=>p.text.trim());
+  return structuredButtonParts(nonempty,nonempty.indexOf(marker))
+    .map(part=>nonempty.find(p=>p.item===part.item));
+}
 
 function planOldLinks(paragraphs, event) {
   const candidates = [], registrations = [], links = [], errors = [];
   const counts = new Map();
+  for (const marker of paragraphs) {
+    const code=normalizedCode(marker);
+    if(checkNowCode.test(code))counts.set(code,(counts.get(code)??0)+1);
+  }
   for (const [index, cta] of paragraphs.entries()) {
     const label = ctaParagraphsEndingAt(paragraphs, index, legacyAnchor);
     if (!label.length) continue;
     const next = paragraphs[index + 1];
     const code = normalizedCode(next);
-    const valid = /^67-(?:reading-0[1-6]|listening-0[1-5])$/.test(code || '') && next.tabId === cta.tabId;
+    const valid = checkNowCode.test(code || '') && next.tabId === cta.tabId;
     candidates.push({ label, code, valid, tabId: cta.tabId });
-    if (valid) counts.set(code, (counts.get(code) ?? 0) + 1);
+  }
+  for (const marker of paragraphs) {
+    const code=normalizedCode(marker);
+    if(!counts.has(code)||candidates.some(card=>card.valid&&card.code===code))continue;
+    const label=codedButton(paragraphs,marker);
+    if(label.length)candidates.push({label,code,valid:true,tabId:marker.tabId});
   }
   for (const [index, card] of candidates.entries()) {
     const {label,code,valid,tabId}=card, position=index+1;
@@ -146,8 +161,10 @@ function planOldLinks(paragraphs, event) {
 function planPracticeLink(paragraphs, event, proof, code) {
   const matches = paragraphs.map((p, index) => normalizedCode(p) === code ? index : -1).filter(index => index >= 0);
   requireLegacy(matches.length === 1, 'READING9_CTA_CODE_DUPLICATE');
-  const codeParagraph = paragraphs[matches[0]], target = paragraphs[matches[0] - 1];
-  const label = ctaParagraphsEndingAt(paragraphs, matches[0] - 1, practiceAnchor);
+  const codeParagraph = paragraphs[matches[0]];
+  const shaped=codedButton(paragraphs,codeParagraph);
+  const label = shaped.length?shaped:ctaParagraphsEndingAt(paragraphs,matches[0]-1,practiceAnchor);
+  const target=label.at(-1);
   requireLegacy(target && target.tabId === codeParagraph.tabId && label.length, 'READING9_CTA_PAIR_INVALID');
   const codeParent = codeParagraph.parents.at(-1), targetParent = target.parents.at(-1);
   if (codeParent || targetParent) {

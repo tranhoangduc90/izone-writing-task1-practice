@@ -1,3 +1,4 @@
+import {Q51_GUIDED_SUFFIX} from './writing-practice01-guided-check.mjs';
 import {createHash} from 'node:crypto';
 
 const hash=value=>createHash('sha256').update(value).digest('hex');
@@ -79,7 +80,18 @@ export async function auditChange(tx,before,after,now,saveRequestId){
       await event(`${job.jobRef}:claim:${job.tries}`,'processing_started',job,{attemptRef:attempt.ref});
     }
     if(old?.status!==job.status&&old){
-      await event(`${job.jobRef}:state:${job.tries}:${job.status}`,'job_'+job.status,job,{error:job.error??null});
+      const details={error:job.error??null};
+      if(job.promptVersion?.endsWith(Q51_GUIDED_SUFFIX)){
+        details.promptVersion=job.promptVersion;
+        details.elapsedMs=Math.max(0,now-job.createdAt);
+        const result=job.section?after.steps[job.section]?.history?.at(-1):null;
+        if(job.status==='completed'&&result?.jobRef===job.jobRef){
+          details.resultStatus=result.status;
+          if(result.reasonCode)details.reasonCode=result.reasonCode;
+          if(result.focusField)details.focusField=result.focusField;
+        }
+      }
+      await event(`${job.jobRef}:state:${job.tries}:${job.status}`,'job_'+job.status,job,details);
       if(job.status!=='leased'&&job.tries>0)await tx.query('UPDATE handout67.grading_attempt SET status=$3,error_code=$4,finished_at=$5::timestamptz WHERE job_ref=$1 AND attempt_index=$2',[job.jobRef,job.tries,job.status,job.error??null,iso(now)]);
     }
     if(terminal(job.status)&&!terminal(old?.status)){

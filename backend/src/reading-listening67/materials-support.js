@@ -84,7 +84,10 @@ export function createMaterialsSupport({
       } finally {
         clearTimeout(timer);
       }
-      log({event: 'materials_support_resolved', assignmentCode: MATERIALS_CODE, version, outcome, policy: test});
+      log({
+        event: 'materials_support_resolved', assignmentCode: MATERIALS_CODE, version, outcome,
+        ...(test === latestCompleteK67Policy ? {policy: test} : {}),
+      });
       if (outcome === 'needs_support') {
         return showEntryIntro(authority.classId) ? {...bundle, entryIntro: true} : bundle;
       }

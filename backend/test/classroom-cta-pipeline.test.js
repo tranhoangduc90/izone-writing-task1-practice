@@ -598,7 +598,7 @@ test('Listening CTA holds distinct reasons in the native receipt without leaking
       assert.match(sourceTag, /^[a-f0-9]{20}$/);
       assert.deepEqual(recorded, {
         stage: 'product', code: 'DOC_IDENTITY_MISMATCH', product: 'listening_practice',
-        httpStatus: 409, requestId, reason, step, fields: ['documentId'],
+        httpStatus: 409, requestId, reason, step, fields: ['documentId'], attemptNo: 1,
       });
       assert.ok(h.events.some(event => event.failureDetail?.reason === reason && event.executionId === job.executionId));
     });

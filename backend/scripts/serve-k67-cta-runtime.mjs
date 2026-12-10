@@ -28,7 +28,9 @@ import { createSharedTeacherVerifier } from '../src/teacher-sso/consumer.js';
 if (!process.env.K67_CTA_RUNTIME_CONFIG) throw Error('CTA_RUNTIME_CONFIG_MISSING');
 const config = JSON.parse(readFileSync(process.env.K67_CTA_RUNTIME_CONFIG, 'utf8'));
 const secret = path => readFileSync(path, 'utf8').trim();
-const log = event => console.log(JSON.stringify({ time: new Date().toISOString(), ...event }));
+const releaseRevision = process.env.K67_CTA_RUNTIME_REVISION;
+const runtimeVersion = /^[a-f0-9]{40}$/.test(releaseRevision || '') ? releaseRevision : undefined;
+const log = event => console.log(JSON.stringify({ time: new Date().toISOString(), ...event, runtimeVersion }));
 const id = /^[1-9][0-9]{0,19}$/;
 if (!['127.0.0.1', '0.0.0.0'].includes(config.listenHost) || !Number.isInteger(config.listenPort)
   || config.listenPort < 1024 || config.listenPort > 65535 || !Number.isInteger(config.portal.databaseId)
@@ -235,7 +237,7 @@ const scanAutomatic = runAutomatic && (input => quotaContext.run(true, () => run
 const workSignal = createK67CtaWorkSignal();
 
 const { runtime, manualDocuments, ready } = createK67CtaStack({
-  pool, getPortal, getMappings, classroomGet, classroomFallbackGet, docs, verifyCopy, speakingApi, log,
+  pool, runtimeVersion, getPortal, getMappings, classroomGet, classroomFallbackGet, docs, verifyCopy, speakingApi, log,
   autoEnroll: config.autoEnroll === true, scanAutomatic, speakingInventory: speakingAdapter,
   onWorkAvailable: workSignal.notify,
   writingConfiguration: writingPool ? {

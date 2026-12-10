@@ -62,19 +62,63 @@ test('Google Retry-After keeps Classroom idle after a scanner restart and leaves
   assert.equal((await restarted.tickAutomatic()).status, 'done');
   assert.equal((await makeRuntime().tickAutomatic()).status, 'already_run');
   assert.equal(requests, 2);
-  const slotStore = createK67NativeStore({pool});
+  const runtimeVersion = 'a'.repeat(40);
+  const slotStore = createK67NativeStore({pool,runtimeVersion});
   const failure = {stage:'automatic_classroom_copy',code:'CTA_AUTOMATIC_DEPENDENCY_TIMEOUT',
     courseId:'100',courseWorkId:'200',product:'listening_practice',assignmentCode:'67-practice-fixture',
     sourceTag:'a'.repeat(24),reason:'CTA_DOC_READ_TIMEOUT',requestId:'01234567-89ab-cdef-abcd-0123456789ab'};
   const slot = new Date(Math.floor(now/60_000)*60_000+60_000);
   await slotStore.withAutomaticSlot(slot,async()=>({status:'partial',failureDetails:[
-    {...failure,documentId:'private-doc',rawResponse:'private'},
+    {...failure,runtimeVersion:'b'.repeat(40),documentId:'private-doc',rawResponse:'private'},
   ]}));
   const read = await db.query('SELECT failure_details FROM reading_listening67.cta_automatic_slot WHERE slot_at=$1',[slot]);
-  assert.deepEqual(read.rows[0].failure_details,[{...failure,step:'read_source'}]);
+  assert.deepEqual(read.rows[0].failure_details,[{...failure,step:'read_source',runtimeVersion}]);
   assert.deepEqual(await createK67NativeStore({pool}).withAutomaticSlot(slot,()=>assert.fail('slot must not replay')),
     {status:'already_run'});
 
+});
+
+
+test('native failures keep the running revision and the attempt of the claimed dispatch', async t => {
+  const db = new PGlite();
+  t.after(() => db.close());
+  const runtimeVersion = 'a'.repeat(40);
+  const dispatch = '11111111-1111-4111-8111-111111111111';
+  const staleDispatch = '22222222-2222-4222-8222-222222222222';
+  await db.exec(`CREATE SCHEMA reading_listening67;
+    CREATE TABLE reading_listening67.cta_native_owner (course_id text, class_code text, owner text, epoch int);
+    CREATE TABLE reading_listening67.source_document (
+      source_id int, document_id text, course_id text, coursework_id text, submission_id text, student_id text,
+      class_code text, homework_title text, source_version text, source_event_id text,
+      cta_dispatch_token uuid, cta_attempts int
+    );
+    CREATE TABLE reading_listening67.cta_native_job (
+      dispatch_token uuid, source_id int, run_id uuid, epoch int, state text, enqueued_at timestamptz,
+      lease_token uuid, lease_until timestamptz, finished_at timestamptz, error_code text, failure_detail jsonb
+    );
+    INSERT INTO reading_listening67.cta_native_owner VALUES ('100','QA','backend',1);
+    INSERT INTO reading_listening67.source_document VALUES
+      (1,'doc','100','200','300','400','QA','fixture','v1','source','${dispatch}',3);
+    INSERT INTO reading_listening67.cta_native_job (dispatch_token,source_id,run_id,epoch,state,enqueued_at) VALUES
+      ('${dispatch}',1,'${dispatch}',1,'queued',now()-interval '1 minute'),
+      ('${staleDispatch}',1,'${staleDispatch}',1,'queued',now());`);
+  const store = createK67NativeStore({ pool: db, runtimeVersion });
+
+  const first = await store.claim();
+  assert.equal(first.dispatchToken, dispatch);
+  assert.equal(first.attemptNo, 3);
+  const reason = { state: 'error', errorCode: 'CTA_DOES_NOT_MATCH', failureDetail: { step: 'verify_binding' } };
+  await store.settle(first, reason);
+
+  const stale = await store.claim();
+  assert.equal(stale.dispatchToken, staleDispatch);
+  assert.equal(stale.attemptNo, undefined);
+  await store.settle(stale, reason);
+  const { rows } = await db.query('SELECT failure_detail FROM reading_listening67.cta_native_job ORDER BY enqueued_at');
+  assert.deepEqual(rows.map(row => row.failure_detail), [
+    { step: 'verify_binding', runtimeVersion, attemptNo: 3 },
+    { step: 'verify_binding', runtimeVersion },
+  ]);
 });
 
 test('Google Retry-After accepts an HTTP date and discards an invalid header', async () => {

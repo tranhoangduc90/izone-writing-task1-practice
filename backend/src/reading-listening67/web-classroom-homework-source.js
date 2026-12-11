@@ -26,7 +26,10 @@ export function classroomHomeworkScope(courseId, courseWorkId, googleUserId) {
 
 export function createClassroomHomeworkSource({auth, docs, locate, metadata, authority,
   allowReadOnlyCopy = false, fetcher = fetch, submittedReopenCourseIds = [], submittedOwnerEmails = []}) {
-  if (!Array.isArray(submittedReopenCourseIds) || submittedReopenCourseIds.some(id => typeof id !== 'string' || !decimalId.test(id)))
+  const allRegisteredCourses = Array.isArray(submittedReopenCourseIds) &&
+    submittedReopenCourseIds.length === 1 && submittedReopenCourseIds[0] === '*';
+  if (!Array.isArray(submittedReopenCourseIds) || !allRegisteredCourses &&
+      submittedReopenCourseIds.some(id => typeof id !== 'string' || !decimalId.test(id)))
     throw Error('CLASSROOM_HOMEWORK_SUBMITTED_SCOPES_INVALID');
   if (typeof authority?.course !== 'function' || typeof authority?.learner !== 'function')
     throw Error('CLASSROOM_HOMEWORK_MAPPING_AUTHORITY_REQUIRED');
@@ -147,7 +150,8 @@ export function createClassroomHomeworkSource({auth, docs, locate, metadata, aut
       fail('DOCUMENT_OWNER_MISMATCH', 403);
 
     const courseUrl = 'https://classroom.googleapis.com/v1/courses/' + courseId;
-    const checkSubmitted = Boolean(previous && readIssuedLink && submittedReopenCourseIds.includes(courseId));
+    const checkSubmitted = Boolean(previous && readIssuedLink &&
+      (allRegisteredCourses || submittedReopenCourseIds.includes(courseId)));
     const courseFields = new URLSearchParams({fields: checkSubmitted?'id,name,courseState,ownerId':'id,name,courseState'});
     const rosterFields = new URLSearchParams({fields: 'courseId,userId,profile(id,name(fullName),emailAddress)'});
     const [source, course, student, file] = await Promise.all([

@@ -155,7 +155,7 @@ for (const mapped of [false,true]) {
       await db.exec(sql);
     }
     await db.exec(await readFile(new URL('../ops/reading-listening67/classroom-homework.sql',import.meta.url),'utf8'));
-    const docs=memoryDocs(code),f=classroom(docs,mapped,{submittedReopenCourseIds:[ids.course]});
+    const docs=memoryDocs(code),f=classroom(docs,mapped,{submittedReopenCourseIds:['*']});
     const claims=new Map();
     const native=createClassroomHomework({db,source:f.source,metadata,verifyGoogle:async key=>{
       if(!claims.has(key))throw Error('invalid token');return claims.get(key);

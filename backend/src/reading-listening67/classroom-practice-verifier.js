@@ -49,7 +49,7 @@ export function createPracticeVerifier({products,readers,log=()=>{}}){
       throw Error('CTA_PRACTICE_VERIFY_UNAVAILABLE');
     }catch(error){
       const code=/^[A-Z0-9_]{1,100}$/.test(error.code||'')?error.code:'CTA_PRACTICE_VERIFY_UNAVAILABLE';
-      const sourceDenied=/^(?:CTA_PRACTICE_(?:COPY_|CODE_|SOURCE_CHANGED|TEMPLATE_INVALID|ERP_REVIEW)|CTA_CLASSROOM_GET_40[34]|CTA_TEMPLATE_HTTP_404)/.test(code);
+      const sourceDenied=/^(?:CTA_PRACTICE_(?:COPY_|CODE_|SUBMITTED_|SOURCE_CHANGED|TEMPLATE_INVALID|ERP_REVIEW)|CTA_CLASSROOM_GET_40[34]|CTA_TEMPLATE_HTTP_404)/.test(code);
       log({stage:'practice_verify',product,courseId:input.target.courseId,courseWorkId:input.target.courseWorkId,errorCode:code});
       return send(sourceDenied?403:503,{ok:false,error:code});
     }

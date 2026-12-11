@@ -85,7 +85,7 @@ export function createGoogleDocsReadOnlyAuth({ file, account, fetchIdentity = fe
 export function createClassroomReadOnlyClient({ file, account, verifyFallbackScopes = false, fetcher = fetch, fetchIdentity = fetch, onRequest = () => {} }) {
   let grant;
   return async (path, params) => {
-    if (!/^courses(?:\/[0-9]+(?:\/students\/[0-9]+|\/teachers\/me|\/courseWork(?:\/[0-9]+(?:\/studentSubmissions(?:\/[A-Za-z0-9_-]{1,200})?)?)?)?)?$/.test(path)) {
+    if (!/^courses(?:\/[0-9]+(?:\/students\/[0-9]+|\/teachers\/(?:me|[1-9][0-9]{0,39})|\/courseWork(?:\/[0-9]+(?:\/studentSubmissions(?:\/[A-Za-z0-9_-]{1,200})?)?)?)?)?$/.test(path)) {
       throw Object.assign(Error('CTA_CLASSROOM_PATH_INVALID'), { code: 'CTA_CLASSROOM_PATH_INVALID' });
     }
     for (let attempt = 0; attempt < 3; attempt++) {

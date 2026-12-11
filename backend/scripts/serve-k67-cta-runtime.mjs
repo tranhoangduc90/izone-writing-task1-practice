@@ -166,11 +166,11 @@ for (const [name,settings,request] of [
 }
 
 function createTemplateReader(authorization, documentClient, fetcher) {
-  async function file(id) {
+  async function drive(id, suffix, fields) {
     if (!/^[A-Za-z0-9_-]{20,200}$/.test(id)) throw Error('CTA_TEMPLATE_ID_INVALID');
     const credential = await authorization.getAccessToken();
-    const uri = 'https://www.googleapis.com/drive/v3/files/' + encodeURIComponent(id)
-      + '?fields=id,mimeType,trashed,owners(emailAddress)&supportsAllDrives=true';
+    const uri = 'https://www.googleapis.com/drive/v3/files/' + encodeURIComponent(id) + suffix + '?'
+      + new URLSearchParams({...fields,supportsAllDrives:'true'});
     const response = await fetcher(uri, {
       headers: { authorization: 'Bearer ' + credential.token }, signal: AbortSignal.timeout(5000),
     });
@@ -179,13 +179,31 @@ function createTemplateReader(authorization, documentClient, fetcher) {
       throw Object.assign(Error(code), { code, status: response.status,
         retryAfter: response.headers.get('Retry-After') });
     }
-    const metadata = await response.json();
+    return response.json();
+  }
+  async function file(id) {
+    const metadata = await drive(id,'',{fields:'id,mimeType,trashed,owners(emailAddress)'});
     if (metadata.id !== id || metadata.trashed === true)
       throw Object.assign(Error('CTA_DOC_IDENTITY_MISMATCH'), { code: 'CTA_DOC_IDENTITY_MISMATCH' });
     return metadata;
   }
   return {
     file,
+    async learnerCanRead(id,email) {
+      let pageToken;
+      for(let page=0;page<5;page++){
+        const result=await drive(id,'/permissions',{
+          fields:'nextPageToken,permissions(type,role,emailAddress,deleted,pendingOwner,expirationTime)',
+          pageSize:'100',...(pageToken?{pageToken}:{}),
+        });
+        if(result.permissions?.some(permission=>permission.type==='user'&&['reader','commenter','writer'].includes(permission.role)&&
+          permission.emailAddress?.toLowerCase()===email&&!permission.deleted&&!permission.pendingOwner&&
+          (!permission.expirationTime||Date.parse(permission.expirationTime)>Date.now())))return true;
+        if(!result.nextPageToken||result.nextPageToken===pageToken)return false;
+        pageToken=result.nextPageToken;
+      }
+      return false;
+    },
     async read(id) {
       const metadata = await file(id);
       return metadata.mimeType === 'application/vnd.google-apps.document' ? documentClient.read(id,{publishedOnly:true}) : null;
@@ -222,7 +240,8 @@ for(const [name,settings,request] of [
   if(settings?.enabled!==true&&!canVerify)continue;
   if(settings?.enabled===true&&settings.readOnly===false&&!canVerify)throw Error('CTA_PRACTICE_VERIFY_CONFIG_INVALID');
   const adapter=createPracticeCtaInventoryAdapter({...settings,name,request,docs:templateDocs,fallbackDocs:fallbackTemplateDocs,sharedWriter:practiceWriter,
-    authorizeSource:canVerify?authorizePracticeSource:undefined,lockDocument:lockPracticeDoc,releaseObservations:practiceReleaseObservation});
+    authorizeSource:canVerify?authorizePracticeSource:undefined,lockDocument:lockPracticeDoc,releaseObservations:practiceReleaseObservation,
+    submittedOwnerEmails:Object.values(docsAccountEmails)});
   if(settings.enabled===true)autoAdapters.push(adapter);
   if(canVerify)practiceProducts[name]={key:secret(settings.verifyKeyFile),adapter};
 }

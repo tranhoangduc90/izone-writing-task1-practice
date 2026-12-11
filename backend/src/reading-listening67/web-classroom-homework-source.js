@@ -212,7 +212,7 @@ export function createClassroomHomeworkSource({auth, docs, locate, metadata, aut
     if (previous && Object.entries(target).some(([key, value]) => previous[key] !== value)) fail('DOC_TARGET_CHANGED');
     return {target, scope: {...scope, code: metadata.code, version: metadata.version},
       ...(requireIssuedLink&&learner.state==='mapped'?{erpSelection:{classId:learner.classId,studentRef:learner.studentRef,
-        classCode:learner.classCode,name:learner.name||student.profile.name.fullName}}:{}),
+        classCode:learner.classCode,name:student.profile.name.fullName}}:{}),
       student: {ownerId: scope.ownerId, courseId: scope.courseId, erpId: null,
         name: student.profile.name.fullName, className: course.name}};
   }

@@ -30,7 +30,7 @@ export function createClassroomMappingAuthority({pool, errorCode = 'CTA_CLASSROO
 
     // Uniqueness is checked again in this snapshot, before reading the approved learner.
     const rows = await query(
-      'SELECT m.public_id AS student_ref,c.erp_class_name_snapshot AS class_code,m.erp_student_name_snapshot AS student_name '+
+      'SELECT m.public_id AS student_ref,c.erp_class_name_snapshot AS class_code '+
       'FROM mapping.classroom_course_mapping c JOIN mapping.student_mapping_review m '+
       'ON m.erp_course_class_id=c.erp_course_class_id AND m.classroom_course_id=c.classroom_course_id '+
       'JOIN mapping.student_identity_mapping i ON i.erp_student_contact_id=m.erp_student_contact_id '+
@@ -47,8 +47,7 @@ export function createClassroomMappingAuthority({pool, errorCode = 'CTA_CLASSROO
       "AND e.source_state='active' AND lower(trim(e.registration_status))='on_going') LIMIT 2",
       [courseId,selected.classId,googleUserId,email,'approved']);
     if (rows.length!==1 || !rows[0].student_ref || !rows[0].class_code?.trim()) return {state:'review'};
-    return {state:'mapped',classId:selected.classId,classCode:rows[0].class_code,studentRef:rows[0].student_ref,
-      ...(rows[0].student_name?.trim()?{name:rows[0].student_name.trim()}:{})};
+    return {state:'mapped',classId:selected.classId,classCode:rows[0].class_code,studentRef:rows[0].student_ref};
   }
 
   async function ready() {

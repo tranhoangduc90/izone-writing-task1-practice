@@ -96,3 +96,30 @@ test('Lesson 6 teacher view follows live completion and requires the right lesso
   room.students=[];
   assert.equal((await read(ref)).status,403);
 });
+
+test('Shopping Ideas teacher reads an approved Classroom alias only within the matching K67 roster',async ()=>{
+  const session={ref:'fixture-ref',activity:'lesson4',outlineOnly:true,classRef:'classroom-12345',studentRef:'student-a',
+    writingEntry:{assignmentId:'hw-classroom-writing-lesson4-12345-54321',contentVersion:1},
+    practice:{status:'accepted'},responses:{},steps:{
+      body1_topic:{status:'passed',history:[{status:'passed',jobRef:'check-one'}]},
+      body2_topic:{status:'passed',history:[{status:'passed',jobRef:'check-two'}]},
+    }};
+  const room={classRef:'IC2376',classroomCourseId:'12345',students:[{studentRef:'student-a',displayName:'Học viên A'}]};
+  const account={email:'teacher@example.test',subject:'verified',classes:[],lessonClasses:{lesson4:['IC2376']}};
+  const teacher=createTeacher({store:{read:async()=>session},registry:()=>({teachers:[account]}),
+    classroomLesson4Roster:()=>[room],secret:'x'.repeat(32)});
+  const actor=teacher.fromVerifiedIdentity({email:account.email,sub:account.subject,emailVerified:true});
+  const read=()=>teacher.homeworkOutline(actor,session.ref,'lesson4');
+  const result=await read();
+  assert.deepEqual([result.classRef,result.displayName,result.passed],['IC2376','Học viên A',2]);
+  await assert.rejects(teacher.homeworkOutline({...actor,lessonClasses:{lesson4:['IC2363']}},session.ref,'lesson4'),
+    {message:'TEACHER_FORBIDDEN'});
+  room.classroomCourseId='54321';
+  await assert.rejects(read(),{message:'TEACHER_FORBIDDEN'});
+  room.classroomCourseId='12345';
+  session.writingEntry.assignmentId='hw-classroom-writing-lesson4-23456-54321';
+  await assert.rejects(read(),{message:'TEACHER_FORBIDDEN'});
+  session.writingEntry.assignmentId='hw-classroom-writing-lesson4-12345-54321';
+  room.students=[];
+  await assert.rejects(read(),{message:'TEACHER_FORBIDDEN'});
+});

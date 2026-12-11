@@ -9,7 +9,7 @@ import {teacherRole,hasTeacherClass} from './teacher-registry.mjs';
 
 // Nhận danh tính Google đã xác minh và quyền lớp riêng; chỉ đọc/ghi bảng Handout67.
 // Token giảng viên có secret riêng. Không trả job/prompt/lease/capability cho dashboard.
-export function createTeacher({db,store,roster,registry,secret,verifyGoogleToken,clock=Date.now,lessons={lesson5:LEGACY_LESSON5}}) {
+export function createTeacher({db,store,roster,registry,secret,verifyGoogleToken,classroomLesson4Roster,clock=Date.now,lessons={lesson5:LEGACY_LESSON5}}) {
   if(typeof secret!=='string'||secret.length<32)fail('TEACHER_CONFIG_INVALID');
   const sign=value=>createHmac('sha256',secret).update(value).digest('base64url');
   function account(email,sub){
@@ -27,13 +27,24 @@ export function createTeacher({db,store,roster,registry,secret,verifyGoogleToken
     if(!row)fail('CLASS_NOT_OPEN',404);
     return row;
   }
-  async function authorizedSession(actor,ref,matches=()=>true){
+  async function classroomLesson4Room(actor, session){
+    const courseId=/^classroom-([1-9][0-9]{0,17})$/.exec(session.classRef)?.[1];
+    const entry=session.writingEntry;
+    const coursework=/^hw-classroom-writing-lesson4-([1-9][0-9]{0,17})-[1-9][0-9]{0,17}$/.exec(entry?.assignmentId)?.[1];
+    if(!courseId||coursework!==courseId||!Number.isSafeInteger(entry.contentVersion)||entry.contentVersion<1)
+      fail('TEACHER_FORBIDDEN',403);
+    const room=(await classroomLesson4Roster()).find(row=>row.classroomCourseId===courseId);
+    if(!room||!hasTeacherClass(actor,room.classRef,'lesson4'))fail('TEACHER_FORBIDDEN',403);
+    return room;
+  }
+  async function authorizedSession(actor,ref,matches=()=>true,lesson4Outline=false){
     const s=await store.read(ref);if(!s)fail('SESSION_NOT_FOUND',404);
     if(!matches(s))fail('SESSION_NOT_FOUND',404);
-    const row=await context(actor,s.classRef,s.activity);
+    const row=lesson4Outline&&s.activity==='lesson4'&&classroomLesson4Roster&&s.classRef.startsWith('classroom-')
+      ?await classroomLesson4Room(actor,s):await context(actor,s.classRef,s.activity);
     const student=row.students.find(x=>x.studentRef===s.studentRef);
     if(!student)fail('TEACHER_FORBIDDEN',403);
-    return {s,student};
+    return {s,student,classRef:row.classRef};
   }
   const sessionFor=async(actor,ref)=>(await authorizedSession(actor,ref)).s;
   const publicSession=s=>withBodies(s,{ref:s.ref,activity:s.activity,...(s.outlineOnly?{outlineOnly:true}:{}),...(s.handoutMode?{handoutMode:s.handoutMode,bodyProgress:s.bodyProgress,...(s.preparationMode?{preparationMode:s.preparationMode,...preparationContext(s)}:{})}:{}),workflowMode:s.workflowMode||GUIDED,workflowVersion:s.workflowVersion||1,body:s.body||2,classRef:s.classRef,studentRef:s.studentRef,version:s.version,responses:s.responses,steps:s.steps,vocabulary:s.vocabulary,idea2Open:s.idea2Open,teacherComments:publicTeacherComments(s),commentThreads:publicThreads(s),commentVersion:s.commentVersion||0,...(s.lesson5IdeaSource?{lesson5IdeaSource:s.lesson5IdeaSource}:{}),dashboard:dashboardProjection(s,clock()),processing:dashboardProjection(s,clock()).processing});
@@ -72,10 +83,10 @@ export function createTeacher({db,store,roster,registry,secret,verifyGoogleToken
     async detail(actor,ref){return publicSession(await sessionFor(actor,ref));},
     async homeworkOutline(actor,ref,activity){
       const lesson6=activity==='lesson6';
-      const {s,student}=await authorizedSession(actor,ref,s=>lesson6
+      const {s,student,classRef}=await authorizedSession(actor,ref,s=>lesson6
         ? isLesson6Outline(s)&&/^hw-k67-writing-lesson6-\d+$/.test(s.writingEntry?.assignmentId||'')&&
           Number.isSafeInteger(s.writingEntry.contentVersion)&&s.writingEntry.contentVersion>0
-        : isTwoQuestionOutline(s)&&Boolean(s.writingEntry));
+        : s.activity==='lesson4'&&isTwoQuestionOutline(s)&&Boolean(s.writingEntry),!lesson6);
       const progress=lesson6?lesson6Progress(s,lessonFor(activity).sharePolicy):null;
       if(lesson6&&!progress.accepted)fail('SESSION_NOT_FOUND',404);
       const bodies=(progress?.bodies||[1,2].map(body=>lesson4BodyProgress(s,body))).map(({body,passed,status})=>{
@@ -86,7 +97,7 @@ export function createTeacher({db,store,roster,registry,secret,verifyGoogleToken
           feedback:feedbackMatches?result.feedback||'':'',
           feedbackFromEarlierVersion:Boolean(result?.feedback&&!feedbackMatches)};
       });
-      return {ref:s.ref,classRef:s.classRef,displayName:student.displayName,passed:bodies.filter(body=>body.passed).length,bodies,
+      return {ref:s.ref,classRef,displayName:student.displayName,passed:bodies.filter(body=>body.passed).length,bodies,
         ...(lesson6?{activity,stance:Object.hasOwn(LESSON6_STANCES,s.responses.stance)?s.responses.stance:null,
           completed:progress.completed,relation:progress.relation,
           missingDimensions:progress.relation==='coverage'?lesson6CoverageMissing([s.steps.body1_topic,s.steps.body2_topic]):[]}:{} )};

@@ -3,11 +3,13 @@ BEGIN READ ONLY;
 SET LOCAL ROLE mapping_app;
 SET LOCAL statement_timeout = '12s';
 WITH classes AS (
-  SELECT scope.class_id, scope.class_code, scope.membership_observed_at
+  SELECT scope.class_id, scope.class_code, scope.membership_observed_at,
+         CASE WHEN count(*)=1 THEN min(class_map.classroom_course_id::text) END AS classroom_course_id
   FROM mapping.course67_matching_scope scope
   JOIN mapping.classroom_course_mapping class_map
     ON class_map.erp_course_class_id = scope.class_id AND class_map.status = 'approved'
   WHERE scope.active
+  GROUP BY scope.class_id, scope.class_code, scope.membership_observed_at
 ), students AS (
   SELECT DISTINCT c.class_code, student.public_id::text AS student_ref,
          student.erp_student_name_snapshot AS display_name
@@ -37,6 +39,7 @@ SELECT json_build_object(
   'observedAt', (SELECT min(membership_observed_at) FROM classes),
   'classes', coalesce((SELECT json_agg(json_build_object(
     'classRef', c.class_code, 'className', c.class_code,
+    'classroomCourseId', c.classroom_course_id,
     'students', coalesce((SELECT json_agg(json_build_object(
       'studentRef', s.student_ref, 'displayName', s.display_name) ORDER BY s.display_name, s.student_ref)
       FROM students s WHERE s.class_code = c.class_code), '[]'::json)) ORDER BY c.class_code) FROM classes c), '[]'::json),

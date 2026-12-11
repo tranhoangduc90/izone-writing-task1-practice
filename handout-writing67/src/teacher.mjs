@@ -9,7 +9,7 @@ import {teacherRole,hasTeacherClass} from './teacher-registry.mjs';
 
 // Nhận danh tính Google đã xác minh và quyền lớp riêng; chỉ đọc/ghi bảng Handout67.
 // Token giảng viên có secret riêng. Không trả job/prompt/lease/capability cho dashboard.
-export function createTeacher({db,store,roster,registry,secret,verifyGoogleToken,classroomLesson4Roster,clock=Date.now,lessons={lesson5:LEGACY_LESSON5}}) {
+export function createTeacher({db,store,roster,registry,secret,verifyGoogleToken,classroomLesson4Roster,classroomLesson6Roster,clock=Date.now,lessons={lesson5:LEGACY_LESSON5}}) {
   if(typeof secret!=='string'||secret.length<32)fail('TEACHER_CONFIG_INVALID');
   const sign=value=>createHmac('sha256',secret).update(value).digest('base64url');
   function account(email,sub){
@@ -27,21 +27,27 @@ export function createTeacher({db,store,roster,registry,secret,verifyGoogleToken
     if(!row)fail('CLASS_NOT_OPEN',404);
     return row;
   }
-  async function classroomLesson4Room(actor, session){
+  const classroomOutlineRosters={lesson4:classroomLesson4Roster,lesson6:classroomLesson6Roster};
+  function classroomOutlineCourse(session){
     const courseId=/^classroom-([1-9][0-9]{0,17})$/.exec(session.classRef)?.[1];
     const entry=session.writingEntry;
-    const coursework=/^hw-classroom-writing-lesson4-([1-9][0-9]{0,17})-[1-9][0-9]{0,17}$/.exec(entry?.assignmentId)?.[1];
-    if(!courseId||coursework!==courseId||!Number.isSafeInteger(entry.contentVersion)||entry.contentVersion<1)
-      fail('TEACHER_FORBIDDEN',403);
-    const room=(await classroomLesson4Roster()).find(row=>row.classroomCourseId===courseId);
-    if(!room||!hasTeacherClass(actor,room.classRef,'lesson4'))fail('TEACHER_FORBIDDEN',403);
+    const assignment=/^hw-classroom-writing-(lesson[46])-([1-9][0-9]{0,17})-[1-9][0-9]{0,17}$/.exec(entry?.assignmentId);
+    return courseId&&assignment?.[1]===session.activity&&assignment[2]===courseId&&
+      Number.isSafeInteger(entry.contentVersion)&&entry.contentVersion>0?courseId:null;
+  }
+  async function classroomOutlineRoom(actor,session,loadRoster){
+    const courseId=classroomOutlineCourse(session);
+    if(!courseId)fail('TEACHER_FORBIDDEN',403);
+    const room=(await loadRoster()).find(row=>row.classroomCourseId===courseId);
+    if(!room||!hasTeacherClass(actor,room.classRef,session.activity))fail('TEACHER_FORBIDDEN',403);
     return room;
   }
-  async function authorizedSession(actor,ref,matches=()=>true,lesson4Outline=false){
+  async function authorizedSession(actor,ref,matches=()=>true,outlineActivity=null){
     const s=await store.read(ref);if(!s)fail('SESSION_NOT_FOUND',404);
     if(!matches(s))fail('SESSION_NOT_FOUND',404);
-    const row=lesson4Outline&&s.activity==='lesson4'&&classroomLesson4Roster&&s.classRef.startsWith('classroom-')
-      ?await classroomLesson4Room(actor,s):await context(actor,s.classRef,s.activity);
+    const loadRoster=classroomOutlineRosters[outlineActivity];
+    const row=loadRoster&&s.activity===outlineActivity&&s.classRef.startsWith('classroom-')
+      ?await classroomOutlineRoom(actor,s,loadRoster):await context(actor,s.classRef,s.activity);
     const student=row.students.find(x=>x.studentRef===s.studentRef);
     if(!student)fail('TEACHER_FORBIDDEN',403);
     return {s,student,classRef:row.classRef};
@@ -84,9 +90,10 @@ export function createTeacher({db,store,roster,registry,secret,verifyGoogleToken
     async homeworkOutline(actor,ref,activity){
       const lesson6=activity==='lesson6';
       const {s,student,classRef}=await authorizedSession(actor,ref,s=>lesson6
-        ? isLesson6Outline(s)&&/^hw-k67-writing-lesson6-\d+$/.test(s.writingEntry?.assignmentId||'')&&
-          Number.isSafeInteger(s.writingEntry.contentVersion)&&s.writingEntry.contentVersion>0
-        : s.activity==='lesson4'&&isTwoQuestionOutline(s)&&Boolean(s.writingEntry),!lesson6);
+        ? isLesson6Outline(s)&&Number.isSafeInteger(s.writingEntry?.contentVersion)&&s.writingEntry.contentVersion>0&&
+          (s.classRef.startsWith('classroom-')?Boolean(classroomLesson6Roster&&classroomOutlineCourse(s)):
+            /^hw-k67-writing-lesson6-\d+$/.test(s.writingEntry.assignmentId))
+        : s.activity==='lesson4'&&isTwoQuestionOutline(s)&&Boolean(s.writingEntry),activity);
       const progress=lesson6?lesson6Progress(s,lessonFor(activity).sharePolicy):null;
       if(lesson6&&!progress.accepted)fail('SESSION_NOT_FOUND',404);
       const bodies=(progress?.bodies||[1,2].map(body=>lesson4BodyProgress(s,body))).map(({body,passed,status})=>{

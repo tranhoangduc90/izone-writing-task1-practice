@@ -123,3 +123,34 @@ test('Shopping Ideas teacher reads an approved Classroom alias only within the m
   room.students=[];
   await assert.rejects(read(),{message:'TEACHER_FORBIDDEN'});
 });
+
+test('Lesson 6 resolves a verified Classroom alias and keeps class and student authorization',async ()=>{
+  const ref='12345678-1234-4123-8123-123456789abc';
+  const session={ref,activity:'lesson6',classRef:'classroom-12345',studentRef:'student-a',
+    outlineOnly:true,handoutMode:'two-bodies-v1',jobs:[],
+    writingEntry:{assignmentId:'hw-classroom-writing-lesson6-12345-54321',contentVersion:1},
+    practice:{status:'accepted',policy:LESSON6_SHARE_POLICY},
+    responses:{stance:'agree',body1_topicSentence:'Ý một',body2_topicSentence:'Ý hai'},
+    steps:{body1_topic:{status:'passed',direction:'disagree',dimensions:['access','rapid'],
+      history:[{status:'passed',jobRef:'one'}]},
+    body2_topic:{status:'passed',direction:'agree',dimensions:['exchange','uncontrolled'],
+      history:[{status:'passed',jobRef:'two'}]}}};
+  const room={classRef:'IC2314',classroomCourseId:'12345',students:[{studentRef:'student-a',displayName:'Học viên A'}]};
+  const account={email:'teacher@example.test',subject:'subject-a',classes:[],lessonClasses:{lesson6:['IC2314']}};
+  const teacher=createTeacher({store:{read:async()=>session},registry:()=>({teachers:[account]}),
+    classroomLesson6Roster:()=>[room],secret:'x'.repeat(32),lessons:{lesson6:{sharePolicy:LESSON6_SHARE_POLICY}}});
+  const actor=teacher.fromVerifiedIdentity({email:account.email,sub:account.subject,emailVerified:true});
+  const read=()=>teacher.homeworkOutline(actor,ref,'lesson6');
+  const current=await read();
+  assert.deepEqual([current.classRef,current.displayName,current.passed,current.completed],['IC2314','Học viên A',2,true]);
+  await assert.rejects(teacher.homeworkOutline({...actor,lessonClasses:{lesson6:['IC2340']}},ref,'lesson6'),
+    {message:'TEACHER_FORBIDDEN'});
+  session.writingEntry.assignmentId='hw-classroom-writing-lesson6-23456-54321';
+  await assert.rejects(read(),{message:'SESSION_NOT_FOUND'});
+  session.writingEntry.assignmentId='hw-classroom-writing-lesson6-12345-54321';
+  room.classroomCourseId='54321';
+  await assert.rejects(read(),{message:'TEACHER_FORBIDDEN'});
+  room.classroomCourseId='12345';
+  room.students=[];
+  await assert.rejects(read(),{message:'TEACHER_FORBIDDEN'});
+});

@@ -614,3 +614,59 @@ test('automatic CTA records a template 404 before registration without leaking t
     stage:'automatic_classroom_assignment',code:'CTA_TEMPLATE_HTTP_404',courseId,courseWorkId,product,step:'read_template',
   })));
 });
+
+test('a verified practice link reopens after Classroom transfers ownership on turn-in',async()=>{
+  const f=fixture();
+  const ownerId='10111111111111', ownerEmail='teacher@example.test';
+  const version='fixture-v1', tabId='t.0', bindingId='00000000-0000-4000-8000-000000000010';
+  const coursePath='courses/'+courseId;
+  const document=f.state.docs.get(docId);
+  const readers=async(path,params)=>{
+    if(path===coursePath)return {id:courseId,courseState:'ACTIVE',ownerId};
+    if(path===coursePath+'/teachers/me')return {courseId,userId:ownerId};
+    if(path===coursePath+'/teachers/'+ownerId)return {courseId,userId:ownerId,profile:{id:ownerId,emailAddress:ownerEmail}};
+    const row=await f.get(path,params);
+    return path.endsWith('/students/'+googleUserId)
+      ?{...row,profile:{...row.profile,name:{fullName:'QA learner'}}}:row;
+  };
+  let readable=true;
+  const docs={...f.docs,learnerCanRead:async(id,email)=>id===docId&&email===person.profile.emailAddress&&readable};
+  const account={sub:googleUserId,email:person.profile.emailAddress};
+  f.state.copy.state='TURNED_IN';
+  f.state.fileOwner=ownerEmail;
+  for(const [index,[name,code]] of Object.entries(codes).entries()){
+    const entryUrl='https://example.test/'+name.replace('_','-')+'/?lesson='+code+'#classroom='+bindingId;
+    const cta=document.tabs[0].documentTab.body.content[index].table.tableRows[0].tableCells[0].content[0];
+    cta.paragraph.elements[0].textRun.textStyle={link:{url:entryUrl}};
+    const target={courseId,courseWorkId,code,version,templateDocumentId:templateId,googleUserId,submissionId,documentId:docId,tabId};
+    let verified=true;
+    const request=async(path,payload)=>{
+      assert.equal(path,'/api/admin/classroom-practice/copy');
+      assert.deepEqual(payload,{...target,checkOnly:true,observedUrl:entryUrl});
+      return {...target,ok:true,status:verified?'verified':'reserved',created:false,bindingId,entryUrl};
+    };
+    const options={name,docs,request,allowSubmittedReopen:true,
+      submittedOwnerEmails:[ownerEmail],authorizeSource:async()=>({state:'mapped'})};
+    const adapter=createPracticeCtaInventoryAdapter({...options,submittedReopenCourseIds:[courseId]});
+    const outOfScope=createPracticeCtaInventoryAdapter({...options,submittedReopenCourseIds:['12345']});
+    const issued={...target,verifiedEntry:true};
+    await assert.rejects(outOfScope.verifyCopy(issued,readers),{code:'CTA_PRACTICE_COPY_OWNER_CHANGED'});
+    await assert.rejects(adapter.verifyCopy(target,readers),{code:'CTA_PRACTICE_COPY_OWNER_CHANGED'});
+    assert.deepEqual(await adapter.verifyCopy({...issued,entryUrl},readers,account),{name:'QA learner'});
+    assert.deepEqual(await adapter.verifyCopy(issued,readers),{name:'QA learner'});
+    verified=false;
+    await assert.rejects(adapter.verifyCopy(issued,readers),{code:'CTA_PRACTICE_SUBMITTED_LINK_UNVERIFIED'});
+    verified=true;
+    readable=false;
+    await assert.rejects(adapter.verifyCopy(issued,readers),{code:'CTA_PRACTICE_SUBMITTED_LEARNER_ACCESS_MISSING'});
+    readable=true;
+    await assert.rejects(adapter.verifyCopy({...issued,entryUrl},readers,{...account,email:'other@example.test'}),
+      {code:'CTA_PRACTICE_COPY_OWNER_CHANGED'});
+    await assert.rejects(adapter.inspectCopy({doc_id:docId,classroom_course_id:courseId,coursework_id:courseWorkId,
+      submission_id:submissionId,student_id:googleUserId},code,{version,templateDocumentId:templateId},
+      {readClassroom:readers}),{code:'CTA_PRACTICE_COPY_OWNER_CHANGED'});
+    f.state.copy.state='RETURNED';
+    await assert.rejects(adapter.verifyCopy(issued,readers),{code:'CTA_PRACTICE_COPY_OWNER_CHANGED'});
+    f.state.copy.state='TURNED_IN';
+  }
+});

@@ -148,25 +148,32 @@ test('Classroom source pins the exact personal copy and eligibility to the live 
   await assert.rejects(f.source.attest(f.first),rejected('CLASSROOM_HOMEWORK_REQUIRES_ERP_REVIEW'));
 });
 
-for (const mapped of [false,true]) {
-  test('Native Homework preserves exact Coursework and checks the signed owner, '+(mapped?'with ERP':'without ERP'), async t => {
+for (const [product, lesson, mapped] of [
+  ['Reading', metadata, false],
+  ['Reading', metadata, true],
+  ['Listening', {...metadata,code:'67-listening-horton-castle'}, false],
+  ['Listening', {...metadata,code:'67-listening-horton-castle'}, true],
+]) {
+  test(product+' native Homework preserves exact Coursework and checks the signed owner, '+(mapped?'with ERP':'without ERP'), async t => {
+    const metadata=lesson,code=lesson.code,contract=product==='Listening'?DOC_CONTRACT:undefined;
+    const planWrite=(doc,binding,job)=>planReading67HomeworkWrite(doc,binding,job,contract);
     const db=new PGlite();t.after(()=>db.close());
     for(const name of ['web','homework']){
       const sql=await readFile(new URL('../../docs/migrations/2026-10-22-reading67-'+name+'.sql',import.meta.url),'utf8');
       await db.exec(sql);
     }
     await db.exec(await readFile(new URL('../ops/reading-listening67/classroom-homework.sql',import.meta.url),'utf8'));
-    const docs=memoryDocs(code),f=classroom(docs,mapped,{submittedReopenCourseIds:['*']});
+    const docs=memoryDocs(code,contract),f=classroom(docs,mapped,{lesson,contract,submittedReopenCourseIds:['*']});
     const claims=new Map();
     const native=createClassroomHomework({db,source:f.source,metadata,verifyGoogle:async key=>{
       if(!claims.has(key))throw Error('invalid token');return claims.get(key);
     }});
     const owner={verify:native.verify,resolve:(_scope,target)=>native.verify(target)};
-    const homework=createReading67Homework({db,metadata,owner,docs,classroomHomework:native,pageBase:'https://pages.example.test/reading/'});
+    const homework=createReading67Homework({db,metadata,owner,docs,classroomHomework:native,pageBase:'https://pages.example.test/homework/',planWrite});
     const acknowledge=async event=>{
       const {target,scope}=await native.bindCopy(event,homework.register);
       return waitForReading67Cta({scope,event,tabId:target.tabId,homework,metadata,docs,
-        planWrite:planReading67HomeworkWrite,waitMs:1500,sleep:()=>homework.once()});
+        planWrite,waitMs:1500,sleep:()=>homework.once()});
     };
     const api=express();
     const key='fixture-cta-admin-012345678901234567890123456789';
@@ -185,7 +192,7 @@ for (const mapped of [false,true]) {
       async draft(scope){assert.match(scope.courseId,/^classroom-/);return {revision:1,body:{answers:{}}};},
       async history(){return [];},async archives(){return [];},async firstCompleted(){return null;},
     };
-    api.use(createReading67WebRouter({content:{...metadata,title:'Reading Homework'},homework,classroomHomework:native,
+    api.use(createReading67WebRouter({content:{...metadata,title:product+' Homework'},homework,classroomHomework:native,
       identity:teacherIdentity,adminKey:key,registerClassroomCopy:acknowledge,
       authenticate:async()=>({ownerId:'legacy',courseId:'87',name:'Legacy'}),store:teacherStore,grader:{pins:{}}}));
     const client=request(api);

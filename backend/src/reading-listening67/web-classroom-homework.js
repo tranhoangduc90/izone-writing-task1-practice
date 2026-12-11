@@ -167,7 +167,7 @@ export function createClassroomHomework({db, source, metadata, verifyGoogle, rea
   }
 
   function canChooseName(target) {
-    return metadata.code==='67-reading-materials-beyond-concrete-matching-information-nen-cap-1' &&
+    return ['67-reading-materials-beyond-concrete-matching-information-nen-cap-1','67-listening-horton-castle'].includes(metadata.code) &&
       Boolean(target.authorityClassId && target.authorityStudentRef);
   }
 

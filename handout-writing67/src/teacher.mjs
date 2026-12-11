@@ -1,15 +1,16 @@
 import {createHmac,randomUUID,timingSafeEqual} from 'node:crypto';
 import {fail,lesson4BodyProgress,lesson6Progress,publicTeacherComments,withBodies} from './service.mjs';
-import {bodyKey,isTwoQuestionOutline,workflowFor,GUIDED,preparationContext} from './workflow.mjs';
+import {bodyKey,isTwoQuestionOutline,workflowFor,GUIDED,preparationContext,fashionDirections} from './workflow.mjs';
 import {isLesson6Outline,lesson6CoverageMissing,LESSON6_STANCES} from './writing-lesson6.mjs';
 import {publicThreads,changeThread} from './comments.mjs';
 import {dashboardProjection} from './dashboard.mjs';
 import {LEGACY_LESSON5} from './lessons.mjs';
+import {isFashionIdeas} from './writing-fashion-homework.mjs';
 import {teacherRole,hasTeacherClass} from './teacher-registry.mjs';
 
 // Nhận danh tính Google đã xác minh và quyền lớp riêng; chỉ đọc/ghi bảng Handout67.
 // Token giảng viên có secret riêng. Không trả job/prompt/lease/capability cho dashboard.
-export function createTeacher({db,store,roster,registry,secret,verifyGoogleToken,classroomLesson4Roster,classroomLesson6Roster,clock=Date.now,lessons={lesson5:LEGACY_LESSON5}}) {
+export function createTeacher({db,store,roster,registry,secret,verifyGoogleToken,classroomLesson4Roster,classroomLesson6Roster,classroomLesson8Roster,clock=Date.now,lessons={lesson5:LEGACY_LESSON5}}) {
   if(typeof secret!=='string'||secret.length<32)fail('TEACHER_CONFIG_INVALID');
   const sign=value=>createHmac('sha256',secret).update(value).digest('base64url');
   function account(email,sub){
@@ -27,11 +28,11 @@ export function createTeacher({db,store,roster,registry,secret,verifyGoogleToken
     if(!row)fail('CLASS_NOT_OPEN',404);
     return row;
   }
-  const classroomOutlineRosters={lesson4:classroomLesson4Roster,lesson6:classroomLesson6Roster};
+  const classroomOutlineRosters={lesson4:classroomLesson4Roster,lesson6:classroomLesson6Roster,lesson8:classroomLesson8Roster};
   function classroomOutlineCourse(session){
     const courseId=/^classroom-([1-9][0-9]{0,17})$/.exec(session.classRef)?.[1];
     const entry=session.writingEntry;
-    const assignment=/^hw-classroom-writing-(lesson[46])-([1-9][0-9]{0,17})-[1-9][0-9]{0,17}$/.exec(entry?.assignmentId);
+    const assignment=/^hw-classroom-writing-(lesson[468])-([1-9][0-9]{0,17})-[1-9][0-9]{0,17}$/.exec(entry?.assignmentId);
     return courseId&&assignment?.[1]===session.activity&&assignment[2]===courseId&&
       Number.isSafeInteger(entry.contentVersion)&&entry.contentVersion>0?courseId:null;
   }
@@ -89,13 +90,19 @@ export function createTeacher({db,store,roster,registry,secret,verifyGoogleToken
     async detail(actor,ref){return publicSession(await sessionFor(actor,ref));},
     async homeworkOutline(actor,ref,activity){
       const lesson6=activity==='lesson6';
-      const {s,student,classRef}=await authorizedSession(actor,ref,s=>lesson6
-        ? isLesson6Outline(s)&&Number.isSafeInteger(s.writingEntry?.contentVersion)&&s.writingEntry.contentVersion>0&&
-          (s.classRef.startsWith('classroom-')?Boolean(classroomLesson6Roster&&classroomOutlineCourse(s)):
-            /^hw-k67-writing-lesson6-\d+$/.test(s.writingEntry.assignmentId))
-        : s.activity==='lesson4'&&isTwoQuestionOutline(s)&&Boolean(s.writingEntry),activity);
-      const progress=lesson6?lesson6Progress(s,lessonFor(activity).sharePolicy):null;
-      if(lesson6&&!progress.accepted)fail('SESSION_NOT_FOUND',404);
+      const fashion=activity==='lesson8';
+      const {s,student,classRef}=await authorizedSession(actor,ref,s=>{
+        if(s.activity!==activity)return false;
+        if(!lesson6&&!fashion)return activity==='lesson4'&&isTwoQuestionOutline(s)&&Boolean(s.writingEntry);
+        if(!(lesson6?isLesson6Outline(s):isFashionIdeas(s))||
+          !Number.isSafeInteger(s.writingEntry?.contentVersion)||s.writingEntry.contentVersion<1)return false;
+        if(s.classRef.startsWith('classroom-'))
+          return Boolean(classroomOutlineRosters[activity]&&classroomOutlineCourse(s));
+        const legacy=lesson6?/^hw-k67-writing-lesson6-\d+$/:/^hw-k67-writing-lesson8-\d+$/;
+        return legacy.test(s.writingEntry.assignmentId);
+      },activity);
+      const progress=lesson6||fashion?lesson6Progress(s,lessonFor(activity).sharePolicy):null;
+      if(progress&&!progress.accepted)fail('SESSION_NOT_FOUND',404);
       const bodies=(progress?.bodies||[1,2].map(body=>lesson4BodyProgress(s,body))).map(({body,passed,status})=>{
         const result=s.steps[bodyKey(body,'topic')]?.history?.at(-1);
         const fields=Object.fromEntries(['topicSentence','idea1','idea2'].map(key=>[key,s.responses[bodyKey(body,key)]||'']));
@@ -107,7 +114,8 @@ export function createTeacher({db,store,roster,registry,secret,verifyGoogleToken
       return {ref:s.ref,classRef,displayName:student.displayName,passed:bodies.filter(body=>body.passed).length,bodies,
         ...(lesson6?{activity,stance:Object.hasOwn(LESSON6_STANCES,s.responses.stance)?s.responses.stance:null,
           completed:progress.completed,relation:progress.relation,
-          missingDimensions:progress.relation==='coverage'?lesson6CoverageMissing([s.steps.body1_topic,s.steps.body2_topic]):[]}:{} )};
+          missingDimensions:progress.relation==='coverage'?lesson6CoverageMissing([s.steps.body1_topic,s.steps.body2_topic]):[]}:{}),
+        ...(fashion?{activity,stance:fashionDirections(s).chat,completed:progress.completed,relation:progress.relation}:{})};
     },
     // Quyền lớp/roster lấy lại từ backend; không lấy học viên/lớp hoặc quyền từ query client.
     async activity(actor,ref,query={}){await sessionFor(actor,ref);return store.audit.read(ref,query);},

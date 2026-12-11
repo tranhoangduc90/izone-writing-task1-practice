@@ -55,11 +55,14 @@ function outlineCourseRoster(){
   if(!snapshot)throw Object.assign(new Error('ROSTER_UNAVAILABLE'),{status:503});
   return snapshot.classes;
 }
+const lesson8CourseOutlines=process.env.HANDOUT67_LESSON8_COURSE_OUTLINES==='1';
+if(lesson8CourseOutlines&&(!courseRosterPath||!lessons.lesson8))throw Error('LESSON8_COURSE_OUTLINES_INVALID');
 const classroomLesson4Roster=lesson4CourseOutlines?outlineCourseRoster:undefined;
 const classroomLesson6Roster=lesson6CourseOutlines?outlineCourseRoster:undefined;
-if(lesson6CourseOutlines){
-  const configuredClasses=lessons.lesson6.classes||[];
-  Object.defineProperty(lessons.lesson6,'classes',{enumerable:true,get:()=>[
+const classroomLesson8Roster=lesson8CourseOutlines?outlineCourseRoster:undefined;
+for(const activity of [...(lesson6CourseOutlines?['lesson6']:[]),...(lesson8CourseOutlines?['lesson8']:[])]){
+  const configuredClasses=lessons[activity].classes||[];
+  Object.defineProperty(lessons[activity],'classes',{enumerable:true,get:()=>[
     ...new Set([...configuredClasses,...(lesson5CourseRoster()?.refs||[])]),
   ]});
 }
@@ -118,6 +121,7 @@ const roster=async(activity,scope)=>{
     if(!current)throw Object.assign(new Error('ROSTER_UNAVAILABLE'),{status:503});
     return current;
   }
+  if(activity==='lesson8'&&lesson8CourseOutlines)return outlineCourseRoster();
   if(activity==='lesson8'&&fashionCourseScope.length){
     const snapshot=fashionCourseRoster();
     if(!snapshot)throw Object.assign(new Error('ROSTER_UNAVAILABLE'),{status:503});
@@ -224,11 +228,11 @@ const registry=()=>{
   const lesson6Registry=lesson5TeacherRegistry(lesson4Registry,lesson6CourseOutlines?lesson5CourseRoster():null,'lesson6');
   const lesson7Registry=lesson5TeacherRegistry(lesson6Registry,lesson7CourseRoster(),'lesson7');
   const fashion=fashionCourseRoster();
-  const lesson8Registry=lesson5TeacherRegistry(lesson7Registry,fashion,'lesson8');
+  const lesson8Registry=lesson5TeacherRegistry(lesson7Registry,lesson8CourseOutlines?lesson5CourseRoster():fashion,'lesson8');
   return lesson5TeacherRegistry(lesson8Registry,fashion,'lesson9');
 };
 if(settings.teacherFile)registry();
-const teacher=settings.teacherFile?createTeacher({db:pool,store,roster,registry,lessons,classroomLesson4Roster,classroomLesson6Roster,secret:settings.teacherSecret,verifyGoogleToken:async(token,audience)=>(await oauth.verifyIdToken({idToken:token,audience})).getPayload()}):null;
+const teacher=settings.teacherFile?createTeacher({db:pool,store,roster,registry,lessons,classroomLesson4Roster,classroomLesson6Roster,classroomLesson8Roster,secret:settings.teacherSecret,verifyGoogleToken:async(token,audience)=>(await oauth.verifyIdToken({idToken:token,audience})).getPayload()}):null;
 const ssoUrl=process.env.HANDOUT67_TEACHER_SSO_URL,ssoKeyFile=process.env.HANDOUT67_TEACHER_SSO_KEY_FILE;
 if(Boolean(ssoUrl)!==Boolean(ssoKeyFile))throw Error('SSO_CONSUMER_CONFIG_REQUIRED');
 const ssoBootstrapKey=ssoKeyFile?fs.readFileSync(ssoKeyFile,'utf8').trim():null;

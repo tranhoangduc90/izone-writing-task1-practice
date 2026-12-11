@@ -88,7 +88,7 @@ export function createApi({service,teacher=null,processor=null,origins,internalS
       let value,status=200;
       if(teacherPath){
         if(!teacher)fail('NOT_FOUND',404);
-        const outlinePath=req.method==='GET'&&path.match(/^\/api\/handout67\/v1\/teacher\/(lesson[46])-outline\/([^/]+)$/);
+        const outlinePath=req.method==='GET'&&path.match(/^\/api\/handout67\/v1\/teacher\/(lesson[468])-outline\/([^/]+)$/);
         const cookieName='izone_handout67_teacher';
         const cookie=value=>`${cookieName}=${value}; Path=${prefix}/teacher; HttpOnly; Secure; SameSite=None; Partitioned; Max-Age=${value?43200:0}`;
         const csrf=()=>{if(!origin||!origins.includes(origin)||req.headers['x-handout67-csrf']!=='1')fail('CSRF_REJECTED',403);};

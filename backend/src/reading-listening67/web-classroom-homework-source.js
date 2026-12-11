@@ -25,7 +25,9 @@ export function classroomHomeworkScope(courseId, courseWorkId, googleUserId) {
 }
 
 export function createClassroomHomeworkSource({auth, docs, locate, metadata, authority,
-  allowReadOnlyCopy = false, fetcher = fetch}) {
+  allowReadOnlyCopy = false, fetcher = fetch, submittedReopenCourseIds = [], submittedOwnerEmails = []}) {
+  if (!Array.isArray(submittedReopenCourseIds) || submittedReopenCourseIds.some(id => typeof id !== 'string' || !decimalId.test(id)))
+    throw Error('CLASSROOM_HOMEWORK_SUBMITTED_SCOPES_INVALID');
   if (typeof authority?.course !== 'function' || typeof authority?.learner !== 'function')
     throw Error('CLASSROOM_HOMEWORK_MAPPING_AUTHORITY_REQUIRED');
   const verifyCopy = verifyClassroomCopy(auth, {fetcher});
@@ -52,6 +54,24 @@ export function createClassroomHomeworkSource({auth, docs, locate, metadata, aut
     const file = await google('https://www.googleapis.com/drive/v3/files/' + documentId + '?' + query);
     if (file.id !== documentId || file.trashed === true) fail('DOC_IDENTITY_MISMATCH');
     return file;
+  }
+
+  async function learnerCanRead(documentId,email) {
+    let pageToken;
+    for(let page=0;page<5;page++){
+      const query=new URLSearchParams({
+        supportsAllDrives:'true',pageSize:'100',
+        fields:'nextPageToken,permissions(type,role,emailAddress,deleted,pendingOwner,expirationTime)',
+        ...(pageToken?{pageToken}:{}),
+      });
+      const list=await google('https://www.googleapis.com/drive/v3/files/'+documentId+'/permissions?'+query);
+      if(list.permissions?.some(p=>p.type==='user'&&['reader','commenter','writer'].includes(p.role)&&
+        p.emailAddress?.toLowerCase()===email&&!p.deleted&&!p.pendingOwner&&
+        (!p.expirationTime||Date.parse(p.expirationTime)>Date.now())))return true;
+      if(!list.nextPageToken||list.nextPageToken===pageToken)return false;
+      pageToken=list.nextPageToken;
+    }
+    return false;
   }
 
   function readMarker(document, documentId, {template = false} = {}) {
@@ -117,7 +137,7 @@ export function createClassroomHomeworkSource({auth, docs, locate, metadata, aut
       templateDocumentId: await selectTemplate(ids)};
   }
 
-  async function attest(event, previous = null, account = null) {
+  async function attest(event, previous = null, account = null, readIssuedLink = null) {
     const {classroom_course_id: courseId, coursework_id: courseWorkId, submission_id: submission,
       student_id: googleUserId, doc_id: documentId} = event;
     const scope = classroomHomeworkScope(courseId, courseWorkId, googleUserId);
@@ -127,7 +147,8 @@ export function createClassroomHomeworkSource({auth, docs, locate, metadata, aut
       fail('DOCUMENT_OWNER_MISMATCH', 403);
 
     const courseUrl = 'https://classroom.googleapis.com/v1/courses/' + courseId;
-    const courseFields = new URLSearchParams({fields: 'id,name,courseState'});
+    const checkSubmitted = Boolean(previous && readIssuedLink && submittedReopenCourseIds.includes(courseId));
+    const courseFields = new URLSearchParams({fields: checkSubmitted?'id,name,courseState,ownerId':'id,name,courseState'});
     const rosterFields = new URLSearchParams({fields: 'courseId,userId,profile(id,name(fullName),emailAddress)'});
     const [source, course, student, file] = await Promise.all([
       verifyCopy(event, {nativeHomework: true}).catch(error => {
@@ -143,15 +164,37 @@ export function createClassroomHomeworkSource({auth, docs, locate, metadata, aut
     if (course.id !== courseId || course.courseState !== 'ACTIVE' || !course.name?.trim() ||
         student.courseId !== courseId || student.userId !== googleUserId || student.profile?.id !== googleUserId ||
         !student.profile.name?.fullName?.trim() || !email || file.mimeType !== docsMime ||
-        file.owners?.length !== 1 || file.owners[0].emailAddress?.toLowerCase() !== email ||
+        file.owners?.length !== 1 || !file.owners[0].emailAddress ||
         (account && account.email?.toLowerCase() !== email))
       fail('DOCUMENT_OWNER_MISMATCH', 403);
+
+    const owner=file.owners[0].emailAddress.toLowerCase();
+    const transferred=owner!==email;
+    let issuedLink;
+    if(transferred) {
+      if(!checkSubmitted||source.submissionState!=='TURNED_IN'||!subjectId.test(course.ownerId||'')||!submittedOwnerEmails.includes(owner))
+        fail('DOCUMENT_OWNER_MISMATCH',403);
+      issuedLink=await readIssuedLink(previous);
+      if(typeof issuedLink!=='string'||!issuedLink.startsWith('https://'))
+        fail('CLASSROOM_HOMEWORK_SUBMITTED_LINK_UNVERIFIED',403);
+      const teacher=await google(courseUrl+'/teachers/'+course.ownerId+'?fields=courseId,userId,profile(id,emailAddress)');
+      if(teacher?.courseId!==courseId||teacher.userId!==course.ownerId||teacher.profile?.id!==course.ownerId||
+        teacher.profile.emailAddress?.toLowerCase()!==owner)fail('CLASSROOM_HOMEWORK_SUBMITTED_OWNER_UNVERIFIED',403);
+      if(!await learnerCanRead(documentId,email))fail('CLASSROOM_HOMEWORK_SUBMITTED_LEARNER_ACCESS_MISSING',403);
+    }
 
     const matchedAuthority = await learnerAuthority(courseId, googleUserId, email);
     if (previous) assertSameAuthority(previous,matchedAuthority);
     const templateDocumentId = await selectTemplate(source.templates);
-    const tabId = readMarker(await docs.read(documentId), documentId);
+    const document=await docs.read(documentId);
+    const tabId = readMarker(document, documentId);
     if (!tabId) fail('DOC_CODE_MISMATCH');
+    if(transferred) {
+      const {cta}=locate(document,{document_id:documentId,tab_id:tabId,code:metadata.code,sourceMode:'classroom_homework'});
+      if(tabId!==previous.tabId||!cta.fragments.length||
+        !cta.fragments.every(fragment=>fragment.chars.every(char=>char.style.link?.url===issuedLink)))
+        fail('CLASSROOM_HOMEWORK_SUBMITTED_LINK_UNVERIFIED',403);
+    }
 
     const target = {
       sourceMode: 'classroom_homework', classId: scope.courseId, studentRef: scope.ownerId,
@@ -166,12 +209,12 @@ export function createClassroomHomeworkSource({auth, docs, locate, metadata, aut
 
   return {
     attest, inspectAssignment, assertTargetAuthority,
-    async verify(target, account) {
+    async verify(target, account, readIssuedLink) {
       if (target?.sourceMode !== 'classroom_homework') fail('DOC_IDENTITY_MISMATCH');
       return attest({
         classroom_course_id: target.courseId, coursework_id: target.courseWorkId, submission_id: target.submissionId,
         student_id: target.googleUserId, doc_id: target.documentId,
-      }, target, account);
+      }, target, account, readIssuedLink);
     },
   };
 }

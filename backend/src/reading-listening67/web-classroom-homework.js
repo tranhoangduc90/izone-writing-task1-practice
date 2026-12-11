@@ -143,6 +143,27 @@ export function createClassroomHomework({db, source, metadata, verifyGoogle, rea
     return {nonce: value};
   }
 
+  function url(base, target) {
+    if (target?.sourceMode !== 'classroom_homework') return null;
+    const url = new URL(base);
+    url.searchParams.set('mode', 'student');
+    url.searchParams.set('documentId', target.documentId);
+    url.searchParams.set('classroomHomework', '1');
+    url.searchParams.set('contentVersion', target.version);
+    return url.href;
+  }
+
+  async function readIssuedLink(target) {
+    const {rows}=await db.query(
+      'SELECT j.payload FROM '+bindingTable+' b JOIN '+jobTable+' j ON '+verifiedJob+
+      ' WHERE b.assignment_code=$1 AND b.content_version=$2 AND b.target=$3::jsonb',
+      [metadata.code,metadata.version,JSON.stringify(target)],
+    );
+    const payload=rows.length===1?rows[0].payload:null;
+    if(payload?.code!==target.code||payload.version!==target.version||typeof payload.url!=='string') return null;
+    return url(payload.url,target);
+  }
+
   async function login(documentId, credential) {
     const row = await binding(documentId, true);
     if (!row) fail('HOMEWORK_ENTRY_NOT_FOUND', 404);
@@ -151,7 +172,7 @@ export function createClassroomHomework({db, source, metadata, verifyGoogle, rea
     catch { fail('GOOGLE_IDENTITY_INVALID', 401); }
     if (!account || !/^[\w-]{43}$/.test(account.nonce || '') || account.sub !== row.target.googleUserId ||
         account.email_verified !== true) fail('GOOGLE_IDENTITY_INVALID', 401);
-    const {student} = await source.verify(row.target, account);
+    const {student} = await source.verify(row.target, account, readIssuedLink);
     const now = clock(), token = nonce();
     await db.transaction(async tx => {
       const claimed = await tx.query(
@@ -183,7 +204,7 @@ export function createClassroomHomework({db, source, metadata, verifyGoogle, rea
     const target = rows[0]?.target;
     if (!target) return null;
     if (describe) {
-      const learner = {...(await source.verify(target)).student, classroomHomework: true};
+      const learner = {...(await source.verify(target, null, readIssuedLink)).student, classroomHomework: true};
       if (includeMaterialsAuthority && target.authorityClassId && target.authorityStudentRef) {
         Object.defineProperty(learner, materialsAuthority, {value: {
           classId: target.authorityClassId,
@@ -230,15 +251,7 @@ export function createClassroomHomework({db, source, metadata, verifyGoogle, rea
   return {
     registerAssignment, bindCopy, entry, teacherTarget, challenge, login, authenticate, observe, logout,
     isScope: isClassroomHomeworkScope,
-    async verify(target) { return requireRegistration((await source.verify(target)).target); },
-    url(base, target) {
-      if (target?.sourceMode !== 'classroom_homework') return null;
-      const url = new URL(base);
-      url.searchParams.set('mode', 'student');
-      url.searchParams.set('documentId', target.documentId);
-      url.searchParams.set('classroomHomework', '1');
-      url.searchParams.set('contentVersion', target.version);
-      return url.href;
-    },
+    async verify(target) { return requireRegistration((await source.verify(target, null, readIssuedLink)).target); },
+    url,
   };
 }

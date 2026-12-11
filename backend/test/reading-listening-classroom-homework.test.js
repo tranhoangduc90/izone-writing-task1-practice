@@ -26,10 +26,11 @@ const ids = {course:'123456789012', subject:'100000000000000000001', other:'1000
   second:'example-second-copy-12345', submission:'submission-1', newSubmission:'submission-2'};
 const sourceVersion = '2026-12-05T02:00:00.000Z';
 const email = 'learner@example.test';
+const staffEmail = 'staff@example.test',staffId='100000000000000000003';
 
-function classroom(docs,mapped=false,{lesson=metadata,contract,allowReadOnlyCopy=false}={}) {
+function classroom(docs,mapped=false,{lesson=metadata,contract,allowReadOnlyCopy=false,submittedReopenCourseIds}={}) {
   const settings = {approved:mapped, activeLearner:mapped, authorityStudentRef:'fixture-student-mapping',
-    state:'PUBLISHED', active:true, copy:true, shared:false, ambiguous:false, owner:email, time:sourceVersion, submissionHttpStatus:200};
+    state:'PUBLISHED', active:true, copy:true, shared:false, ambiguous:false, owner:email, time:sourceVersion, submissionHttpStatus:200, submissionState:'CREATED', learnerAccess:true};
   const initial = {classroom_course_id:ids.course, coursework_id:ids.work, source_version:sourceVersion};
   const first = {classroom_course_id:ids.course, coursework_id:ids.work,
     submission_id:ids.submission, doc_id:ids.doc, student_id:ids.subject};
@@ -37,6 +38,8 @@ function classroom(docs,mapped=false,{lesson=metadata,contract,allowReadOnlyCopy
   const responses = async url => {
     const p = new URL(url).pathname.split('/');
     const id=p.at(-1);
+    if(p.includes('permissions'))return Response.json({permissions:settings.learnerAccess?[{type:'user',role:'reader',emailAddress:email}]:[]});
+    if(p.includes('teachers'))return Response.json({courseId:ids.course,userId:staffId,profile:{id:staffId,emailAddress:staffEmail}});
     if (p.includes('files')) return Response.json({
       id, mimeType:'application/vnd.google-apps.document', owners:[{emailAddress:settings.owner}],
     });
@@ -44,7 +47,7 @@ function classroom(docs,mapped=false,{lesson=metadata,contract,allowReadOnlyCopy
       if(settings.submissionHttpStatus!==200)return Response.json({}, {status:settings.submissionHttpStatus});
       const original = id===ids.submission ? first : second;
       const attachment = settings.shared ? ids.template : original.doc_id;
-      return Response.json({id, courseId:ids.course, courseWorkId:original.coursework_id, userId:ids.subject,
+      return Response.json({id, courseId:ids.course, courseWorkId:original.coursework_id, userId:ids.subject,state:settings.submissionState,
         assignmentSubmission:{attachments:settings.copy ? [{driveFile:{id:attachment}}] : []}});
     }
     if(p.includes('courseWork')) {
@@ -54,7 +57,7 @@ function classroom(docs,mapped=false,{lesson=metadata,contract,allowReadOnlyCopy
     }
     if(p.includes('students')) return Response.json({courseId:ids.course, userId:id,
       profile:{id, name:{fullName:'Học viên thử'}, emailAddress:email}});
-    return Response.json({id:ids.course, name:'Lớp ngoài K67', courseState:settings.active?'ACTIVE':'ARCHIVED'});
+    return Response.json({id:ids.course, name:'Lớp ngoài K67', courseState:settings.active?'ACTIVE':'ARCHIVED',ownerId:staffId});
   };
   const authority = {
     async course(courseId) {
@@ -71,7 +74,7 @@ function classroom(docs,mapped=false,{lesson=metadata,contract,allowReadOnlyCopy
   };
   const source=createClassroomHomeworkSource({auth:{getAccessToken:async()=> 'fixture'},docs,
     locate:(doc,binding)=>locateReading67Homework(doc,binding,contract),
-    metadata:lesson,authority,allowReadOnlyCopy,fetcher:responses});
+    metadata:lesson,authority,allowReadOnlyCopy,fetcher:responses,submittedReopenCourseIds,submittedOwnerEmails:[staffEmail]});
   return {source,settings,initial,first,second};
 }
 
@@ -152,7 +155,7 @@ for (const mapped of [false,true]) {
       await db.exec(sql);
     }
     await db.exec(await readFile(new URL('../ops/reading-listening67/classroom-homework.sql',import.meta.url),'utf8'));
-    const docs=memoryDocs(code),f=classroom(docs,mapped);
+    const docs=memoryDocs(code),f=classroom(docs,mapped,{submittedReopenCourseIds:[ids.course]});
     const claims=new Map();
     const native=createClassroomHomework({db,source:f.source,metadata,verifyGoogle:async key=>{
       if(!claims.has(key))throw Error('invalid token');return claims.get(key);
@@ -241,6 +244,29 @@ for (const mapped of [false,true]) {
     await client.get('/lesson').set('X-Reading-Homework-Document',ids.doc).set('Authorization','Bearer '+login.token)
       .expect(200).expect(r=>assert.equal(r.body.identity.name,'Học viên thử'));
     await client.get('/lesson').set('X-Reading-Homework-Document',ids.second).set('Authorization','Bearer '+login.token).expect(401);
+    if(mapped) {
+      f.settings.owner=staffEmail;
+      f.settings.submissionState='TURNED_IN';
+      const afterTurnIn=await native.challenge(ids.doc);
+      claims.set('submitted-token',{nonce:afterTurnIn.nonce,sub:ids.subject,email,email_verified:true});
+      const reopened=await native.login(ids.doc,'submitted-token');
+      assert.equal(reopened.identity.ownerId,bound.scope.ownerId);
+      const session={headers:{authorization:'Bearer '+reopened.token}};
+      assert.equal((await native.authenticate(session,ids.doc,{describe:true})).name,'Học viên thử');
+      assert.equal((await native.verify(bound.target)).documentId,ids.doc);
+      await assert.rejects(native.bindCopy(f.first,()=>assert.fail('Submitted reopening cannot register a new copy')),
+        rejected('DOCUMENT_OWNER_MISMATCH'));
+      const oldLink=docs.get(ids.doc).cta.link.url;
+      docs.get(ids.doc).cta.link.url='https://example.test/other';
+      await assert.rejects(native.verify(bound.target),rejected('CLASSROOM_HOMEWORK_SUBMITTED_LINK_UNVERIFIED'));
+      docs.get(ids.doc).cta.link.url=oldLink;
+      f.settings.learnerAccess=false;
+      await assert.rejects(native.verify(bound.target),rejected('CLASSROOM_HOMEWORK_SUBMITTED_LEARNER_ACCESS_MISSING'));
+      f.settings.learnerAccess=true;
+      f.settings.owner=email;
+      f.settings.submissionState='RETURNED';
+      assert.equal((await native.verify(bound.target)).documentId,ids.doc);
+    }
     const teacherPath='/teacher/work/'+bound.scope.courseId+'/'+bound.scope.ownerId;
     await client.get(teacherPath).expect(403);
     const staff=await client.get(teacherPath).set('x-test-teacher','allowed').expect(mapped?200:403);

@@ -76,10 +76,10 @@ function classroomIdeasEntry(input,activity) {
     uuid.test(input.studentRef||'') && Number.isSafeInteger(input.contentVersion) && input.contentVersion===1;
 }
 
-const classroomGuidedSource = Object.freeze({lesson5:'lesson4',lesson7:'lesson6',lesson9:'lesson8'});
+const classroomGuidedSource = Object.freeze({lesson5:'lesson4',lesson7:'lesson6',lesson9:'lesson8',lesson11:null});
 function classroomGuidedEntry(input) {
   if (!object(input) || !Object.hasOwn(classroomGuidedSource,input.activity)) fail('WRITING_ENTRY_REQUIRED',403);
-  const match = /^hw-classroom-writing-(lesson[579])-([1-9][0-9]{0,19})-([1-9][0-9]{0,19})$/.exec(input.assignmentId||'');
+  const match = /^hw-classroom-writing-(lesson(?:[579]|11))-([1-9][0-9]{0,19})-([1-9][0-9]{0,19})$/.exec(input.assignmentId||'');
   if (match?.[1]!==input.activity || input.classRef!=='classroom-'+match[2] || !uuid.test(input.studentRef||'') ||
       (input.contentVersion!==1 && (input.activity!=='lesson9' || input.contentVersion!==2)))
     fail('WRITING_ENTRY_REQUIRED',403);
@@ -664,6 +664,13 @@ export function createService({store, roster, secret, clock=Date.now, leaseMs=30
       const {activity,classRef,studentRef,writingEntry,key}=target;
       const lesson=lessonFor(activity);
       const fashion=activity==='lesson9';
+      if (activity === 'lesson11') {
+        if (!isMulti(lesson) || !isWhole(lesson) || !isPrepared(lesson) || isBodyOutline(lesson) || input.source != null)
+          fail('WRITING_ENTRY_MISMATCH',409);
+        const session=await store.open(key,makeSession(target,lesson,writingEntry));
+        assertClassroomGuidedSession(session,target);
+        return opened(session);
+      }
       if(isMulti(lesson)||isBodyOutline(lesson)||(lesson.body??2)!==(fashion?1:2)||
         (fashion?!isWhole(lesson):(lesson.workflowMode||GUIDED)!==GUIDED))fail('WRITING_ENTRY_MISMATCH',409);
       const initial=makeSession(target,lesson,writingEntry);
@@ -700,6 +707,25 @@ export function createService({store, roster, secret, clock=Date.now, leaseMs=30
       const session=await store.readIdentity(target.key);
       if(!session)fail('SESSION_NOT_FOUND',404);
       assertClassroomGuidedSession(session,target);
+      if (target.activity === 'lesson11') {
+        const lesson = lessonFor(target.activity);
+        const policy = workflowFor(session);
+        const fields = Object.values(policy.fields).flat();
+        const steps = Object.fromEntries(policy.order.map(section => {
+          const step = session.steps[section];
+          return [section, {status:step?.status, approval:{source:step?.approval?.source??null}}];
+        }));
+        return {
+          ref:session.ref, activity:session.activity, classRef:session.classRef, studentRef:session.studentRef,
+          writingEntry:session.writingEntry, version:session.version, workflowMode:session.workflowMode,
+          handoutMode:session.handoutMode, preparationMode:session.preparationMode, bodies:{1:{},2:{}},
+          questionHash:createHash('sha256').update(lesson.topic.normalize('NFC').replace(/\s+/gu,' ').trim()).digest('hex'),
+          approved:policy.order.every(section=>steps[section].status==='passed') &&
+            fields.every(field=>String(session.responses[field]??'').trim()),
+          responses:Object.fromEntries(fields.map(field=>[field,session.responses[field]])),
+          steps, vocabulary:session.vocabulary,
+        };
+      }
       return target.activity==='lesson9'?projectFashionWritingOutline(session,target):
         projectGuidedWritingOutline(session,target.activity,target.classRef,target.studentRef);
     },

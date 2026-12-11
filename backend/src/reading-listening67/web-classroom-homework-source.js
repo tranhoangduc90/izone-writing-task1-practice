@@ -111,15 +111,18 @@ export function createClassroomHomeworkSource({auth, docs, locate, metadata, aut
         previous.authorityStudentRef!==current.authorityStudentRef) fail('CLASSROOM_HOMEWORK_REQUIRES_ERP_REVIEW');
   }
 
-  async function learnerAuthority(courseId, googleUserId, email) {
+  async function resolvedLearner(courseId, googleUserId, email) {
     const selected = await resolveAuthority(() => authority.learner({courseId,googleUserId,email}));
-    if (selected.state==='unmapped') return {};
-    if (!selected.classId || !selected.studentRef) fail('CLASSROOM_HOMEWORK_REQUIRES_ERP_REVIEW');
-    return {authorityClassId:selected.classId,authorityStudentRef:selected.studentRef};
+    if (selected.state==='mapped' && (!selected.classId || !selected.studentRef)) fail('CLASSROOM_HOMEWORK_REQUIRES_ERP_REVIEW');
+    return selected;
+  }
+
+  function learnerAuthority(learner) {
+    return learner.state==='mapped'?{authorityClassId:learner.classId,authorityStudentRef:learner.studentRef}:{};
   }
 
   async function assertTargetAuthority(target) {
-    assertSameAuthority(target, await learnerAuthority(target.courseId, target.googleUserId, null));
+    assertSameAuthority(target, learnerAuthority(await resolvedLearner(target.courseId,target.googleUserId,null)));
   }
 
   async function inspectAssignment({classroom_course_id: courseId, coursework_id: courseWorkId, source_version: sourceVersion}) {
@@ -140,7 +143,7 @@ export function createClassroomHomeworkSource({auth, docs, locate, metadata, aut
       templateDocumentId: await selectTemplate(ids)};
   }
 
-  async function attest(event, previous = null, account = null, readIssuedLink = null) {
+  async function attest(event, previous = null, account = null, readIssuedLink = null, requireIssuedLink = false) {
     const {classroom_course_id: courseId, coursework_id: courseWorkId, submission_id: submission,
       student_id: googleUserId, doc_id: documentId} = event;
     const scope = classroomHomeworkScope(courseId, courseWorkId, googleUserId);
@@ -178,22 +181,23 @@ export function createClassroomHomeworkSource({auth, docs, locate, metadata, aut
     if(transferred) {
       if(!checkSubmitted||source.submissionState!=='TURNED_IN'||!subjectId.test(course.ownerId||'')||!submittedOwnerEmails.includes(owner))
         fail('DOCUMENT_OWNER_MISMATCH',403);
-      issuedLink=await readIssuedLink(previous);
-      if(typeof issuedLink!=='string'||!issuedLink.startsWith('https://'))
-        fail('CLASSROOM_HOMEWORK_SUBMITTED_LINK_UNVERIFIED',403);
       const teacher=await google(courseUrl+'/teachers/'+course.ownerId+'?fields=courseId,userId,profile(id,emailAddress)');
       if(teacher?.courseId!==courseId||teacher.userId!==course.ownerId||teacher.profile?.id!==course.ownerId||
         teacher.profile.emailAddress?.toLowerCase()!==owner)fail('CLASSROOM_HOMEWORK_SUBMITTED_OWNER_UNVERIFIED',403);
       if(!await learnerCanRead(documentId,email))fail('CLASSROOM_HOMEWORK_SUBMITTED_LEARNER_ACCESS_MISSING',403);
     }
 
-    const matchedAuthority = await learnerAuthority(courseId, googleUserId, email);
+    const learner = await resolvedLearner(courseId,googleUserId,email);
+    const matchedAuthority = learnerAuthority(learner);
     if (previous) assertSameAuthority(previous,matchedAuthority);
     const templateDocumentId = await selectTemplate(source.templates);
     const document=await docs.read(documentId);
     const tabId = readMarker(document, documentId);
     if (!tabId) fail('DOC_CODE_MISMATCH');
-    if(transferred) {
+    if(transferred||requireIssuedLink) {
+      issuedLink=await readIssuedLink?.(previous);
+      if(typeof issuedLink!=='string'||!issuedLink.startsWith('https://'))
+        fail('CLASSROOM_HOMEWORK_SUBMITTED_LINK_UNVERIFIED',403);
       const {cta}=locate(document,{document_id:documentId,tab_id:tabId,code:metadata.code,sourceMode:'classroom_homework'});
       if(tabId!==previous.tabId||!cta.fragments.length||
         !cta.fragments.every(fragment=>fragment.chars.every(char=>char.style.link?.url===issuedLink)))
@@ -207,18 +211,20 @@ export function createClassroomHomeworkSource({auth, docs, locate, metadata, aut
     };
     if (previous && Object.entries(target).some(([key, value]) => previous[key] !== value)) fail('DOC_TARGET_CHANGED');
     return {target, scope: {...scope, code: metadata.code, version: metadata.version},
+      ...(requireIssuedLink&&learner.state==='mapped'?{erpSelection:{classId:learner.classId,studentRef:learner.studentRef,
+        classCode:learner.classCode,name:learner.name||student.profile.name.fullName}}:{}),
       student: {ownerId: scope.ownerId, courseId: scope.courseId, erpId: null,
         name: student.profile.name.fullName, className: course.name}};
   }
 
   return {
     attest, inspectAssignment, assertTargetAuthority,
-    async verify(target, account, readIssuedLink) {
+    async verify(target, account, readIssuedLink, {requireIssuedLink = false} = {}) {
       if (target?.sourceMode !== 'classroom_homework') fail('DOC_IDENTITY_MISMATCH');
       return attest({
         classroom_course_id: target.courseId, coursework_id: target.courseWorkId, submission_id: target.submissionId,
         student_id: target.googleUserId, doc_id: target.documentId,
-      }, target, account, readIssuedLink);
+      }, target, account, readIssuedLink, requireIssuedLink);
     },
   };
 }

@@ -105,8 +105,10 @@ export function createClassroomHomework({db, source, metadata, verifyGoogle, rea
   }
 
   async function entry(documentId) {
-    if (!await binding(documentId, true)) return null;
-    return {documentId, assignmentCode: metadata.code, version: metadata.version, classroomHomework: true};
+    const row=await binding(documentId,true);
+    if (!row) return null;
+    return {documentId, assignmentCode: metadata.code, version: metadata.version, classroomHomework: true,
+      ...(canChooseName(row.target)?{namePicker:true}:{})};
   }
 
   async function teacherTarget(courseId, ownerId) {
@@ -164,6 +166,22 @@ export function createClassroomHomework({db, source, metadata, verifyGoogle, rea
     return url(payload.url,target);
   }
 
+  function canChooseName(target) {
+    return metadata.code==='67-reading-materials-beyond-concrete-matching-information-nen-cap-1' &&
+      Boolean(target.authorityClassId && target.authorityStudentRef);
+  }
+
+  async function namePicker(documentId, selection) {
+    const row=await binding(documentId,true);
+    if(!row || !canChooseName(row.target)) fail('HOMEWORK_ENTRY_NOT_FOUND',404);
+    if(selection && (selection.classId!==row.target.authorityClassId ||
+      selection.studentRef!==row.target.authorityStudentRef)) fail('HOMEWORK_ENTRY_OWNER_MISMATCH',403);
+    const {student,erpSelection}=await source.verify(row.target,null,readIssuedLink,{requireIssuedLink:true});
+    if(!erpSelection?.classCode || !erpSelection.name) fail('CLASSROOM_HOMEWORK_REQUIRES_ERP_REVIEW',403);
+    if(!selection)return {ok:true,choice:erpSelection};
+    return issueSession(row,documentId,student,null);
+  }
+
   async function login(documentId, credential) {
     const row = await binding(documentId, true);
     if (!row) fail('HOMEWORK_ENTRY_NOT_FOUND', 404);
@@ -173,13 +191,19 @@ export function createClassroomHomework({db, source, metadata, verifyGoogle, rea
     if (!account || !/^[\w-]{43}$/.test(account.nonce || '') || account.sub !== row.target.googleUserId ||
         account.email_verified !== true) fail('GOOGLE_IDENTITY_INVALID', 401);
     const {student} = await source.verify(row.target, account, readIssuedLink);
+    return issueSession(row,documentId,student,account.nonce);
+  }
+
+  async function issueSession(row,documentId,student,googleNonce) {
     const now = clock(), token = nonce();
     await db.transaction(async tx => {
-      const claimed = await tx.query(
-        'DELETE FROM ' + challengeTable + ' WHERE binding_id=$1 AND nonce_hash=$2 AND expires_at>$3 RETURNING binding_id',
-        [row.id, sha256(account.nonce), new Date(now).toISOString()],
-      );
-      if (!claimed.rows.length) fail('GOOGLE_IDENTITY_INVALID', 401);
+      if(googleNonce){
+        const claimed = await tx.query(
+          'DELETE FROM ' + challengeTable + ' WHERE binding_id=$1 AND nonce_hash=$2 AND expires_at>$3 RETURNING binding_id',
+          [row.id, sha256(googleNonce), new Date(now).toISOString()],
+        );
+        if (!claimed.rows.length) fail('GOOGLE_IDENTITY_INVALID', 401);
+      }
       const current = await binding(documentId, true, tx);
       if (current?.id !== row.id || Object.entries(row.target).some(([key, value]) => current.target[key] !== value))
         fail('DOC_TARGET_CHANGED');
@@ -188,7 +212,7 @@ export function createClassroomHomework({db, source, metadata, verifyGoogle, rea
         [sha256(token), row.id, new Date(now + 3600000).toISOString()]);
     });
     log({event:'classroom_homework_student_verified',courseId:row.target.courseId,courseworkId:row.target.courseWorkId,
-      assignmentCode:metadata.code,version:metadata.version,bindingId:row.id});
+      assignmentCode:metadata.code,version:metadata.version,bindingId:row.id,entryMode:googleNonce?'google':'name_picker'});
     return {ok: true, token, identity: {...student, classroomHomework: true}};
   }
 
@@ -249,7 +273,7 @@ export function createClassroomHomework({db, source, metadata, verifyGoogle, rea
   }
 
   return {
-    registerAssignment, bindCopy, entry, teacherTarget, challenge, login, authenticate, observe, logout,
+    registerAssignment, bindCopy, entry, teacherTarget, challenge, login, namePicker, authenticate, observe, logout,
     isScope: isClassroomHomeworkScope,
     async verify(target) { return requireRegistration((await source.verify(target, null, readIssuedLink)).target); },
     url,

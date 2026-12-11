@@ -25,11 +25,12 @@ const ids = {course:'123456789012', subject:'100000000000000000001', other:'1000
   work:'223456789012', next:'323456789012', template:'example-template-only-123', doc:'example-first-copy-123456',
   second:'example-second-copy-12345', submission:'submission-1', newSubmission:'submission-2'};
 const sourceVersion = '2026-12-05T02:00:00.000Z';
+const studentRef = '11111111-1111-4111-8111-111111111111';
 const email = 'learner@example.test';
 const staffEmail = 'staff@example.test',staffId='100000000000000000003';
 
 function classroom(docs,mapped=false,{lesson=metadata,contract,allowReadOnlyCopy=false,submittedReopenCourseIds}={}) {
-  const settings = {approved:mapped, activeLearner:mapped, authorityStudentRef:'fixture-student-mapping',
+  const settings = {approved:mapped, activeLearner:mapped, authorityStudentRef:studentRef,
     state:'PUBLISHED', active:true, copy:true, shared:false, ambiguous:false, owner:email, time:sourceVersion, submissionHttpStatus:200, submissionState:'CREATED', learnerAccess:true};
   const initial = {classroom_course_id:ids.course, coursework_id:ids.work, source_version:sourceVersion};
   const first = {classroom_course_id:ids.course, coursework_id:ids.work,
@@ -177,7 +178,7 @@ for (const mapped of [false,true]) {
       },
       async roster(classId){
         assert.equal(classId,'1370');
-        return [{studentRef:'fixture-student-mapping',name:'Tên học viên ERP thử'}];
+        return [{studentRef:studentRef,name:'Tên học viên ERP thử'}];
       },
     };
     const teacherStore={
@@ -203,7 +204,7 @@ for (const mapped of [false,true]) {
     assert.equal(await count('web_classroom_homework_assignment'),2);
     const bound=await native.bindCopy(f.first,homework.register);
     assert.equal(bound.target.authorityClassId,mapped?'1370':undefined);
-    assert.equal(bound.target.authorityStudentRef,mapped?'fixture-student-mapping':undefined);
+    assert.equal(bound.target.authorityStudentRef,mapped?studentRef:undefined);
     assert.equal(await native.entry(ids.doc),null);
     const firstBefore=structuredClone(docs.get(ids.doc).chars);
     docs.loseNextAck();
@@ -226,7 +227,24 @@ for (const mapped of [false,true]) {
     assert.equal(await count('web_homework_binding'),2);
     assert.equal(await count('web_homework_job'),2);
     const entry=await native.entry(ids.doc);
-    assert.deepEqual(entry,{documentId:ids.doc,assignmentCode:code,version:metadata.version,classroomHomework:true});
+    assert.deepEqual(entry,{documentId:ids.doc,assignmentCode:code,version:metadata.version,classroomHomework:true,
+      ...(mapped?{namePicker:true}:{})});
+    const picker='/student/classroom/name-picker';
+    const selection={classId:'1370',studentRef};
+    if(mapped) {
+      const choice=(await client.post(picker).send({documentId:ids.doc}).expect(200)).body.choice;
+      assert.deepEqual(choice,{...selection,classCode:'CS-TEST',name:'Học viên thử'});
+      await client.post(picker).send({documentId:ids.doc,choice:{...selection,classId:'1371'}}).expect(403);
+      const {token}= (await client.post(picker).send({documentId:ids.doc,choice:selection}).expect(200)).body;
+      await client.get('/lesson').set('Authorization','Bearer '+token).set('X-Reading-Homework-Document',ids.doc).expect(200);
+      await client.get('/lesson').set('Authorization','Bearer '+token).set('X-Reading-Homework-Document',ids.second).expect(401);
+      const oldLink=docs.get(ids.doc).cta.link.url;
+      docs.get(ids.doc).cta.link.url='https://example.test/wrong';
+      await client.post(picker).send({documentId:ids.doc}).expect(403);
+      docs.get(ids.doc).cta.link.url=oldLink;
+    } else {
+      await client.post(picker).send({documentId:ids.doc}).expect(404);
+    }
     const challenge=await client.post('/student/classroom/challenge').send({documentId:ids.doc}).expect(200);
     const proof=challenge.body;
     const simultaneous=await native.challenge(ids.doc);
@@ -247,6 +265,7 @@ for (const mapped of [false,true]) {
     if(mapped) {
       f.settings.owner=staffEmail;
       f.settings.submissionState='TURNED_IN';
+      await client.post(picker).send({documentId:ids.doc,choice:selection}).expect(200);
       const afterTurnIn=await native.challenge(ids.doc);
       claims.set('submitted-token',{nonce:afterTurnIn.nonce,sub:ids.subject,email,email_verified:true});
       const reopened=await native.login(ids.doc,'submitted-token');
@@ -280,7 +299,7 @@ for (const mapped of [false,true]) {
       assert.deepEqual(teacherChecks,['1370','1370']);
       f.settings.authorityStudentRef='different-erp-student';
       await client.get(teacherPath).set('x-test-teacher','allowed').expect(409);
-      f.settings.authorityStudentRef='fixture-student-mapping';
+      f.settings.authorityStudentRef=studentRef;
     }
     const req={headers:{authorization:'Bearer '+login.token}};
     assert.equal((await native.authenticate(req,ids.doc)).courseId,bound.scope.courseId);
@@ -290,7 +309,7 @@ for (const mapped of [false,true]) {
       await assert.rejects(native.challenge(ids.doc),rejected('CLASSROOM_HOMEWORK_REQUIRES_ERP_REVIEW'));
       await assert.rejects(native.bindCopy({...f.first,check_only:true},()=>assert.fail('Dry run wrote')),rejected('DOC_TARGET_CHANGED'));
       await assert.rejects(native.authenticate(req,ids.doc,{describe:true}),rejected('CLASSROOM_HOMEWORK_REQUIRES_ERP_REVIEW'));
-      f.settings.authorityStudentRef='fixture-student-mapping';
+      f.settings.authorityStudentRef=studentRef;
       f.settings.activeLearner=false;
     } else {
       f.settings.approved=true;

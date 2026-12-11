@@ -93,6 +93,12 @@ export function createReading67WebRouter({store,content,grader,authenticate,iden
       adminAuth(q,adminKey);requireOpen();
       r.json({ok:true,...await registerClassroomCopy(parse(copy,q.body))});
     }));
+    router.post('/student/classroom/name-picker',route(async(q,r)=>{
+      requireOpen();
+      const {documentId,choice}=parse(z.object({documentId:documentIdInput,
+        choice:z.object({classId:classroomId,studentRef:z.uuid()}).strict().optional()}).strict(),q.body);
+      r.set('Cache-Control','no-store').json(await classroomHomework.namePicker(documentId,choice));
+    }));
     router.post('/student/classroom/challenge',route(async(q,r)=>{
       requireOpen();
       const {documentId}=parse(z.object({documentId:documentIdInput}).strict(),q.body);

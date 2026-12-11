@@ -18,6 +18,7 @@ import {createReading67CtaRegistrar,waitForReading67Cta} from './web-homework-ct
 import {createReading67OwnerEntry} from './web-owner-entry.js';
 import {createClassroomHomework} from './web-classroom-homework.js';
 import {classroomHomeworkDocs,createClassroomHomeworkSource,withClassroomHomeworkFallback} from './web-classroom-homework-source.js';
+import {docsAccountEmails} from '../google-docs-write/google.js';
 import {createClassroomMappingAuthority} from './classroom-mapping-authority.js';
 import {createReading67Postgres} from './web-postgres.js';
 import {publisherFromEnv,verifyClassroomCopy} from './cta-confirmation-client.js';
@@ -95,6 +96,8 @@ export async function createReading67HomeworkRuntime({config,db,content,identity
    const reader=(sourceAuth,sourceDocs)=>createClassroomHomeworkSource({
     auth:sourceAuth,docs:sourceDocs,locate,metadata,authority,
     allowReadOnlyCopy:Boolean(classroomSharedDocs),
+    submittedReopenCourseIds:config.classroomHomework.submittedReopenCourseIds,
+    submittedOwnerEmails:Object.values(docsAccountEmails),
    });
    source=withClassroomHomeworkFallback(reader(primary,primaryDocs),
     fallback?reader(fallback,fallbackDocs):null,event=>console.log(JSON.stringify({...event,assignmentCode:metadata.code})));

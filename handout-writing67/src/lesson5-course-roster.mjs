@@ -11,6 +11,10 @@ export function parseLesson5Roster(value, now = Date.now()) {
   const observed = Date.parse(value.observedAt);
   if (!Number.isFinite(observed) || observed > now || now - observed > maxAgeMs) throw Error('LESSON5_ROSTER_STALE');
   const refs = value.classes.map(row => row.classRef);
+  const classroomIds = value.classes.map(row => row.classroomCourseId).filter(id => id != null);
+  if (!unique(classroomIds) || classroomIds.some(id => typeof id !== 'string' || !/^[1-9][0-9]{0,17}$/.test(id))) {
+    throw Error('LESSON5_ROSTER_INVALID');
+  }
   if (!unique(refs) || value.classes.some(row => !nonempty(row.classRef) || !nonempty(row.className) ||
     !Array.isArray(row.students) || !unique(row.students.map(person => person.studentRef)) ||
     row.students.some(person => !nonempty(person.studentRef) || !nonempty(person.displayName)))) {

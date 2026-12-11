@@ -154,3 +154,29 @@ test('Lesson 6 resolves a verified Classroom alias and keeps class and student a
   room.students=[];
   await assert.rejects(read(),{message:'TEACHER_FORBIDDEN'});
 });
+
+test('Fashion link checks the enrolled learner and separates a matching viewpoint from a mismatch',async ()=>{
+  const {FASHION_SHARE_POLICY}=await import('../src/writing-fashion-homework.mjs');
+  const session={ref:'12345678-1234-4123-8123-123456789abc',activity:'lesson8',classRef:'classroom-12345',studentRef:'student-a',
+    outlineOnly:true,handoutMode:'two-bodies-v1',jobs:[],
+    writingEntry:{assignmentId:'hw-classroom-writing-lesson8-12345-54321',contentVersion:1},
+    practice:{status:'accepted',policy:FASHION_SHARE_POLICY,stance:'positive'},
+    responses:{body1_idea1:'Ý A',body2_topicSentence:'Tác động tích cực'},
+    steps:{body1_topic:{status:'passed',history:[{status:'passed',jobRef:'one'}]},
+      body2_topic:{status:'passed',fashionStance:'positive',history:[{status:'passed',jobRef:'two'}]}}};
+  const room={classRef:'IC2340',classroomCourseId:'12345',students:[{studentRef:'student-a',displayName:'Học viên A'}]};
+  const account={email:'teacher@example.test',subject:'subject-a',classes:[],lessonClasses:{lesson8:['IC2340']}};
+  const teacher=createTeacher({store:{read:async()=>session},registry:()=>({teachers:[account]}),
+    classroomLesson8Roster:()=>[room],secret:'x'.repeat(32),lessons:{lesson8:{sharePolicy:FASHION_SHARE_POLICY}}});
+  const actor=teacher.fromVerifiedIdentity({email:account.email,sub:account.subject,emailVerified:true});
+  const current=()=>teacher.homeworkOutline(actor,session.ref,'lesson8');
+  const shown=await current();
+  assert.deepEqual([shown.activity,shown.classRef,shown.passed,shown.completed,shown.stance],['lesson8','IC2340',2,true,'positive']);
+  session.steps.body2_topic.fashionStance='negative';
+  const mismatch=await current();
+  assert.deepEqual([mismatch.passed,mismatch.completed,mismatch.relation],[2,false,'fashion_stance']);
+  await assert.rejects(teacher.homeworkOutline({...actor,lessonClasses:{lesson8:['IC2363']}},session.ref,'lesson8'),
+    {message:'TEACHER_FORBIDDEN'});
+  session.practice.status='rejected';
+  await assert.rejects(current(),{message:'SESSION_NOT_FOUND'});
+});

@@ -22,6 +22,7 @@ export const classroomWritingCodes = Object.freeze([...writingIdeasCodes,
   'hw-writing-67-than-bai-mua-sam-khong-can-thiet',
   'hw-writing-67-handout-lesson-7',
   'hw-writing-67-handout-lesson-9',
+  'hw-writing-67-traffic-congestion',
   practiceSkillsCode,
 ]);
 const listeningAnchor = 'NHẤN VÀO ĐÂY ĐỂ LUYỆN TẬP LISTENING';

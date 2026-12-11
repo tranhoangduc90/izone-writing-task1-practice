@@ -107,3 +107,16 @@ Lưu phiên bản log trong JSON hiện hành, giữ hai tháng theo bản ghi l
 Đã mở16học viên IC2304; runtime698c623ea584222aee1029fa8cb34ac8f25ce120, image riêng sha256:0be8599fcc2168eb4bef1f7498e986312433904b21be137a592cecc336d0b886. Trang học viên: https://tranhoangduc90.github.io/izone-ai-team-pages/writing-handouts/lesson5/ ; giảng viên: https://tranhoangduc90.github.io/izone-ai-team-pages/writing-handouts/lesson5/teacher.html . Google thật và cookie reload đã kiểm; ACL3 subject-bound chỉIC2304. Góp ýfixture thấy ởHV, currentAI Topic trả1Comment; canaryhọc viên thật rỗng, không tạo bài giả.
 
 Roster16/ACL3 đăng ký riêng từ nguồn đã duyệt; Đức cập nhật khi lớp đổi người, rà12/10 trước mở thêm lớp. Không tự xóa dữ liệu. Workflow riêng đã chuyển keep.40container cũ vàNginx không đổi. Tải30trên kết nối đã thiết lập đạt; kết nối mới từng10s, chưa cam kếtSLAAI. Bằng chứng riêng tư: E:/Codex-Data/handout67-isolation-20261005/real-class-ic2304-20261005 ; hai cổng cuối pass/verified. Các checkpoint chưa mở lớp ở trên là lịch sử đã được thay bởi checkpoint này.
+
+### Bổ sung lớp Handout 3, 7, 11, 13 và 15
+
+`HANDOUT67_CONFIRMED_RELEASES_FILE` trỏ đến tệp JSON riêng có dạng
+`{"course":"67","releases":[]}`. Mỗi dòng trong `releases` gồm `activity`,
+`classRef`, `classroomCourseId`, `releasedAt` (UTC dạng ISO tới giây)
+và `evidence` dưới dạng `coursework:<ID>` hoặc `teacher:<mã đối soát>`.
+Chỉ ghi sau khi đọc đúng Coursework đã phát và đúng bài hoặc có xác nhận
+của giảng viên phụ trách. Tên buổi trong Portal giúp đối chiếu thời điểm.
+Cập nhật tệp bằng cách thay nguyên tử, và đọc lại roster đúng bài, lớp
+và quyền giảng viên. Lịch/cổng nhập dàn ý và mở phần viết vẫn đi qua các
+điều kiện của từng bài. Nếu dữ liệu không đọc được, lớp mới chờ và log
+`HANDOUT67_CONFIRMED_RELEASES_UNAVAILABLE` cho biết đích cần đối soát.

@@ -9,6 +9,7 @@ import {createNativeDispatch} from './native-dispatch.mjs';
 import { promptRenderer } from './prompt.mjs';
 import { config,rosterAdapter } from './config.mjs';
 import {createLesson5CourseRoster,lesson5TeacherRegistry} from './lesson5-course-roster.mjs';
+import {confirmedActivities,confirmedCourseRoster,readConfirmedCourseReleases} from './confirmed-course-releases.mjs';
 import { createStore,postgresAdapter } from './store.mjs';
 import { createService } from './service.mjs';
 import { createApi } from './http.mjs';
@@ -78,11 +79,29 @@ function lesson7CourseRoster(){
   const teachers=snapshot.teachers.map(grant=>({...grant,classes:grant.classes.filter(ref=>refs.includes(ref))})).filter(grant=>grant.classes.length);
   return {classes,refs,teachers};
 }
-const lesson7LegacyClasses=lessons.lesson7?.classes||[];
-if(lesson7Scope.length){
-  const {defaultClass}=lessons.lesson7;
-  Object.defineProperties(lessons.lesson7,{
-    classes:{enumerable:true,get:()=>[...new Set([...lesson7LegacyClasses,...(lesson7CourseRoster()?.refs||[])])]},
+const releaseFile=process.env.HANDOUT67_CONFIRMED_RELEASES_FILE;
+if(releaseFile&&!courseRosterPath)throw Error('HANDOUT67_CONFIRMED_RELEASES_ROSTER_REQUIRED');
+let lastReleaseError;
+function releasedRoster(activity){
+  if(!releaseFile||!confirmedActivities.includes(activity))return null;
+  try{
+    const releases=readConfirmedCourseReleases(releaseFile);
+    lastReleaseError=undefined;
+    return confirmedCourseRoster(lesson5CourseRoster(),releases,activity);
+  }catch{
+    if(!lastReleaseError)console.error('Handout67: HANDOUT67_CONFIRMED_RELEASES_UNAVAILABLE');
+    lastReleaseError=true;
+    return null;
+  }
+}
+const existingReleaseClasses=new Map();
+for(const activity of confirmedActivities){
+  if(!lessons[activity]||(!releaseFile&&(activity!=='lesson7'||!lesson7Scope.length)))continue;
+  const {classes,defaultClass}=lessons[activity];
+  existingReleaseClasses.set(activity,classes||settings.classes);
+  Object.defineProperties(lessons[activity],{
+    classes:{enumerable:true,get:()=>[...new Set([...existingReleaseClasses.get(activity),
+      ...(activity==='lesson7'?lesson7CourseRoster()?.refs||[]:[]),...(releasedRoster(activity)?.refs||[])])]},
     defaultClass:{enumerable:true,get(){return this.classes.includes(defaultClass)?defaultClass:this.classes[0];}},
   });
 }
@@ -138,12 +157,12 @@ const roster=async(activity,scope)=>{
     }
     return [...combined.values()];
   }
-  if(activity==='lesson7'&&lesson7Scope.length){
-    const snapshot=lesson7CourseRoster();
-    const legacy=(await staticRoster(activity,scope)).filter(row=>lesson7LegacyClasses.includes(row.classRef));
-    if(!snapshot)return legacy;
+  if(existingReleaseClasses.has(activity)){
+    const current=activity==='lesson7'?lesson7CourseRoster()?.classes||[]:[];
+    const published=releasedRoster(activity)?.classes||[];
+    const legacy=(await staticRoster(activity,scope)).filter(row=>existingReleaseClasses.get(activity).includes(row.classRef));
     const combined=new Map(legacy.map(row=>[row.classRef,row]));
-    for(const row of snapshot.classes){
+    for(const row of [...current,...published]){
       const previous=combined.get(row.classRef)?.students||[];
       const currentRefs=new Set(row.students.map(student=>student.studentRef));
       combined.set(row.classRef,{...row,students:[...row.students,...previous.filter(student=>!currentRefs.has(student.studentRef))]});
@@ -168,7 +187,7 @@ const q51GuidedClasses=(process.env.HANDOUT67_Q51_GUIDED_CLASSES||'').split(',')
 const service=createService({store,roster,secret:settings.secret,renderJob,lessons,q51GuidedClasses,
   fashionHomeworkImport:process.env.HANDOUT67_LESSON9_HOMEWORK==='1',legacyFashionClasses,
   lesson5HomeworkImport:process.env.HANDOUT67_LESSON5_HOMEWORK==='1',
-  lesson7HomeworkImport:process.env.HANDOUT67_LESSON7_HOMEWORK==='1',lesson7CanOpen:lesson7Scope.length>0,retryDelays:[0,5000,15000]});
+  lesson7HomeworkImport:process.env.HANDOUT67_LESSON7_HOMEWORK==='1',lesson7CanOpen:lesson7Scope.length>0||!!releaseFile,retryDelays:[0,5000,15000]});
 // Không có pump gọi AI nền; n8n phải chờ endpoint xử lý mỗi attempt để giữ trần chung.
 const callAI=gatewayAdapter(settings);
 const processor=createProcessor({service,callAI,onError:code=>console.error('Handout67: '+code)});
@@ -229,7 +248,11 @@ const registry=()=>{
   const lesson7Registry=lesson5TeacherRegistry(lesson6Registry,lesson7CourseRoster(),'lesson7');
   const fashion=fashionCourseRoster();
   const lesson8Registry=lesson5TeacherRegistry(lesson7Registry,lesson8CourseOutlines?lesson5CourseRoster():fashion,'lesson8');
-  return lesson5TeacherRegistry(lesson8Registry,fashion,'lesson9');
+  let registry=lesson5TeacherRegistry(lesson8Registry,fashion,'lesson9');
+  for(const activity of confirmedActivities){
+    registry=lesson5TeacherRegistry(registry,releasedRoster(activity),activity);
+  }
+  return registry;
 };
 if(settings.teacherFile)registry();
 const teacher=settings.teacherFile?createTeacher({db:pool,store,roster,registry,lessons,classroomLesson4Roster,classroomLesson6Roster,classroomLesson8Roster,secret:settings.teacherSecret,verifyGoogleToken:async(token,audience)=>(await oauth.verifyIdToken({idToken:token,audience})).getPayload()}):null;

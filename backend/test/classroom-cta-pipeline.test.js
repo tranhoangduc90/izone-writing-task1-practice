@@ -543,7 +543,8 @@ test('Writing dùng nguồn chung đúng registry, giữ trạng thái chờ và
   await h.produce(scope);
   const [event] = h.inbox;
   const sent = [];
-  const writing = createK67WritingSourceLane({ pool: h.db, readRegistry, ownsScope: h.native.ownsScope,
+  let writingNow = Date.now();
+  const writing = createK67WritingSourceLane({ pool: h.db, readRegistry, ownsScope: h.native.ownsScope, clock: () => writingNow,
     async submit(input) {
       sent.push(input);
       if (sent.length === 1) throw Object.assign(Error('fixture waiting'), { code: 'CTA_PENDING' });
@@ -554,9 +555,16 @@ test('Writing dùng nguồn chung đúng registry, giữ trạng thái chờ và
   assert.equal((await writing.discover({ ...scope, erpClassId: '99' }, [event.source])).queued, 1);
   assert.equal((await writing.discover({ ...scope, erpClassId: '99' }, [event.source])).queued, 0);
   assert.equal((await writing.workOnce()).status, 'pending');
+  assert.equal((await writing.workOnce()).status, 'cooling_down');
+  writingNow += 14_999;
+  assert.equal((await writing.workOnce()).status, 'cooling_down');
+  writingNow += 1;
   assert.equal((await writing.workOnce()).status, 'idle');
+  assert.equal(sent.length, 1);
   await h.db.query("UPDATE reading_listening67.cta_native_writing_source SET eligible_at=now()-interval '1 minute'");
   assert.equal((await writing.workOnce()).status, 'verified');
+  assert.equal((await writing.workOnce()).status, 'cooling_down');
+  writingNow += 15_000;
   assert.equal((await writing.workOnce()).status, 'idle');
   assert.deepEqual(sent[0], sent[1]);
   assert.deepEqual(Object.keys(sent[0]).sort(), ['class_name', 'classroom_course_id', 'coursework_id', 'doc_id', 'student_id', 'submission_id']);

@@ -196,7 +196,8 @@ export function createClassroomCtaProcessor({ store, adapters, verifyProof, owns
             outcome: 'error', errorCode: code, failureDetail: detail, durationMs: Math.round(performance.now() - started) });
           // Only explicit registrar rejections allow another product to write this copy.
           const credentialRejected = ['WEB_UNAUTHORIZED', 'CTA_NATIVE_HTTP_401', 'CTA_PRODUCT_CREDENTIAL_PAUSED'].includes(code);
-          if (credentialRejected || (product === 'reading_practice' && code === 'CTA_NATIVE_HTTP_403')) {
+          const rejectedTarget=/^(?:DOC_TARGET_CHANGED|DOC_CTA_PAIR_INVALID|CTA_LINK_CONFLICT|CTA_POSITION_CHANGED|CTA_COPY_SUBMITTED|CTA_PENDING|OWNER_NOT_MAPPED|SPEAKING_SOURCE_CODE_AMBIGUOUS)$/.test(code);
+          if (rejectedTarget || credentialRejected || (product === 'reading_practice' && code === 'CTA_NATIVE_HTTP_403')) {
             failure ??= code;
             failureDetail ??= detail;
             rejected.add(product);
@@ -240,7 +241,7 @@ export function createClassroomCtaProcessor({ store, adapters, verifyProof, owns
 }
 
 // A session-level advisory lock can span network calls without an open transaction.
-function createClassroomSessionLock(pool, tryAgain, releaseCode) {
+export function createClassroomSessionLock(pool, tryAgain, releaseCode) {
   return async (key, execute) => {
     const client = await pool.connect();
     let locked = false;

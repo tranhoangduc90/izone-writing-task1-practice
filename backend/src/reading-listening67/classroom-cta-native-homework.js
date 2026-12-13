@@ -65,6 +65,22 @@ export function createNativeHomeworkCtaAdapter({name, request, settings}) {
       'CTA_NATIVE_HOMEWORK_ASSIGNMENT_RECEIPT_INVALID');
       return result;
     },
+    async readVerified(event,code,assignment,url) {
+      const entry=URL.canParse(url)?new URL(url):null;
+      requireReceipt(entry?.origin==='https://tranhoangduc90.github.io' &&
+        entry.pathname.startsWith('/izone-ai-team-pages/'+(reading?'reading-skills67/':'listening-homework/')) &&
+        entry.searchParams.get('documentId')===event.doc_id && entry.searchParams.get('assignmentCode')===code &&
+        entry.searchParams.get('contentVersion')===assignment.version && entry.searchParams.get('classroomHomework')==='1',
+        'CTA_LINK_CONFLICT');
+      await requestCopy(event,code,assignment,true);
+      const {path,search}=endpoint(code,'copy');
+      const response=await request(path.replace('/admin/classroom-copy','/entry'),undefined,
+        {...search,documentId:event.doc_id},{sendCredential:false});
+      const binding=response?.entry;
+      requireReceipt(response?.ok===true&&binding?.documentId===event.doc_id&&binding.assignmentCode===code&&
+        binding.version===assignment.version&&binding.classroomHomework===true,'CTA_ENTRY_MISMATCH');
+      return {ok:true,status:'verified',assignmentCode:code,documentId:event.doc_id,version:binding.version,entryUrl:url};
+    },
     registerCopy: (event, assignmentCode, assignment) => requestCopy(event, assignmentCode, assignment),
     inspectCopy: (event, assignmentCode, assignment) => requestCopy(event, assignmentCode, assignment, true),
   };
@@ -72,7 +88,9 @@ export function createNativeHomeworkCtaAdapter({name, request, settings}) {
 
 // The 15-minute worker and automatic scan must register the same Classroom
 // assignment. Never retry a failed native write through a second publisher.
-export function createScheduledReadingRegistrar({adapter, request, log = () => {}}) {
+export function createScheduledHomeworkRegistrar({name,adapter, request, activation, log = () => {}}) {
+  const reading=name==='reading_homework';
+  if(!routes[name]||(adapter&&adapter.name!==name))throw Error('CTA_NATIVE_HOMEWORK_CONFIG_INVALID');
   return async (event, assignmentCode, _document, context) => {
     const {classroom_course_id: courseId, coursework_id: courseWorkId, class_name: className,
       doc_id, submission_id, student_id} = event;
@@ -82,12 +100,21 @@ export function createScheduledReadingRegistrar({adapter, request, log = () => {
       && (!adapter.scopes.length || adapter.scopes.some(s => s.courseId === courseId && s.courseWorkId === courseWorkId))
       && Number.isFinite(Date.parse(sourceVersion))
       && (!adapter.writeNotBefore || Date.parse(sourceVersion) >= Date.parse(adapter.writeNotBefore));
-    if (!native) return request('/api/reading-skills67/admin/register-cta', event);
+    if (!native) return reading?request('/api/reading-skills67/admin/register-cta',event):
+      request('/api/listening-homework67/admin/register-cta',event,{assignmentCode});
     const scope = {courseId, courseWorkId, assignmentCode, sourceVersion};
-    const trace = {stage:'scheduled_reading_homework', runId:context.runId, ...scope};
+    const trace = {stage:'scheduled_'+name, runId:context.runId, ...scope};
     let step = 'assignment';
     try {
-      const assignment = await adapter.registerAssignment({...scope, readOnly:false});
+      const register=()=>adapter.registerAssignment({...scope,readOnly:false});
+      if(activation){
+        const result=await activation.scheduled({row:{...scope,runId:context.runId,product:name},register,
+          source:context.source,product:adapter,event:{doc_id,submission_id,student_id,
+            classroom_course_id:courseId,coursework_id:courseWorkId,class_name:className},
+          document:_document,assertOwnership:context.assertOwnership});
+        if(result){log({...trace,step:'copy',status:result.status});return result;}
+      }
+      const assignment = await register();
       requireReceipt(assignment.status === 'registered' && assignment.className === className,
         'CTA_CLASS_MISMATCH');
       step = 'ownership';
@@ -103,3 +130,6 @@ export function createScheduledReadingRegistrar({adapter, request, log = () => {
     }
   };
 }
+
+export const createScheduledReadingRegistrar=options=>
+  createScheduledHomeworkRegistrar({...options,name:'reading_homework'});

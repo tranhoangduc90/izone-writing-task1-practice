@@ -1,6 +1,6 @@
 const documentUrl = /^https:\/\/docs\.google\.com\/document\/d\/([A-Za-z0-9_-]{20,200})(?:\/|$)/;
 const courseworkFields = 'nextPageToken,courseWork(id,courseId,title,state,updateTime)';
-const submissionFields = 'nextPageToken,studentSubmissions(id,courseId,courseWorkId,userId,assignmentSubmission(attachments(driveFile(id,alternateLink))))';
+const submissionFields = 'nextPageToken,studentSubmissions(id,courseId,courseWorkId,userId,state,assignmentSubmission(attachments(driveFile(id,alternateLink))))';
 
 function requireSource(condition, code) {
   if (!condition) throw Object.assign(new Error(code), { code });
@@ -205,7 +205,7 @@ export function createClassroomCtaDiscovery({ get, maxPages = 100 }) {
               continue;
             }
             personalDocs++;
-            const source = { documentId, classroom: {
+            const source = { documentId, ...(copyInventory&&row.state?{submissionState:row.state}:{}), classroom: {
               courseId, courseworkId: id, submissionId: row.id, studentId: row.userId, classCode, classroomName,
               homeworkTitle: String(assignment.title || '').slice(0, 300),
               sourceVersion: assignment.updateTime, sourceEventId: ['google', courseId, id, row.id, documentId].join(':'),

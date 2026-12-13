@@ -1,0 +1,200 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
+import {readFile} from 'node:fs/promises';
+import {PGlite} from '@electric-sql/pglite';
+import {activationCourses,createCtaActivation} from '../src/reading-listening67/classroom-cta-activation.js';
+import {createCtaActivationStore,activationOutcome,withActivationWaits} from '../src/reading-listening67/classroom-cta-activation-store.js';
+import {createAutomaticClassroomCtaScan} from '../src/reading-listening67/classroom-cta-automatic.js';
+import {createNativeHomeworkCtaAdapter,createScheduledHomeworkRegistrar} from '../src/reading-listening67/classroom-cta-native-homework.js';
+
+const code='67-listening-paper-on-public-libraries';
+const reading='67-reading-the-desolenator';
+const spoken='67-speaking-so_sanh';
+const minute=60000;
+function classroom(id){
+  return {courseId:String(600000+id),erpClassId:String(id),classCode:'IC'+(id+880000)};
+}
+function portal(classes,now) {
+  return {status:'completed',data:{cols:[{name:'payload'}],rows:[[{source:'portal_erp_live',schemaVersion:1,
+    observedAt:new Date(now).toISOString(),count:classes.length,
+    classes:classes.map(c=>({...c,courseId:5,courseShortName:'67',status:'on_going',courseDeletedAt:null,classDeletedAt:null}))}]]}};
+}
+const approved=c=>({...c,status:'approved',approvedCourseReferences:1});
+test('activation requires an unambiguous active pair, isolates bad classes and never uses a trailing name',()=>{
+  const [a,b,c,d,e,f]=[1,2,3,4,5,6].map(classroom);
+  const managed=new Map([a,b,{...b,courseId:'3'},c,d,{...f,classCode:'old '+f.classCode}]
+    .map(({courseId,classCode})=>[courseId,{courseId,classroomName:classCode}]));
+  const got=activationCourses({classes:[a,b,c,d,e,f]},[a,b,d,d,e,f].map(approved),managed);
+  assert.deepEqual(got.courses.map(row=>row.courseId),[a.courseId]);
+  assert.deepEqual(got.missing.map(m=>m.reason),['CTA_COURSE_NAME_CONFLICT','CTA_MAPPING_PENDING',
+    'RL67_MAPPING_AMBIGUOUS','CTA_COURSE_NOT_MANAGED','CTA_COURSE_NAME_CONFLICT']);
+  assert.ok(got.blocked.has(b.courseId)&&got.blocked.has(f.courseId));
+});
+test('uncertain writes, permission errors, quota and known waits have distinct outcomes',()=>{
+  assert.equal(activationOutcome('CTA_NATIVE_HTTP_503').status,'unknown');
+  assert.equal(activationOutcome('DOC_TARGET_CHANGED').status,'review');
+  assert.equal(activationOutcome('SPEAKING_SOURCE_CODE_AMBIGUOUS').next,null);
+  assert.equal(activationOutcome('OWNER_NOT_MAPPED',{attempts:99}).status,'waiting');
+  assert.equal(activationOutcome('CTA_NATIVE_HTTP_429',{now:1,retryAt:240000}).next,240000);
+  assert.equal(activationOutcome('CTA_NATIVE_HTTP_503',{writing:false}).status,'pending');
+});
+
+function lesson(id,skill,link) {
+  const marker=skill==='READING'?reading:skill==='LISTENING'?code:spoken;
+  const text='NHẤN VÀO ĐÂY ĐỂ LUYỆN TẬP '+skill+'\n';
+  const paragraph=(startIndex,content,url)=>({startIndex,paragraph:{elements:[{startIndex,textRun:{
+    content,textStyle:url?{link:{url}}:{}}}]}});
+  return {tabProperties:{tabId:'tab_'+skill},documentTab:{body:{content:[
+    paragraph(1,text,link),paragraph(text.length+1,marker+'\n')]}}};
+}
+function doc(id,links={}) {
+  return {documentId:id,revisionId:'fixture-rev',tabs:['LISTENING','READING','SPEAKING'].map(s=>lesson(id,s,links[s]))};
+}
+
+test('PostgreSQL journal, two clocks, lost ACK, delayed copies and three simultaneous 20-learner classes',async t=>{
+  const db=new PGlite();
+  t.after(()=>db.close());
+  await db.exec('CREATE ROLE reading_listening67_api; CREATE SCHEMA reading_listening67;');
+  await db.exec(await readFile(new URL('../../docs/migrations/2026-12-13-k67-cta-activation.sql',import.meta.url),'utf8'));
+  const pool={query:db.query.bind(db),connect:async()=>({query:db.query.bind(db),release(){}})};
+  let now=Date.now()+minute;
+  const clock=()=>now;
+  const store=createCtaActivationStore({pool,clock});
+  assert.equal((await store.policy()).mode,'off');
+  await db.exec("UPDATE reading_listening67.cta_activation_policy SET mode='live',max_copies=3");
+  const rooms=[71,72,73].map(classroom);
+  const offset=now;
+  let mapped=false,started=false,generation=0;
+  const writes=new Map(),registrations=new Set(),links=new Map(),logs=[],enrolled=new Set();
+  const inventory=new Map();
+  const sourceVersion=new Date(now).toISOString();
+  const workId=id=>'4'+id;
+  const documentId=(id,i)=>'doc_fixture_k67_'+id+'_'+i;
+  const template=id=>'template_fixture_k67_'+id;
+  const makeWork=id=>({id:workId(id),courseId:id,title:'Fixture multi-CTA',state:'PUBLISHED',
+    workType:'ASSIGNMENT',updateTime:sourceVersion,
+    materials:[{driveFile:{shareMode:'STUDENT_COPY',driveFile:{id:template(id)}}}]});
+  const get=async(path)=>{
+    if(path==='courses')return {courses:[...rooms.map(c=>({id:c.courseId,name:c.classCode,courseState:'ACTIVE'})),
+      ...Array.from({length:18},(_,i)=>({id:String(i+1),name:'Ordinary '+i,courseState:'ACTIVE'}))]};
+    const [,id,,w]=path.split('/');
+    if(!rooms.some(c=>c.courseId===id)){inventory.set(id,(inventory.get(id)??0)+1);return {courseWork:[]};}
+    if(path.endsWith('/studentSubmissions'))return {studentSubmissions:Array.from({length:20},(_,i)=>{
+      const attached=i!==19||now-offset>=5*minute;
+      return {id:'2'+id+i,userId:'3'+id+i,courseId:id,courseWorkId:workId(id),state:attached?'CREATED':'NEW',
+        assignmentSubmission:{attachments:attached?[{driveFile:{id:documentId(id,i),
+          alternateLink:'https://docs.google.com/document/d/'+documentId(id,i)+'/edit'}}]:[]}};
+    })};
+    return w?makeWork(id):{courseWork:started?[makeWork(id)]:[]};
+  };
+  const docs={read:async id=>doc(id,links.get(id))};
+  const entrance=(id,skill,marker)=>'https://tranhoangduc90.github.io/izone-ai-team-pages/'+
+    (skill==='READING'?'reading-skills67/':'listening-homework/')+
+    '?documentId='+id+'&assignmentCode='+marker+'&classroomHomework=1&contentVersion=v1';
+  const adapter=(name,skill,marker)=>({
+    name,readOnly:false,writeNotBefore:new Date(offset-1000).toISOString(),findCode:()=>marker,
+    async registerAssignment(input){
+      const key=input.courseId+input.courseWorkId+marker;
+      const created=!registrations.has(key);registrations.add(key);
+      return {ok:true,status:'registered',created,className:rooms.find(r=>r.courseId===input.courseId).classCode,version:'v1'};
+    },
+    async registerCopy(event){
+      const id=event.doc_id,k=id+marker;
+      writes.set(k,(writes.get(k)??0)+1);
+      const link=entrance(id,skill,marker);
+      links.set(id,{...links.get(id),[skill]:link});
+      if(skill==='READING'&&id===documentId(rooms[0].courseId,0))
+        throw Object.assign(Error('lost ack'),{code:'CTA_NATIVE_HTTP_UNAVAILABLE'});
+      return {ok:true,status:'verified',documentId:id,assignmentCode:marker,entryUrl:link};
+    },
+    async readVerified(event,key,receipt,url){
+      assert.equal(url,entrance(event.doc_id,skill,marker));
+      return {ok:true,status:'verified',documentId:event.doc_id,assignmentCode:key,entryUrl:url};
+    },
+  });
+  const adapters=[adapter('reading_homework','READING',reading),adapter('listening_homework','LISTENING',code),
+    adapter('speaking_homework','SPEAKING',spoken)];
+  const services={getPortal:async()=>portal(started?rooms:[],now),getMappings:async()=>mapped?rooms.map(approved):[],
+    autoEnroll:true,nativeStore:{ownership:async row=>enrolled.has(row.courseId)?1:null,
+      enrollScope:async row=>{enrolled.add(row.courseId);return {status:'enrolled',epoch:1};}},
+    store,clock,docs,lockDocument:async(id,fn)=>fn(),log:q=>logs.push(q)};
+  const restart=()=>{
+    generation++;
+    return createAutomaticClassroomCtaScan({get,docs,adapters,clock,activation:createCtaActivation(services),
+      maxCourses:6,maxAssignments:1,maxCopies:1,log:q=>logs.push(q)});
+  };
+  let scan=restart();
+  const tick=async()=>{await scan({runId:randomUUID()});now+=minute;};
+  await tick();
+  started=true;
+  await tick();
+  assert.equal(enrolled.size,0);
+  assert.equal(logs.filter(e=>e.reason==='CTA_MAPPING_PENDING').length,3);
+  mapped=true;
+  for(let i=0;i<14;i++){
+    if([2,5,10].includes(i))scan=restart();
+    await tick();
+  }
+  assert.equal(generation,4);
+  assert.equal(enrolled.size,3);
+  assert.equal(inventory.size,18,'ordinary courses did not starve');
+  assert.equal(writes.size,180);
+  assert.equal(links.size,60);
+  assert.equal(registrations.size,9);
+  const counts=async()=> (await db.query('SELECT status,count(*)::int AS n FROM reading_listening67.cta_activation_target GROUP BY status')).rows;
+  assert.deepEqual(await counts(),[{status:'verified',n:180}]);
+  assert.ok(logs.some(e=>e.stage==='activation_copy'&&e.status==='unknown'));
+  assert.ok(logs.some(e=>e.stage==='activation_copy'&&e.readbackOnly));
+  scan=restart();
+  for(let i=0;i<5;i++)await tick();
+  assert.equal([...writes.values()].reduce((v,n)=>v+n,0),180);
+  assert.doesNotMatch(JSON.stringify(await store.load()),/doc_fixture|studentId|entryUrl/);
+  const c=rooms[0],id=documentId(c.courseId,0);
+  const context={source:{documentId:id,classroom:{sourceVersion,courseId:c.courseId,courseworkId:workId(c.courseId),
+    studentId:'3'+c.courseId+0,submissionId:'2'+c.courseId+0}},runId:randomUUID(),assertOwnership:async()=>{}};
+  const scheduled=createScheduledHomeworkRegistrar({name:'listening_homework',adapter:{
+    ...adapters[1],accepts:k=>k===code,scopes:[],excludedCourseIds:[]},request:()=>assert.fail('second publisher'),
+    activation:createCtaActivation(services)});
+  const event={doc_id:id,classroom_course_id:c.courseId,coursework_id:workId(c.courseId),class_name:c.classCode,
+    student_id:context.source.classroom.studentId,submission_id:context.source.classroom.submissionId};
+  assert.equal((await scheduled(event,code,await docs.read(id),context)).status,'verified');
+  assert.equal(writes.get(id+code),1);
+  const changed=await docs.read(id);
+  changed.tabs[0].tabProperties.tabId='another';
+  await assert.rejects(scheduled(event,code,changed,context),/CTA_POSITION_CHANGED/);
+  assert.equal(writes.get(id+code),1);
+  await db.exec(`CREATE TABLE reading_listening67.source_document AS SELECT '1' course_id,'2' coursework_id,
+    '3' submission_id,'doc' document_id,'run' cta_execution_id,'lease' cta_dispatch_token,
+    'pending' cta_state,now()+interval '4 minutes' cta_lease_until,8 cta_attempts,NULL::text cta_error_code,
+    now() cta_retry_at,now() cta_enqueued_at,NULL::jsonb cta_proof,now() updated_at`);
+  const waits=withActivationWaits({sourceCtaResult:async()=>assert.fail('must defer')},pool);
+  const job={state:'error',errorCode:'OWNER_NOT_MAPPED',courseId:'1',courseworkId:'2',submissionId:'3',
+    documentId:'doc',executionId:'run',dispatchToken:'lease',proof:[]};
+  assert.equal((await waits.sourceCtaResult(job)).state,'error');
+  await assert.rejects(waits.sourceCtaResult(job),/LEASE_EXPIRED/);
+  assert.equal((await db.query('SELECT cta_attempts FROM reading_listening67.source_document')).rows[0].cta_attempts,7);
+});
+
+test('Listening old, excluded and stale work remain on the original API, current uses the code and version',async()=>{
+  const calls=[];
+  const request=async(path,body,query)=>{
+    calls.push([path,body,query]);
+    assert.equal(query.assignmentCode,code);
+    if(path.endsWith('register-cta'))return {ok:true,old:true};
+    if(path.endsWith('classroom-assignment'))return {ok:true,code,version:'v2',status:'registered',
+      className:'IC100000',courseId:'123',courseWorkId:'124'};
+    return {ok:true,status:'verified',assignmentCode:code,version:'v2',documentId:body.doc_id,
+      entryUrl:'https://test.invalid/?documentId='+body.doc_id+'&assignmentCode='+code+'&classroomHomework=1&contentVersion=v2'};
+  };
+  const adapter=createNativeHomeworkCtaAdapter({name:'listening_homework',request,settings:{
+    readOnly:false,lessons:[{code}],writeAllScopes:true,writeNotBefore:'2026-12-06T00:00:00.000Z',excludedCourseIds:['125']}});
+  const run=createScheduledHomeworkRegistrar({name:adapter.name,request,adapter});
+  const event={doc_id:'doc_id_123456789123456789',classroom_course_id:'123',coursework_id:'124',class_name:'IC100000'};
+  const go=(day,id)=>run({...event,classroom_course_id:id},code,null,{assertOwnership:async()=>{},
+    source:{classroom:{sourceVersion:'2026-12-'+day+'T01:00:00Z'}}});
+  assert.ok((await go('05','123')).old);
+  assert.ok((await go('13','125')).old);
+  assert.equal((await go('13','123')).status,'verified');
+  assert.equal(calls.length,4);
+});

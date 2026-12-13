@@ -1,4 +1,19 @@
 import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+
+// Node also maps read-only code pages. Inspect the cgroup charge as well
+// as RSS before adding one concurrent copy in the small scanner.
+export function copyWidth({rss=process.memoryUsage().rss,read=readFileSync}={}) {
+  const mib=1048576;
+  if(rss>=136*mib)return 1;
+  try {
+    const used=Number(read('/sys/fs/cgroup/memory.current','ascii'));
+    const max=Number(read('/sys/fs/cgroup/memory.max','ascii'));
+    if(used>0&&Number.isSafeInteger(max)&&used<max)
+      return used<=Math.min(82*mib,max-44*mib)?2:1;
+  }catch{}
+  return rss<95*mib?2:1;
+}
 import { classroomSourceKey, createClassroomCtaDiscovery, createClassroomCtaInventory } from './classroom-cta-discovery.js';
 
 import { googleRetryAfterAt } from './classroom-cta-google.js';
@@ -519,7 +534,7 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
               };
               for(let index=0;index<batch.length;){
                 if(lane&&clock()-started>48_000){visit.wake(0,'CTA_SCAN_BUDGET');break;}
-                const width=target&&visit.expedited&&process.memoryUsage().rss<95*1024*1024?2:1;
+                const width=target&&visit.expedited?copyWidth():1;
                 const slice=batch.slice(index,index+width);
                 const outcomes=await Promise.allSettled(slice.map((source,i)=>processCopy(index+i,source)));
                 const failed=outcomes.find(entry=>entry.status==='rejected');

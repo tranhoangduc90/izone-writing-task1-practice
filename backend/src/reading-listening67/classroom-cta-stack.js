@@ -199,8 +199,16 @@ export function createK67CtaStack({ pool, runtimeVersion, getPortal, getMappings
           errorCode: /^[A-Z0-9_]{1,100}$/.test(error?.code || '') ? error.code : 'CTA_WRITING_OUTCOME_UNKNOWN' });
       }
     } : undefined });
-  const process = createClassroomCtaProcessor({ store:activation?withActivationWaits(store,pool):store, adapters, verifyProof: verifyK67FinalProof(docs),
-    ownsScope: nativeStore.ownsScope, ownsJob: nativeStore.ownsJob, lockDocument,
+  // Serialize both schedules by document. Only direct writers need the
+  // innermost writer lock. The Homework API acquires it in its worker.
+  const dispatched=activation?Object.fromEntries(Object.entries(adapters).map(([name,process])=>[
+    name,['reading_homework','listening_homework'].includes(name)?process:
+      context=>lockDocument(context.source.documentId,()=>process(context)),
+  ])):adapters;
+  const process = createClassroomCtaProcessor({ store:activation?withActivationWaits(store,pool):store,
+    adapters:dispatched, verifyProof: verifyK67FinalProof(docs),
+    ownsScope: nativeStore.ownsScope, ownsJob: nativeStore.ownsJob,
+    lockDocument:activation?createClassroomCtaDocumentLock({pool,dispatch:true}):lockDocument,
     // A recovered job rechecks each native link before acknowledging. Registrars avoid repeat writes.
     canReuseProof: () => false, log,
     async prepare({ source, runId, executionId }) {

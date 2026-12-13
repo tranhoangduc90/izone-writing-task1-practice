@@ -41,6 +41,9 @@ export async function emptyDuplicates(snapshot,rows,managed,trace) {
         if(expected.id!==main.courseId||other.id!==sibling.courseId||!expected.ownerId||
           expected.courseState!=='ACTIVE'||other.courseState!=='ACTIVE'||other.ownerId!==expected.ownerId||
           teacher.courseId!==main.courseId||teacher.userId!==expected.ownerId)continue;
+        const students=await get(path+'/students',{pageSize:'1',fields:'nextPageToken,students(courseId)'});
+        if(!students||typeof students!=='object'||Array.isArray(students)||students.error||students.nextPageToken||
+          (students.students!==undefined&&(!Array.isArray(students.students)||students.students.length)))continue;
         let unused=true;
         for(const state of ['PUBLISHED','DRAFT']){
           const data=await get(path+'/courseWork',{courseWorkStates:state,pageSize:'1',fields:'nextPageToken,courseWork(id)'});
@@ -119,7 +122,7 @@ function position(document,code,product) {
   return {id:tag(markers)};
 }
 
-export function createCtaActivation({store,getPortal,getMappings,docs,lockDocument,nativeStore,verifyCopy,autoEnroll=false,log=()=>{},clock=Date.now}) {
+export function createCtaActivation({store,getPortal,getMappings,docs,lockDocument,dispatchDocument,nativeStore,verifyCopy,autoEnroll=false,log=()=>{},clock=Date.now}) {
   async function execute({row,source,product,receipt,event,details,task,document,locked=false}) {
     const key=activationKey(row,source);
     const action=async()=>{
@@ -132,9 +135,11 @@ export function createCtaActivation({store,getPortal,getMappings,docs,lockDocume
       let writing=false;
       try {
         if(source.classroom.sourceVersion!==row.sourceVersion)failure('CTA_SOURCE_CHANGED');
-        const current=document??await docs.read(source.documentId);
+        const current=dispatchDocument||!document?await docs.read(source.documentId):document;
         if(current?.documentId!==source.documentId)failure('CTA_DOC_IDENTITY_MISMATCH');
         const anchor=position(current,row.assignmentCode,row.product);
+        if(document&&(document.documentId!==source.documentId||
+          position(document,row.assignmentCode,row.product).id!==anchor.id))failure('CTA_POSITION_CHANGED');
         if(prior.position_hash&&prior.position_hash!==anchor.id)failure('CTA_POSITION_CHANGED');
         const submitted=source.submissionState!==undefined&&!['CREATED','RECLAIMED_BY_STUDENT'].includes(source.submissionState);
         const recovering=submitted||['running','unknown','verified'].includes(prior.status);
@@ -151,6 +156,8 @@ export function createCtaActivation({store,getPortal,getMappings,docs,lockDocume
             const read=await product.inspectCopy(event,row.assignmentCode,receipt,details);
             if(read.linkStatus==='current'&&read.status==='eligible')proof={...read,status:'verified'};
           }
+          else if(product.readVerifiedCopy)
+            proof=await product.readVerifiedCopy(event,row.assignmentCode,receipt,details);
           if(!proof)failure('CTA_UNKNOWN_REVIEW_REQUIRED');
         } else {
           await store.claim(key,row,anchor.id);
@@ -175,7 +182,12 @@ export function createCtaActivation({store,getPortal,getMappings,docs,lockDocume
         throw error;
       }
     };
-    return locked?action():lockDocument(source.documentId,action);
+    if(locked)return action();
+    if(!dispatchDocument)return lockDocument(source.documentId,action);
+    // A queue in those products owns the actual Docs mutation. Taking its
+    // writer lock here while waiting for the receipt makes it fail every time.
+    const downstream=homework.has(row.product)||row.product.startsWith('writing_');
+    return dispatchDocument(source.documentId,()=>downstream?action():lockDocument(source.documentId,action));
   }
   async function scheduled({row,source,product,event,document,register,assertOwnership}) {
     if (!ok(await store.policy(),row.courseId))return null;

@@ -286,9 +286,12 @@ export function createClassroomSessionLock(pool, tryAgain, releaseCode) {
   };
 }
 
-export function createClassroomCtaDocumentLock({ pool }) {
+// The coordinator may wait for a remote Docs writer. Do not retain the writer's
+// advisory lock while waiting for that writer. Direct writers still take it.
+export function createClassroomCtaDocumentLock({ pool, dispatch = false }) {
   const lock = createClassroomSessionLock(pool, () => requireCta(false, 'CTA_DOCUMENT_BUSY'), 'CTA_DOCUMENT_LOCK_NOT_RELEASED');
-  return (documentId, execute) => lock('rl67:cta-writer:' + documentId, execute);
+  const key = dispatch ? 'rl67:cta-dispatch:' : 'rl67:cta-writer:';
+  return (documentId, execute) => lock(key + documentId, execute);
 }
 
 export function createK67NativeScanLock({ pool }) {

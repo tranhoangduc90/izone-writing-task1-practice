@@ -228,7 +228,11 @@ test('Existing practice link is inspected without reserving a new copy',async()=
     assert.equal(reserved,0,'A foreign link must not create a reservation');
     assert.equal(calls.at(-1).checkOnly,true);
     assert.equal(calls.at(-1).observedUrl,existing);
+    const verify=()=>adapter.readVerifiedCopy(event,code,{templateDocumentId:templateId,version:'v1'},{readClassroom:f.get});
+    await assert.rejects(verify);
     putLink(entryUrl);
+    assert.equal((await verify()).status,'verified');
+    assert.equal(calls.at(-1).checkOnly,true);
     assert.equal((await register()).status,'verified');
     assert.equal(reserved,0);
     assert.equal(calls.at(-1).observedUrl,entryUrl);

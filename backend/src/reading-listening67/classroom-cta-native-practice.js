@@ -320,6 +320,14 @@ export function createPracticeCtaInventoryAdapter({name,request,docs,fallbackDoc
         fail('CTA_PRACTICE_ASSIGNMENT_RECEIPT_INVALID');
       return {...result,observedSourceVersion:sourceVersion};
     },
+    async readVerifiedCopy(event,code,assignment,{readClassroom,accountIndex}) {
+      const proof=await attest(event,code,assignment,readClassroom,{accountIndex});
+      await verifySubmittedLink({documentId:event.doc_id,tabId:proof.tabId,code,
+        courseId:event.classroom_course_id,courseWorkId:event.coursework_id,version:assignment.version,
+        templateDocumentId:assignment.templateDocumentId,googleUserId:event.student_id,submissionId:event.submission_id},
+      proof.document,{tabId:proof.tabId,status:proof.heading});
+      return {documentId:event.doc_id,status:'verified',assignmentCode:code,version:assignment.version};
+    },
     async inspectCopy(event,code,assignment,{readClassroom,accountIndex}) {
       const proof=await attest(event,code,assignment,readClassroom,{accountIndex});
       return {documentId:event.doc_id,status:'eligible',tabId:proof.tabId,revisionId:proof.document.revisionId??null,

@@ -236,6 +236,7 @@ if(activationStore){
   await activationStore.load();
 }
 const activation=activationStore?createCtaActivation({store:activationStore,getPortal,getMappings,log,
+  dispatchDocument:createClassroomCtaDocumentLock({pool,dispatch:true}),
   docs,verifyCopy,lockDocument:lockPracticeDoc,autoEnroll:config.autoEnroll===true,
   nativeStore:createK67NativeStore({pool,runtimeVersion})}):null;
 let practiceWriter;

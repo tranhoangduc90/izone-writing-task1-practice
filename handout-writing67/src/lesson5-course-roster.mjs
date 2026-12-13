@@ -8,6 +8,7 @@ export function parseLesson5Roster(value, now = Date.now()) {
   if (value?.course !== '67' || !Array.isArray(value.classes) || !value.classes.length || !Array.isArray(value.teachers)) {
     throw Error('LESSON5_ROSTER_INVALID');
   }
+  if (typeof value.observedAt !== 'string' || !/(?:Z|[+-]\d{2}:\d{2})$/.test(value.observedAt)) throw Error('LESSON5_ROSTER_STALE');
   const observed = Date.parse(value.observedAt);
   if (!Number.isFinite(observed) || observed > now || now - observed > maxAgeMs) throw Error('LESSON5_ROSTER_STALE');
   const refs = value.classes.map(row => row.classRef);
@@ -15,7 +16,7 @@ export function parseLesson5Roster(value, now = Date.now()) {
   if (!unique(classroomIds) || classroomIds.some(id => typeof id !== 'string' || !/^[1-9][0-9]{0,17}$/.test(id))) {
     throw Error('LESSON5_ROSTER_INVALID');
   }
-  if (!unique(refs) || value.classes.some(row => !nonempty(row.classRef) || !nonempty(row.className) ||
+  if (!unique(refs) || value.classes.some(row => !nonempty(row.classRef) || !/^IC[0-9]+$/.test(row.classRef) || !nonempty(row.className) ||
     !Array.isArray(row.students) || !unique(row.students.map(person => person.studentRef)) ||
     row.students.some(person => !nonempty(person.studentRef) || !nonempty(person.displayName)))) {
     throw Error('LESSON5_ROSTER_INVALID');
@@ -50,7 +51,7 @@ export function createLesson5CourseRoster(path, onError) {
         snapshot = parseLesson5Roster(JSON.parse(readFileSync(path, 'utf8')));
         fileVersion = version;
       }
-      if (Date.now() - snapshot.observed > maxAgeMs) throw Error('LESSON5_ROSTER_STALE');
+      if (snapshot.observed > Date.now() || Date.now() - snapshot.observed > maxAgeMs) throw Error('LESSON5_ROSTER_STALE');
       lastError = undefined;
       return snapshot;
     } catch (error) {
@@ -74,4 +75,42 @@ export function lesson5TeacherRegistry(registry, snapshot, activity = 'lesson5')
     ]}});
   }
   return {...registry, teachers: [...accounts.values()]};
+}
+
+// Apply course-wide delivery only when requested. The configured list still
+// identifies historical material; the live feed owns present-day membership.
+export function fashionScope(raw,configured,readRoster){
+  const refs=(raw||'').split(',').map(s=>s.trim()).filter(Boolean);
+  const all=refs.length===1&&refs[0]==='*';
+  if(new Set(refs).size!==refs.length||(!all&&refs.some(ref=>!/^IC[0-9]+$/.test(ref)||!configured.includes(ref))))
+    throw Error('FASHION_COURSE_SCOPE_INVALID');
+  return {enabled:!!refs.length,all,read(){
+    if(!refs.length)return null;
+    const current=readRoster();
+    if(!current)return null;
+    const classes=current.classes.filter(row=>(all?validPair(row):refs.includes(row.classRef))&&row.students.length);
+    const allowed=new Set(classes.map(row=>row.classRef));
+    const teachers=current.teachers.map(grant=>({...grant,classes:grant.classes.filter(ref=>allowed.has(ref))}))
+      .filter(grant=>grant.classes.length);
+    return {classes,refs:[...allowed],teachers};
+  }};
+}
+const validPair=row=>/^IC[0-9]+$/.test(row.classRef)&&typeof row.classroomCourseId==='string'&&/^[1-9]\d{0,17}$/.test(row.classroomCourseId);
+
+export function useCourseClasses(lesson,readRoster){
+  const configured=[...(lesson.classes||[])];
+  Object.defineProperty(lesson,'classes',{enumerable:true,get(){
+    const current=readRoster();
+    if(!current)throw Object.assign(Error('ROSTER_UNAVAILABLE'),{status:503});
+    return [...new Set([...configured,...current.refs])];
+  }});
+}
+
+export function mergeCourseMembers(snapshot,legacy,configured,active){
+  if(!snapshot||!active)throw Object.assign(Error('ROSTER_UNAVAILABLE'),{status:503});
+  // Keep static rows for historical classes only. Never bring back a removed
+  // student, an empty class or a missing pair by merging an old roster into it.
+  const current=new Set(active.refs);
+  const historic=legacy.filter(row=>configured.includes(row.classRef)&&!current.has(row.classRef));
+  return [...snapshot.classes,...historic];
 }

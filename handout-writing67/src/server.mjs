@@ -8,7 +8,7 @@ import { createWake } from './wake.mjs';
 import {createNativeDispatch} from './native-dispatch.mjs';
 import { promptRenderer } from './prompt.mjs';
 import { config,rosterAdapter } from './config.mjs';
-import {createLesson5CourseRoster,lesson5TeacherRegistry} from './lesson5-course-roster.mjs';
+import {createLesson5CourseRoster,lesson5TeacherRegistry,fashionScope,useCourseClasses,mergeCourseMembers} from './lesson5-course-roster.mjs';
 import {confirmedActivities,confirmedCourseRoster,readConfirmedCourseReleases} from './confirmed-course-releases.mjs';
 import { createStore,postgresAdapter } from './store.mjs';
 import { createService } from './service.mjs';
@@ -41,9 +41,13 @@ const staticRoster=rosterAdapter(settings);
 const courseRosterPath=process.env.HANDOUT67_LESSON5_COURSE_ROSTER_FILE;
 const lesson5CourseRoster=courseRosterPath?createLesson5CourseRoster(courseRosterPath,code=>console.error('Handout67: '+code)):()=>null;
 if(courseRosterPath){
-  const {classes,defaultClass}=lessons.lesson5;
+  const {defaultClass}=lessons.lesson5;
   Object.defineProperties(lessons.lesson5,{
-    classes:{enumerable:true,get:()=>lesson5CourseRoster()?.refs||classes},
+    classes:{enumerable:true,get:()=>{
+      const snapshot=lesson5CourseRoster();
+      if(!snapshot)throw Object.assign(Error('ROSTER_UNAVAILABLE'),{status:503});
+      return snapshot.refs;
+    }},
     defaultClass:{enumerable:true,get(){return this.classes.includes(defaultClass)?defaultClass:this.classes[0];}},
   });
 }
@@ -61,11 +65,8 @@ if(lesson8CourseOutlines&&(!courseRosterPath||!lessons.lesson8))throw Error('LES
 const classroomLesson4Roster=lesson4CourseOutlines?outlineCourseRoster:undefined;
 const classroomLesson6Roster=lesson6CourseOutlines?outlineCourseRoster:undefined;
 const classroomLesson8Roster=lesson8CourseOutlines?outlineCourseRoster:undefined;
-for(const activity of [...(lesson6CourseOutlines?['lesson6']:[]),...(lesson8CourseOutlines?['lesson8']:[])]){
-  const configuredClasses=lessons[activity].classes||[];
-  Object.defineProperty(lessons[activity],'classes',{enumerable:true,get:()=>[
-    ...new Set([...configuredClasses,...(lesson5CourseRoster()?.refs||[])]),
-  ]});
+for(const [activity,enabled] of Object.entries({lesson4:lesson4CourseOutlines,lesson6:lesson6CourseOutlines,lesson8:lesson8CourseOutlines})){
+  if(enabled)useCourseClasses(lessons[activity],lesson5CourseRoster);
 }
 const lesson7Scope=process.env.HANDOUT67_LESSON7_COURSE_SCOPE?.split(',').filter(Boolean)||[];
 if(lesson7Scope.some(ref=>!/^IC[0-9]+$/.test(ref))||lesson7Scope.length&&(!courseRosterPath||!lessons.lesson7))
@@ -105,17 +106,13 @@ for(const activity of confirmedActivities){
     defaultClass:{enumerable:true,get(){return this.classes.includes(defaultClass)?defaultClass:this.classes[0];}},
   });
 }
-const fashionCourseScope=process.env.HANDOUT67_FASHION_COURSE_SCOPE?.split(',').filter(Boolean)||[];
-if(fashionCourseScope.some(ref=>!/^IC[0-9]+$/.test(ref)||!settings.classes.includes(ref))||
-   new Set(fashionCourseScope).size!==fashionCourseScope.length||
-   fashionCourseScope.length&&(!courseRosterPath||!lessons.lesson8||!lessons.lesson9))throw Error('FASHION_COURSE_SCOPE_INVALID');
-function fashionCourseRoster(){
-  const snapshot=fashionCourseScope.length?lesson5CourseRoster():null;
-  if(!snapshot)return null;
-  const classes=snapshot.classes.filter(row=>fashionCourseScope.includes(row.classRef)&&row.students.length);
-  const refs=classes.map(row=>row.classRef);
-  const teachers=snapshot.teachers.map(grant=>({...grant,classes:grant.classes.filter(ref=>refs.includes(ref))})).filter(grant=>grant.classes.length);
-  return {classes,teachers};
+const fashionAccess=fashionScope(process.env.HANDOUT67_FASHION_COURSE_SCOPE,settings.classes,lesson5CourseRoster);
+if(fashionAccess.enabled&&(!courseRosterPath||!lessons.lesson8||!lessons.lesson9))throw Error('FASHION_COURSE_SCOPE_INVALID');
+const fashionCourseRoster=fashionAccess.read;
+const historicalFashion=[...(lessons.lesson9?.classes||[])];
+if(fashionAccess.all){
+  useCourseClasses(lessons.lesson9,fashionCourseRoster);
+  if(!lesson8CourseOutlines) useCourseClasses(lessons.lesson8,fashionCourseRoster);
 }
 let q51CurrentRoster;
 const q51Activities=[PRACTICE01_IDEAS,'practice01-outline'];
@@ -140,15 +137,23 @@ const roster=async(activity,scope)=>{
     if(!current)throw Object.assign(new Error('ROSTER_UNAVAILABLE'),{status:503});
     return current;
   }
+  if(activity==='lesson4'&&lesson4CourseOutlines){
+    const current=lesson5CourseRoster();
+    if(!current)throw Object.assign(Error('ROSTER_UNAVAILABLE'),{status:503});
+    const legacy=await staticRoster(activity,scope).catch(()=>[]);
+    return mergeCourseMembers(current,legacy,settings.classes,current);
+  }
   if(activity==='lesson8'&&lesson8CourseOutlines)return outlineCourseRoster();
-  if(activity==='lesson8'&&fashionCourseScope.length){
+  if(activity==='lesson8'&&fashionAccess.enabled){
     const snapshot=fashionCourseRoster();
     if(!snapshot)throw Object.assign(new Error('ROSTER_UNAVAILABLE'),{status:503});
     return snapshot.classes;
   }
-  if(activity==='lesson9'&&fashionCourseScope.length){
+  if(activity==='lesson9'&&fashionAccess.enabled){
     const current=fashionCourseRoster();
+    if(!current)throw Object.assign(Error('ROSTER_UNAVAILABLE'),{status:503});
     const legacy=await staticRoster(activity,scope).catch(error=>{if(!current)throw error;return [];});
+    if(fashionAccess.all)return mergeCourseMembers(current,legacy,historicalFashion,lesson5CourseRoster());
     const combined=new Map(legacy.map(row=>[row.classRef,row]));
     for(const row of current?.classes||[]){
       const former=combined.get(row.classRef)?.students||[];
@@ -175,10 +180,11 @@ const roster=async(activity,scope)=>{
     return current.classes;
   }
   const snapshot=activity==='lesson5'?lesson5CourseRoster():null;
+  if(activity==='lesson5'&&courseRosterPath&&!snapshot)throw Object.assign(Error('ROSTER_UNAVAILABLE'),{status:503});
   return snapshot?snapshot.classes:staticRoster(activity,scope);
 };
-const legacyFashionClasses=fashionCourseScope.length?(process.env.HANDOUT67_FASHION_LEGACY_CLASSES||'').split(',').filter(Boolean):null;
-if(legacyFashionClasses?.some(ref=>!lessons.lesson9.classes?.includes(ref)))throw Error('FASHION_COURSE_SCOPE_INVALID');
+const legacyFashionClasses=fashionAccess.enabled?(process.env.HANDOUT67_FASHION_LEGACY_CLASSES||'').split(',').filter(Boolean):null;
+if(legacyFashionClasses?.some(ref=>!historicalFashion.includes(ref)))throw Error('FASHION_COURSE_SCOPE_INVALID');
 const writingEntryKey=process.env.HANDOUT67_WRITING_ENTRY_KEY_FILE?
   fs.readFileSync(process.env.HANDOUT67_WRITING_ENTRY_KEY_FILE,'utf8').trim():null;
 if((lesson4ShareEnabled(lessons.lesson4)||lesson6ShareEnabled(lessons.lesson6)||fashionShareEnabled(lessons.lesson8)||practice01ShareEnabled(lessons[PRACTICE01_IDEAS])||lessons['practice01-outline'])&&(!writingEntryKey||writingEntryKey.length<32||

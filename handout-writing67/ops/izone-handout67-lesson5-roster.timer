@@ -2,7 +2,8 @@
 Description=Keep the Handout67 Lesson 5 class roster current
 
 [Timer]
-OnCalendar=*-*-* *:00/20:00
+OnCalendar=*-*-* *:00/5:30
+AccuracySec=1s
 Persistent=true
 
 [Install]

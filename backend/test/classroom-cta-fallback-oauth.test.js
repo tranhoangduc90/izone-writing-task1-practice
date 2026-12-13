@@ -84,3 +84,39 @@ test('the secondary Docs reader rejects write grants and checks refreshed scopes
   await assert.rejects(docs.getAccessToken(), { code: 'CTA_GOOGLE_FALLBACK_READ_SCOPE_REQUIRED' });
   assert.equal(coverage.calls.filter(host => host === 'www.googleapis.com').length, 1);
 });
+
+test('same-name sibling is checked using the actual guarded Classroom transport', async t => {
+  const {emptyDuplicates}=await import('../src/reading-listening67/classroom-cta-activation.js');
+  const auth=await grantFixture(t,[metadata,...classroom]);
+  let nonempty=false, calls=0;
+  const get=createClassroomReadOnlyClient({file:auth.file,account,verifyFallbackScopes:true,
+    async fetcher(url,opts){
+      const u=new URL(url);
+      assert.equal(opts.method,'GET');
+      const id=u.pathname.split('/')[3];
+      if(u.pathname.endsWith('/teachers/me'))return Response.json({courseId:id,userId:'112'});
+      if(u.pathname.endsWith('/students')){
+        calls++;
+        assert.deepEqual(Object.fromEntries(u.searchParams),{pageSize:'1',fields:'nextPageToken,students(courseId)'});
+        return Response.json(nonempty?{students:[{courseId:id}]}:{});
+      }
+      if(u.pathname.endsWith('/courseWork'))return Response.json({});
+      return Response.json({id,courseState:'ACTIVE',ownerId:'112'});
+    }});
+  const path='courses/23564/students';
+  for(const params of [undefined,{}, {fields:'students(profile)',pageSize:'1'},
+    {fields:'nextPageToken,students(courseId)',pageSize:'2'},
+    {fields:'nextPageToken,students(courseId)',pageSize:'1',pageToken:'next'}])
+    await assert.rejects(get(path,params),{code:'CTA_CLASSROOM_PATH_INVALID'});
+  assert.equal(calls,0);
+  const reader={readClassroom:get};
+  const snap={classes:[{classCode:'IC009994',erpClassId:'69998'}]};
+  const mapped=[{erpClassId:'69998',status:'approved',courseId:'23565',approvedCourseReferences:1}];
+  const managed=new Map(['23565','23564'].map(courseId=>[courseId,
+    {courseId,classroomName:'IC009994',readers:[reader]}]));
+  const run=()=>emptyDuplicates(snap,mapped,managed,()=>{});
+  assert.deepEqual([...(await run())],['23564']);
+  nonempty=true;
+  assert.equal((await run()).size,0);
+  assert.equal(calls,2);
+});

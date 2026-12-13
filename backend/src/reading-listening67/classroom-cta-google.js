@@ -85,7 +85,10 @@ export function createGoogleDocsReadOnlyAuth({ file, account, fetchIdentity = fe
 export function createClassroomReadOnlyClient({ file, account, verifyFallbackScopes = false, fetcher = fetch, fetchIdentity = fetch, onRequest = () => {} }) {
   let grant;
   return async (path, params) => {
-    if (!/^courses(?:\/[0-9]+(?:\/students\/[0-9]+|\/teachers\/(?:me|[1-9][0-9]{0,39})|\/courseWork(?:\/[0-9]+(?:\/studentSubmissions(?:\/[A-Za-z0-9_-]{1,200})?)?)?)?)?$/.test(path)) {
+    // For an unassigned same-name sibling we only need presence, never the roster.
+    const presence=/^courses\/[1-9][0-9]{0,19}\/students$/.test(path)&&params?.pageSize==='1'&&
+      params.fields==='nextPageToken,students(courseId)'&&Object.keys(params).length===2;
+    if (!presence&&!/^courses(?:\/[0-9]+(?:\/students\/[0-9]+|\/teachers\/(?:me|[1-9][0-9]{0,39})|\/courseWork(?:\/[0-9]+(?:\/studentSubmissions(?:\/[A-Za-z0-9_-]{1,200})?)?)?)?)?$/.test(path)) {
       throw Object.assign(Error('CTA_CLASSROOM_PATH_INVALID'), { code: 'CTA_CLASSROOM_PATH_INVALID' });
     }
     for (let attempt = 0; attempt < 3; attempt++) {

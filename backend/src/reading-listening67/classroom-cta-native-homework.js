@@ -11,7 +11,7 @@ function requireReceipt(verified, code) {
   if (!verified) throw Object.assign(Error(code), {code});
 }
 
-export function createNativeHomeworkCtaAdapter({name, request, settings}) {
+export function createNativeHomeworkCtaAdapter({name, request, settings, resolveLegacyOwner}) {
   const {readOnly = true, writeNotBefore, scopes = [], excludedCourseIds = [], lessons} = settings;
   const base = routes[name], reading = name === 'reading_homework';
   const findCode = reading ? findReadingHomeworkCode : findK67ListeningHomeworkCode;
@@ -27,6 +27,38 @@ export function createNativeHomeworkCtaAdapter({name, request, settings}) {
     const mount=reading && lesson.route!=='/' ? lesson.route : '';
     return {path:base+mount+'/admin/classroom-'+action,search:reading ? undefined : {assignmentCode:code}};
   };
+
+  // The original lesson and lesson 12 have public page names different from their API routes.
+  function page(code) {
+    const lesson=lessonByCode.get(code);
+    if(!lesson)return null;
+    if(!reading)return '/izone-ai-team-pages/listening-homework/'+code.slice('67-listening-'.length)+'.html';
+    const slug=lesson.route==='/'?'materials-beyond-concrete':
+      lesson.route==='/lesson12'?'butterflies-britain-tfng':lesson.route.slice(1);
+    return '/izone-ai-team-pages/reading-skills67/'+slug+'/';
+  }
+
+  async function readLegacy(event,code,assignment,entry){
+    // This is a one-way read. Never reinterpret a failed native check as permission to write.
+    requireReceipt(entry.searchParams.size===5 && entry.searchParams.get('class')===event.class_name &&
+      assignment.className===event.class_name && event.class_name && event.student_id && resolveLegacyOwner,
+      'CTA_LINK_CONFLICT');
+    const owner=await resolveLegacyOwner({courseId:event.classroom_course_id,googleUserId:event.student_id});
+    requireReceipt(owner?.state==='mapped'&&owner.classCode===event.class_name&&owner.classId&&owner.studentRef,
+      'CTA_LEGACY_OWNER_REVIEW_REQUIRED');
+    const {path,search}=endpoint(code,'copy');
+    const eligible=await request(path.replace('/admin/classroom-copy','/admin/register-cta'),
+      {...event,check_only:true},search);
+    requireReceipt(eligible?.ok===true&&eligible.status==='eligible'&&eligible.assignmentCode===code&&
+      eligible.documentId===event.doc_id&&eligible.entryUrl===undefined,'CTA_ENTRY_MISMATCH');
+    const response=await request(path.replace('/admin/classroom-copy','/entry'),undefined,
+      {...search,documentId:event.doc_id},{sendCredential:false});
+    const binding=response?.entry;
+    requireReceipt(response?.ok===true&&binding?.documentId===event.doc_id&&binding.code===code&&
+      binding.version===assignment.version&&binding.classCode===owner.classCode&&binding.classId===owner.classId&&
+      binding.studentRef===owner.studentRef&&!binding.classroomHomework,'CTA_ENTRY_MISMATCH');
+    return {ok:true,status:'verified',assignmentCode:code,documentId:event.doc_id,version:binding.version};
+  }
 
   async function requestCopy(event, assignmentCode, assignment, checking = false) {
     const {path,search}=endpoint(assignmentCode,'copy');
@@ -68,9 +100,13 @@ export function createNativeHomeworkCtaAdapter({name, request, settings}) {
     async readVerified(event,code,assignment,url) {
       const entry=URL.canParse(url)?new URL(url):null;
       requireReceipt(entry?.origin==='https://tranhoangduc90.github.io' &&
-        entry.pathname.startsWith('/izone-ai-team-pages/'+(reading?'reading-skills67/':'listening-homework/')) &&
-        entry.searchParams.get('documentId')===event.doc_id && entry.searchParams.get('assignmentCode')===code &&
-        entry.searchParams.get('contentVersion')===assignment.version && entry.searchParams.get('classroomHomework')==='1',
+        !entry.username&&!entry.password&&!entry.hash&&entry.pathname===page(code)&&
+        entry.searchParams.get('server')==='1'&&entry.searchParams.get('mode')==='student'&&
+        entry.searchParams.get('documentId')===event.doc_id && entry.searchParams.get('assignmentCode')===code,
+        'CTA_LINK_CONFLICT');
+      if(!entry.searchParams.has('classroomHomework'))return readLegacy(event,code,assignment,entry);
+      requireReceipt(entry.searchParams.size===6 && entry.searchParams.get('contentVersion')===assignment.version &&
+        entry.searchParams.get('classroomHomework')==='1',
         'CTA_LINK_CONFLICT');
       await requestCopy(event,code,assignment,true);
       const {path,search}=endpoint(code,'copy');

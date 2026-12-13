@@ -4,7 +4,7 @@ import {randomUUID} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
 import {PGlite} from '@electric-sql/pglite';
 import {createClassroomSessionLock} from '../src/reading-listening67/classroom-cta-pipeline.js';
-import {activationCourses,createCtaActivation,emptyDuplicates} from '../src/reading-listening67/classroom-cta-activation.js';
+import {activationCourses,createCtaActivation,emptyDuplicates,updateActivationAlerts} from '../src/reading-listening67/classroom-cta-activation.js';
 import {createCtaActivationStore,activationOutcome,withActivationWaits} from '../src/reading-listening67/classroom-cta-activation-store.js';
 import {createAutomaticClassroomCtaScan} from '../src/reading-listening67/classroom-cta-automatic.js';
 import {createNativeHomeworkCtaAdapter,createScheduledHomeworkRegistrar} from '../src/reading-listening67/classroom-cta-native-homework.js';
@@ -150,6 +150,10 @@ test('PostgreSQL journal, two clocks, lost ACK, delayed copies and three simulta
   assert.equal(enrolled.size,3);
   assert.equal(inventory.size,18,'ordinary courses did not starve');
   assert.equal(writes.size,180);
+  const overview=await store.overview(rooms.map(c=>c.courseId));
+  assert.equal(overview.length,9);
+  assert.ok(overview.every(row=>row.expected===20&&row.verified===20&&row.review===0));
+  assert.ok(!logs.some(e=>e.stage==='activation_monitor_unavailable'));
   assert.equal(links.size,60);
   assert.equal(registrations.size,9);
   const counts=async()=> (await db.query('SELECT status,count(*)::int AS n FROM reading_listening67.cta_activation_target GROUP BY status')).rows;
@@ -176,6 +180,41 @@ test('PostgreSQL journal, two clocks, lost ACK, delayed copies and three simulta
   docs.read=async()=>changed;
   await assert.rejects(scheduled(event,code,unchanged,context),/CTA_POSITION_CHANGED/);
   assert.equal(writes.get(id+code),1);
+
+  // A prior shared Practice conflict may be reconciled by reading a pinned assignment.
+  // No stale URL, mismatched version, unrelated review or changed position reaches a writer.
+  const practiceCode='67-practice-reading_unit';
+  const rpRow={courseId:c.courseId,courseWorkId:workId(c.courseId),assignmentCode:practiceCode,
+    product:'reading_practice',sourceVersion,runId:randomUUID()};
+  const rpReceipt={version:'v1'};
+  await store.record(rpRow,{receipt:rpReceipt});
+  const practiceDoc=doc(id);
+  const marker=practiceDoc.tabs[1].documentTab.body.content[1];
+  marker.paragraph.elements[0].textRun.content=practiceCode+'\n';
+  let checks=0,tasks=0;
+  const rp=createCtaActivation({...services,docs:{read:async()=>practiceDoc}});
+  const loaded={row:rpRow,source:context.source,receipt:rpReceipt,event,product:{readVerifiedCopy:async()=>{
+    ++checks;
+    return {documentId:id,status:'verified',assignmentCode:practiceCode,version:'v1'};
+  }},task:async()=>{++tasks;throw Object.assign(Error('conflict'),{code:'CLASSROOM_PRACTICE_COPY_CONFLICT'});}};
+  const run=()=>rp.execute(loaded);
+  await assert.rejects(run(),/conflict/);
+  assert.equal((await run()).status,'verified');
+  const reset=async(reason='CLASSROOM_PRACTICE_COPY_CONFLICT')=>{
+    await db.query("UPDATE reading_listening67.cta_activation_target SET status='review',reason=$1,next_check=NULL WHERE product='reading_practice'",[reason]);
+  };
+  await reset('CTA_REVOKED');
+  await assert.rejects(run(),/CTA_REVOKED/);
+  await reset();
+  marker.startIndex++;
+  await assert.rejects(run(),/CTA_POSITION_CHANGED/);
+  marker.startIndex--;
+  await assert.rejects(run(),/CTA_PRACTICE_UNRESOLVED_REVIEW_REQUIRED/);
+  await reset();
+  rpReceipt.version='v2';
+  await assert.rejects(run(),/DOC_TARGET_CHANGED/);
+  assert.equal(checks,1);
+  assert.equal(tasks,1);
   await db.exec(`CREATE TABLE reading_listening67.source_document AS SELECT '1' course_id,'2' coursework_id,
     '3' submission_id,'doc' document_id,'run' cta_execution_id,'lease' cta_dispatch_token,
     'pending' cta_state,now()+interval '4 minutes' cta_lease_until,8 cta_attempts,NULL::text cta_error_code,
@@ -271,4 +310,88 @@ test('one concurrent extra copy only with both RSS and charged memory headroom',
   assert.equal(width(141,72),1);
   assert.equal(width(91,70,100),1);
   assert.equal(width(101,70,NaN),1);
+});
+
+test('alerts survive restart, include slow or unacknowledged targets and close only after complete readback',()=>{
+  const base=Date.parse('2026-12-12T00:00:00Z');
+  const task={courseId:'101',courseWorkId:'102',product:'reading_homework',assignmentCode:'fixture-cta',
+    expected:20,copies:20,verified:0,observed:20,review:0,unknown:0,oldest:base,firstSeen:base};
+  let state={};
+  const events=[];
+  const poll=(at,rows=[task])=>{updateActivationAlerts(state,rows,base+at*minute,(stage,item)=>events.push({stage,...item}));};
+  poll(9);assert.equal(events.length,0);
+  poll(10);state=JSON.parse(JSON.stringify(state));poll(11);
+  assert.equal(events.length,1);assert.equal(events[0].reason,'CTA_CLASS_NO_LINK_10M');
+  task.verified=19;poll(14);poll(29);assert.equal(state.alerts.length,1);
+  poll(30);poll(33);
+  assert.equal(events.at(-1).reason,'CTA_MISSING_AFTER_30M');
+  task.unknown=1;poll(34);assert.equal(events.at(-1).reason,'CTA_ACK_RECONCILIATION_REQUIRED');
+  poll(35,[]);assert.equal(events.length,3);assert.equal(state.alerts.length,1);
+  task.unknown=0;task.review=1;poll(36);assert.equal(events.at(-1).reason,'CTA_TARGET_REVIEW_REQUIRED');
+  task.review=0;task.copies=19;task.observed=19;poll(37);
+  assert.equal(events.at(-1).level,'waiting');assert.equal(events.at(-1).reason,'CTA_WAITING_FOR_DOCS');
+  Object.assign(task,{copies:20,observed:20,verified:20});poll(38);poll(39);
+  assert.equal(events.at(-1).stage,'activation_resolved');assert.equal(state.alerts.length,0);
+  const missing={...task,expected:null,copies:null,verified:0,reason:'OWNER_NOT_MAPPED'};
+  poll(40,[missing]);assert.equal(events.at(-1).responsible,'mapping');
+});
+
+test('unrecognized markers report opaque keys, do not retain prose or flag the known Q51 spelling',async()=>{
+  const {unregisteredK67Codes}=await import('../src/reading-listening67/classroom-cta-automatic.js');
+  const line=text=>({paragraph:{elements:[{textRun:{content:text}}]}});
+  const items=['67-speaking-unknown-999','67-speaking-unknown-999','67-reading-known','hw-writing-67-practice-q51','private prose'].map(line);
+  const markers=new Map([['reading',{codes:['67-reading-known']}],['writing',{codes:['hw-writing-67-practice-skills']}]]);
+  const next=unregisteredK67Codes({tabs:[{childTabs:[{documentTab:{body:{content:items}}}]}]},markers);
+  assert.equal(next.length,1);assert.match(next[0],/^[a-f0-9]{64}$/);
+});
+
+test('Legacy Homework must match the canonical page, original owner, actual document and current entitlement',async()=>{
+  const root='https://tranhoangduc90.github.io/izone-ai-team-pages/';
+  for(const [name,marker,route,page] of [
+    ['reading_homework',reading,'/the-desolenator','reading-skills67/the-desolenator/'],
+    ['reading_homework','67-reading-homework-butterflies-britain-tfng','/lesson12','reading-skills67/butterflies-britain-tfng/'],
+    ['reading_homework','67-reading-materials-beyond-concrete-matching-information-nen-cap-1','/','reading-skills67/materials-beyond-concrete/'],
+    ['listening_homework',code,undefined,'listening-homework/paper-on-public-libraries.html']]){
+    const event={classroom_course_id:'601',coursework_id:'801',submission_id:'201',student_id:'301',
+      class_name:'IC999991',doc_id:'fixture_personal_1001'};
+    const assignment={className:event.class_name,version:'v1'};
+    let owner={state:'mapped',studentRef:'owner',classId:'90001',classCode:event.class_name};
+    const entry={code:marker,documentId:event.doc_id,version:'v1',studentRef:'owner',classId:'90001',classCode:event.class_name};
+    const calls=[];
+    const resolveLegacyOwner=async input=>{
+      assert.deepEqual(input,{courseId:'601',googleUserId:'301'});
+      return owner;
+    };
+    const request=async(path,body,query,options)=>{
+      calls.push(path);
+      const prefix=route?'/api/reading-skills67'+(route==='/'?'':route):'/api/listening-homework67';
+      if(!route)assert.equal(query.assignmentCode,marker);
+      if(body){
+        assert.equal(path,prefix+'/admin/register-cta');
+        assert.deepEqual(body,{...event,check_only:true});
+        return {ok:true,status:'eligible',documentId:event.doc_id,assignmentCode:marker};
+      }
+      assert.equal(path,prefix+'/entry');
+      assert.equal(options.sendCredential,false);
+      assert.equal(query.documentId,event.doc_id);
+      return {ok:true,entry};
+    };
+    const adapter=createNativeHomeworkCtaAdapter({name,request,resolveLegacyOwner,settings:{lessons:[{code:marker,route}]}});
+    const link=root+page+'?server=1&assignmentCode='+marker+'&mode=student&class='+event.class_name+'&documentId='+event.doc_id;
+    const go=url=>adapter.readVerified(event,marker,assignment,url);
+    for(const bad of [link.replace(page,'other/'),link+'&class=IC999991',link.replace('student','teacher'),
+      link.replace(event.doc_id,'other'),link+'&classroomHomework=1',link.replace('https://','https://other@')])
+      await assert.rejects(go(bad),/CTA_LINK_CONFLICT/);
+    owner.state='review';
+    await assert.rejects(go(link),/CTA_LEGACY_OWNER_REVIEW_REQUIRED/);
+    assert.equal(calls.length,0);
+    owner.state='mapped';
+    for(const field of ['studentRef','version','classCode','classId','code','documentId']){
+      const saved=entry[field];
+      entry[field]='other';
+      await assert.rejects(go(link),/CTA_ENTRY_MISMATCH/);
+      entry[field]=saved;
+    }
+    assert.equal((await go(link)).status,'verified');
+  }
 });

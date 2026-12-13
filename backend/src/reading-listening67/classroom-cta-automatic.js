@@ -3,6 +3,25 @@ import { readFileSync } from 'node:fs';
 
 // Node also maps read-only code pages. Inspect the cgroup charge as well
 // as RSS before adding one concurrent copy in the small scanner.
+// Only recognize product markers. Unknown text from templates must never reach logs.
+export function unregisteredK67Codes(doc,markers){
+  const known=new Set([...markers.values()].flatMap(row=>row.codes??[]));
+  if(known.has('hw-writing-67-practice-skills'))known.add('hw-writing-67-practice-q51');
+  if(known.has('hw-writing-67-practice-q51'))known.add('hw-writing-67-practice-skills');
+  const unknown=new Set();
+  function visit(items){
+    for(const item of items??[]){
+      const line=item.paragraph?.elements?.map(e=>e.textRun?.content??'').join('').trim();
+      if(/^(?:67-(?:reading|listening|speaking|practice)[-_]|hw-writing-67-)[a-z0-9_-]{1,120}$/i.test(line)&&!known.has(line))
+        unknown.add(createHash('sha256').update(line).digest('hex'));
+      for(const row of item.table?.tableRows??[])for(const cell of row.tableCells??[])visit(cell.content);
+    }
+  }
+  function tabs(items){for(const t of items??[]){visit(t.documentTab?.body?.content);tabs(t.childTabs);}}
+  if(doc.tabs?.length)tabs(doc.tabs);else visit(doc.body?.content);
+  return [...unknown].sort().slice(0,32);
+}
+
 export function copyWidth({rss=process.memoryUsage().rss,read=readFileSync}={}) {
   const mib=1048576;
   if(rss>=136*mib)return 1;
@@ -127,7 +146,7 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
             }
             catch (error) { markers.set(adapter.name, {errorCode:automaticCtaErrorCode(error)}); }
           }
-          memo = { markers, templateAccountIndex, readAt: clock() };
+          memo = { markers, templateAccountIndex, unknown:unregisteredK67Codes(doc,markers), readAt: clock() };
         }
         if (templates.size >= 512) templates.delete(templates.keys().next().value);
         templates.set(cacheKey, memo);
@@ -558,6 +577,13 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
               recordFailure('automatic_classroom_assignment', match.errorCode ? 'match_source' : assignmentStep, {...logScope,readOnly}, error);
               if (throttled(error) && await postpone(error, courseId, courseworkId)) break scan;
             }
+          }
+        }
+        if(visit?.enabled&&!unavailable){
+          const memos=templateIds.map(id=>templates.get(accountIndex+':'+id));
+          if(memos.length&&memos.every(Boolean)){
+            const unsupported=memos.flatMap(m=>m.unknown??[]);
+            visit.markers?.(unsupported);
           }
         }
         await visit?.end();

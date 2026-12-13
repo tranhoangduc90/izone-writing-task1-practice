@@ -14,6 +14,7 @@ import { createAutomaticClassroomCtaScan } from '../src/reading-listening67/clas
 import { createFastFoodCtaAdapter } from '../src/reading-listening67/classroom-cta-fast-food.js';
 import { createWritingHomeworkCtaAdapter } from '../src/reading-listening67/classroom-cta-writing-homework.js';
 import { createSpeakingCtaInventoryAdapter } from '../src/reading-listening67/classroom-cta-speaking-inventory.js';
+import { createClassroomMappingAuthority } from '../src/reading-listening67/classroom-mapping-authority.js';
 import { createNativeHomeworkCtaAdapter, createScheduledHomeworkRegistrar } from '../src/reading-listening67/classroom-cta-native-homework.js';
 import { createClassroomReleaseObservation } from '../src/reading-listening67/classroom-cta-release-observation.js';
 import { createPracticeCtaInventoryAdapter } from '../src/reading-listening67/classroom-cta-native-practice.js';
@@ -52,6 +53,7 @@ const pool = new Pool({ connectionString: secret(config.ctaDatabaseFile), max: 4
 const mappingPool = new Pool({ connectionString: secret(config.mappingDatabaseFile), max: 2, connectionTimeoutMillis: 4000 });
 for (const connection of [pool, mappingPool]) connection.on('error', () => log({ stage: 'postgres', errorCode: 'CTA_DB_CONNECTION_LOST' }));
 const getMappings = createK67MappingReader({ pool: mappingPool });
+const resolveLegacyOwner = createClassroomMappingAuthority({pool:mappingPool}).learner;
 function client(item, credentialHeader = 'authorization') {
   return createK67InternalClient({ origin: item.origin, token: secret(item.keyFile), credentialHeader,
     onRequest: ({ path, method }) => log({ stage: 'native_api', path, method }) });
@@ -170,7 +172,7 @@ for (const [name,settings,request] of [
   ['reading_homework',config.readingHomework.autoClassroom,readingHomework],
   ['listening_homework',config.listeningHomework.autoClassroom,listeningHomework],
 ]) {
-  if (settings?.enabled===true) autoAdapters.push(createNativeHomeworkCtaAdapter({name,request,settings}));
+  if (settings?.enabled===true) autoAdapters.push(createNativeHomeworkCtaAdapter({name,request,settings,resolveLegacyOwner}));
 }
 
 function createTemplateReader(authorization, documentClient, fetcher) {

@@ -96,15 +96,46 @@ export function createCtaActivationStore({pool, clock=Date.now}) {
       RETURNING target_hash`,[key,row.runId,position]);
     if(!rows.length) fail('CTA_POSITION_CHANGED');
   }
-  async function finish(key,row,{status,reason=null,next=null}) {
+  async function finish(key,row,{status,reason=null,next=null,position=null}) {
     const {rows}=await query(`UPDATE ${prefix}target SET status=$3,reason=$4,next_check=$5,last_seen=now(),
-      attempts=attempts+CASE WHEN $3='pending' THEN 1 ELSE 0 END,
+      position_hash=coalesce(position_hash,$6),attempts=attempts+CASE WHEN $3='pending' THEN 1 ELSE 0 END,
       verified_at=CASE WHEN $3='verified' THEN coalesce(verified_at,now()) ELSE verified_at END,run_id=$2
       WHERE target_hash=$1 AND (status<>'running' OR run_id=$2 OR next_check<=now())
-        AND status NOT IN ('gone','review') RETURNING target_hash`,[key,row.runId,status,reason,next==null?null:new Date(next)]);
+        AND status NOT IN ('gone','review') AND ($6::text IS NULL OR position_hash IS NULL OR position_hash=$6)
+        RETURNING target_hash`,[key,row.runId,status,reason,next==null?null:new Date(next),position]);
     if(!rows.length)fail('CTA_ACTIVATION_LEASE_LOST');
   }
-  return {policy,load,save,register,record,sync,claim,finish};
+  async function reconcilePractice(key,row,receipt,prior,{verified=false,retry=null}={}) {
+    const pin=hash([row.assignmentCode,version(receipt)]);
+    // An old review can only be cleared by a positive product read, never by a writer retry.
+    const {rows}=await query(`UPDATE ${prefix}target SET last_seen=now(),run_id=$2,
+        status=CASE WHEN $3 THEN 'verified' ELSE 'review' END,
+        verified_at=CASE WHEN $3 THEN coalesce(verified_at,now()) ELSE verified_at END,
+        reason=CASE WHEN $3 THEN NULL WHEN $4::timestamptz IS NULL THEN 'CTA_PRACTICE_UNRESOLVED_REVIEW_REQUIRED' ELSE reason END,
+        next_check=CASE WHEN $3 THEN now()+interval '6 hours' ELSE $4 END
+      WHERE target_hash=$1 AND pin=$5 AND position_hash=$6 AND source_version=$7
+        AND product IN ('reading_practice','listening_practice') AND status='review'
+        AND reason='CLASSROOM_PRACTICE_COPY_CONFLICT' RETURNING target_hash`,
+      [key,row.runId,verified,retry==null?null:new Date(retry),pin,prior.position_hash,row.sourceVersion]);
+    if(!rows.length)fail('CTA_ACTIVATION_LEASE_LOST');
+  }
+  async function overview(courseIds){
+    if(!courseIds.length)return [];
+    const {rows}=await query(`SELECT w.course_id AS "courseId",w.coursework_id AS "courseWorkId",
+        w.product,w.code AS "assignmentCode",w.source_version AS "sourceVersion",w.reason,
+        w.first_seen AS "firstSeen",w.next_check AS "nextCheck",w.expected,w.copies,
+        count(*) FILTER (WHERE t.status='verified')::int AS verified,
+        count(*) FILTER (WHERE t.status<>'gone')::int AS observed,
+        count(*) FILTER (WHERE t.status='review')::int AS review,
+        count(*) FILTER (WHERE t.status='unknown' OR (t.status='running' AND t.next_check<=now()))::int AS unknown,
+        min(t.first_seen) FILTER (WHERE t.status NOT IN ('verified','gone')) AS oldest,
+        min(t.reason) FILTER (WHERE t.status NOT IN ('verified','gone')) AS "pendingReason"
+      FROM ${prefix}work w LEFT JOIN ${prefix}target t USING(course_id,coursework_id,product,code)
+      WHERE w.course_id=ANY($1::text[])
+      GROUP BY w.course_id,w.coursework_id,w.product,w.code`,[courseIds]);
+    return rows;
+  }
+  return {policy,load,save,register,record,sync,claim,finish,reconcilePractice,overview};
 }
 
 // Keep normal source settlement, historical proof and the lease contract intact.

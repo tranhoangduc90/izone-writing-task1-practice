@@ -50,3 +50,18 @@ SELECT p.mode,p.max_copies,c.observed_at,
   jsonb_array_length(c.payload->'monitored') AS watched,
   jsonb_array_length(c.payload->'pending') AS queued
 FROM reading_listening67.cta_activation_policy p LEFT JOIN reading_listening67.cta_activation_checkpoint c USING(singleton);
+
+-- A historic recovery is a separate receipt. Never count it twice as a current verified target.
+SELECT course_id,coursework_id,product,code,content_version,count(DISTINCT target_hash) AS recovered,
+  max(checked_at) AS last_recovery
+FROM reading_listening67.cta_activation_recovery
+GROUP BY course_id,coursework_id,product,code,content_version ORDER BY 1,2,3,4;
+
+-- Open incidents only. Use the checkpoint timestamp above before interpreting an empty result.
+SELECT i->>'courseId' AS course_id,i->>'courseWorkId' AS coursework_id,i->>'assignmentCode' AS code,
+  i->>'product' AS product,i->>'reason' AS reason,i->>'sourceGap' AS source_gap,
+  i->>'responsible' AS responsible,to_timestamp((i->>'since')::bigint/1000.0) AS since
+FROM reading_listening67.cta_activation_checkpoint c,
+  LATERAL jsonb_array_elements(coalesce(c.payload->'alerts','[]'::jsonb)) AS a(item),
+  LATERAL (SELECT a.item->1 AS i) v
+ORDER BY since;

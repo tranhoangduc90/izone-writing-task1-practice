@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
 import {PGlite} from '@electric-sql/pglite';
-import {activationCourses,createCtaActivation} from '../src/reading-listening67/classroom-cta-activation.js';
+import {createClassroomSessionLock} from '../src/reading-listening67/classroom-cta-pipeline.js';
+import {activationCourses,createCtaActivation,emptyDuplicates} from '../src/reading-listening67/classroom-cta-activation.js';
 import {createCtaActivationStore,activationOutcome,withActivationWaits} from '../src/reading-listening67/classroom-cta-activation-store.js';
 import {createAutomaticClassroomCtaScan} from '../src/reading-listening67/classroom-cta-automatic.js';
 import {createNativeHomeworkCtaAdapter,createScheduledHomeworkRegistrar} from '../src/reading-listening67/classroom-cta-native-homework.js';
@@ -197,4 +198,53 @@ test('Listening old, excluded and stale work remain on the original API, current
   assert.ok((await go('13','125')).old);
   assert.equal((await go('13','123')).status,'verified');
   assert.equal(calls.length,4);
+});
+
+test('empty sibling is quarantined only with the same confirmed owner and two empty states',async()=>{
+  const a=classroom(121);
+  const other='612345';
+  let bad=false,wrong=false;
+  const reader={readClassroom:async(path,params)=>{
+    const id=path.split('/')[1];
+    if(path.endsWith('/teachers/me'))return {courseId:id,userId:'101'};
+    if(path.endsWith('/courseWork'))return bad&&params.courseWorkStates==='DRAFT'?{courseWork:[{id:'301'}]}:{};
+    return {id,courseState:'ACTIVE',ownerId:id===other&&wrong?'707':'101'};
+  }};
+  const managed=new Map([a.courseId,other].map(courseId=>[courseId,
+    {courseId,classroomName:a.classCode,readers:[reader]}]));
+  const snap={classes:[a]},rows=[approved(a)];
+  const read=()=>emptyDuplicates(snap,rows,managed,()=>{});
+  const got=activationCourses(snap,rows,managed,await read());
+  assert.equal(got.courses.length,1);
+  assert.equal(got.courses[0].courseId,a.courseId);
+  assert.deepEqual([...got.blocked],[other]);
+  bad=true;
+  assert.equal((await read()).size,0);
+  bad=false;wrong=true;
+  assert.equal((await read()).size,0);
+  assert.equal((await emptyDuplicates(snap,[],managed,()=>{})).size,0);
+});
+
+test('two writers reserve two DB clients, reuse their session for a nested key, release on failure',async()=>{
+  let total=0,high=0;
+  const pool={async connect(){
+    total++;high=Math.max(high,total);
+    return {release(){total--;},async query(){return {rows:[{locked:true,released:true}]};}};
+  }};
+  const lock=createClassroomSessionLock(pool,()=>{throw Error('CTA_DOCUMENT_BUSY');},'UNLOCK');
+  const gate=Promise.withResolvers(),both=Promise.withResolvers();
+  let ready=0;
+  const run=id=>lock('document:'+id,async()=>lock('assignment:'+id,async()=>{
+    if(++ready===2)both.resolve();
+    await gate.promise;
+    throw Error('lost ack');
+  }));
+  const jobs=Promise.allSettled([run('a'),run('b')]);
+  await both.promise;
+  await assert.rejects(run('c'),/DOCUMENT_BUSY/);
+  gate.resolve();
+  const outcomes=await jobs;
+  assert.ok(outcomes.every(x=>x.reason?.message==='lost ack'));
+  assert.equal(total,0);assert.equal(high,2);
+  assert.equal(await lock('next',async()=>true),true);
 });

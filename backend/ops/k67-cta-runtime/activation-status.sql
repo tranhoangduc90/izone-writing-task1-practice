@@ -1,0 +1,52 @@
+-- Run read-only in reading_listening67. One row per course, assignment and button.
+-- A registration or a successful scan does not prove a learner has opened the link.
+WITH status AS (
+ SELECT w.course_id,w.coursework_id,w.product,w.code,w.source_version,w.content_version,
+   w.first_seen,w.last_seen,w.expected,w.copies,w.reason,w.next_check,w.run_id,
+   count(*) FILTER (WHERE t.status='verified') AS verified,
+   count(*) FILTER (WHERE t.status='waiting') AS waiting,
+   count(*) FILTER (WHERE t.status='review') AS review,
+   count(*) FILTER (WHERE t.status='unknown') AS uncertain,
+   count(*) FILTER (WHERE t.status='running' AND t.next_check<=now()) AS abandoned,
+   min(t.first_seen) FILTER (WHERE t.status NOT IN ('gone','verified','review')) AS oldest,
+   string_agg(DISTINCT t.reason,',') FILTER(WHERE t.status NOT IN ('gone','verified')) AS pending_reasons,
+   count(*) FILTER(WHERE t.status='verified' AND t.verified_at<=t.first_seen+interval '15 minutes') AS within_15,
+   count(*) FILTER(WHERE t.status='verified' AND t.verified_at<=t.first_seen+interval '30 minutes') AS within_30,
+   max(t.verified_at) FILTER (WHERE t.status='verified') AS last_verified
+ FROM reading_listening67.cta_activation_work w
+ LEFT JOIN reading_listening67.cta_activation_target t USING(course_id,coursework_id,product,code)
+ GROUP BY w.course_id,w.coursework_id,w.product,w.code
+)
+SELECT *, CASE
+ WHEN uncertain+abandoned>0 THEN 'RECONCILE_ACK'
+ WHEN review>0 THEN 'REVIEW_TARGET'
+ WHEN expected IS NULL THEN 'SOURCE_OR_REGISTRATION_REQUIRED'
+ WHEN expected=0 THEN 'EMPTY_CLASS'
+ WHEN copies=0 THEN 'WAITING_FOR_DOCS'
+ WHEN oldest<=now()-interval '30 minutes' THEN 'MISSING_AFTER_30M'
+ WHEN verified=0 AND oldest<=now()-interval '10 minutes' THEN 'CLASS_NO_LINK_10M'
+ WHEN copies<>expected THEN 'CHECK_SUBMISSIONS'
+ WHEN verified<>copies OR reason IS NOT NULL THEN 'CHECK_PRODUCT'
+ ELSE 'VERIFIED'
+ END AS action
+FROM status ORDER BY course_id,coursework_id,code;
+
+-- Liveness and gap classification. The schedules share a lock. A gap alone does not imply failure.
+WITH series AS (
+ SELECT generate_series(date_trunc('minute',now())-interval '24 hours',date_trunc('minute',now())-interval '1 minute',interval '1 minute') AS slot_at
+), reasons AS (
+ SELECT s.slot_at,CASE WHEN a.status IS NOT NULL THEN a.status
+ WHEN EXISTS(SELECT 1 FROM reading_listening67.cta_native_slot n WHERE n.started_at<s.slot_at+interval '1 minute'
+   AND coalesce(n.finished_at,n.started_at+interval '10 minutes')>s.slot_at) THEN 'native_overlap'
+ WHEN EXISTS(SELECT 1 FROM reading_listening67.cta_automatic_slot p WHERE p.slot_at<s.slot_at AND p.rate_limit_until>s.slot_at) THEN 'provider_wait'
+ WHEN EXISTS(SELECT 1 FROM reading_listening67.cta_automatic_slot p WHERE p.slot_at<s.slot_at AND p.finished_at>s.slot_at) THEN 'prior_slot_busy'
+ ELSE 'unexplained' END AS cause
+ FROM series s LEFT JOIN reading_listening67.cta_automatic_slot a USING(slot_at)
+)
+SELECT cause,count(*) AS slots,max(slot_at) AS last_at FROM reasons GROUP BY cause ORDER BY cause;
+SELECT p.mode,p.max_copies,c.observed_at,
+  CASE WHEN c.observed_at IS NULL OR c.observed_at<now()-interval '5 minutes' THEN 'CHECK_SCANNER'
+       ELSE 'FRESH' END AS freshness,
+  jsonb_array_length(c.payload->'monitored') AS watched,
+  jsonb_array_length(c.payload->'pending') AS queued
+FROM reading_listening67.cta_activation_policy p LEFT JOIN reading_listening67.cta_activation_checkpoint c USING(singleton);

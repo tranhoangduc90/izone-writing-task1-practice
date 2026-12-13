@@ -7,11 +7,14 @@ import { createClassroomReadOnlyClient, createGoogleDocsReadOnlyAuth } from '../
 import { createCtaGoogleFetch, createCtaGoogleQuotaStore, ctaGoogleIdentity } from '../src/reading-listening67/classroom-cta-google-quota.js';
 import { createK67InternalClient, createK67MappingReader, createK67PortalClient, createK67SpeakingClient, createK67WritingSocketClient } from '../src/reading-listening67/classroom-cta-clients.js';
 import { createK67CtaStack } from '../src/reading-listening67/classroom-cta-stack.js';
+import { createCtaActivation } from '../src/reading-listening67/classroom-cta-activation.js';
+import { createCtaActivationStore } from '../src/reading-listening67/classroom-cta-activation-store.js';
+import { createK67NativeStore } from '../src/reading-listening67/classroom-cta-native-store.js';
 import { createAutomaticClassroomCtaScan } from '../src/reading-listening67/classroom-cta-automatic.js';
 import { createFastFoodCtaAdapter } from '../src/reading-listening67/classroom-cta-fast-food.js';
 import { createWritingHomeworkCtaAdapter } from '../src/reading-listening67/classroom-cta-writing-homework.js';
 import { createSpeakingCtaInventoryAdapter } from '../src/reading-listening67/classroom-cta-speaking-inventory.js';
-import { createNativeHomeworkCtaAdapter, createScheduledReadingRegistrar } from '../src/reading-listening67/classroom-cta-native-homework.js';
+import { createNativeHomeworkCtaAdapter, createScheduledHomeworkRegistrar } from '../src/reading-listening67/classroom-cta-native-homework.js';
 import { createClassroomReleaseObservation } from '../src/reading-listening67/classroom-cta-release-observation.js';
 import { createPracticeCtaInventoryAdapter } from '../src/reading-listening67/classroom-cta-native-practice.js';
 import { createClassroomCtaDocumentLock } from '../src/reading-listening67/classroom-cta-pipeline.js';
@@ -44,7 +47,8 @@ if (!automaticScan || typeof automaticScan !== 'object' || Array.isArray(automat
   throw Error('CTA_AUTOMATIC_BUDGET_INVALID');
 }
 
-const pool = new Pool({ connectionString: secret(config.ctaDatabaseFile), max: 4, connectionTimeoutMillis: 4000 });
+const activationEnabled = process.env.K67_CTA_ACTIVATION==='1';
+const pool = new Pool({ connectionString: secret(config.ctaDatabaseFile), max: activationEnabled?7:4, connectionTimeoutMillis: 4000 });
 const mappingPool = new Pool({ connectionString: secret(config.mappingDatabaseFile), max: 2, connectionTimeoutMillis: 4000 });
 for (const connection of [pool, mappingPool]) connection.on('error', () => log({ stage: 'postgres', errorCode: 'CTA_DB_CONNECTION_LOST' }));
 const getMappings = createK67MappingReader({ pool: mappingPool });
@@ -71,7 +75,7 @@ SELECT JSON_OBJECT(
   )), JSON_ARRAY())
 ) AS payload
 FROM course_classes cc JOIN courses c ON c.id=cc.course_id
-WHERE c.short_name='67' AND c.deleted_at IS NULL AND cc.deleted_at IS NULL AND cc.status='on_going'`;
+WHERE c.id=5 AND c.short_name='67' AND c.deleted_at IS NULL AND cc.deleted_at IS NULL AND cc.status='on_going'`;
 const getPortal = () => metabase('/api/dataset', { database: config.portal.databaseId, type: 'native', native: { query: portalSql } });
 const quotaMode = process.env.K67_CTA_GOOGLE_QUOTA_MODE ?? 'off';
 if (!['off', 'observe', 'guard'].includes(quotaMode)) throw Error('CTA_GOOGLE_QUOTA_MODE_INVALID');
@@ -88,7 +92,11 @@ const traceGoogle = (url, options) => {
 };
 const quotaTransport = (file, account, labels = {}) => quotaMode === 'off' ? traceGoogle : createCtaGoogleFetch({
   identity: ctaGoogleIdentity(JSON.parse(secret(file)), account),
-  quota: quotaStore, limits: config.googleQuotaLimits,
+  quota: quotaStore, limits: config.googleQuotaLimits??(activationEnabled?{
+    classroom:{read:{project:{limit:450},account:{limit:330}}},
+    docs:{read:{project:{limit:200},account:{limit:48}},write:{project:{limit:100},account:{limit:30}}},
+    drive:{read:{project:{limit:240},account:{limit:120}}},
+  }:undefined),
   enforce: () => !!quotaStore && quotaContext.getStore() === true,
   flow: () => quotaContext.getStore() === true ? 'automatic_cta' : 'other',
   log, ...labels,
@@ -217,7 +225,19 @@ const fallbackTemplateDocs=fallbackDocsAuth
 const practiceReleaseObservation=config.practiceClassroomScheduleObservation===true?createClassroomReleaseObservation({pool}):undefined;
 const practiceProducts={};
 const authorizePracticeSource=createPracticeMappingAuthority({pool:mappingPool});
-const lockPracticeDoc=createClassroomCtaDocumentLock({pool});
+const heldDocument=new AsyncLocalStorage();
+const acquireDoc=createClassroomCtaDocumentLock({pool});
+const lockPracticeDoc=(id,action)=>heldDocument.getStore()===id?action():
+  acquireDoc(id,()=>heldDocument.run(id,action));
+const activationStore=activationEnabled?createCtaActivationStore({pool}):null;
+if(activationStore){
+  if(!quotaStore)throw Error('CTA_ACTIVATION_QUOTA_REQUIRED');
+  await activationStore.policy();
+  await activationStore.load();
+}
+const activation=activationStore?createCtaActivation({store:activationStore,getPortal,getMappings,log,
+  docs,verifyCopy,lockDocument:lockPracticeDoc,autoEnroll:config.autoEnroll===true,
+  nativeStore:createK67NativeStore({pool,runtimeVersion})}):null;
 let practiceWriter;
 if(config.practiceClassroomWriter!==undefined){
   const {primaryCredentialsFile,fallbackCredentialsFile}=config.practiceClassroomWriter??{};
@@ -250,23 +270,24 @@ const practiceVerifier=Object.keys(practiceProducts).length?createPracticeVerifi
 const runAutomatic = autoAdapters.length ? createAutomaticClassroomCtaScan({
   get:classroomGet,fallbackGet:classroomFallbackGet,docs:templateDocs,fallbackDocs:fallbackTemplateDocs,
   adapters:autoAdapters,log,classroomSchedules:practiceReleaseObservation,maxScheduleCourses:config.practiceClassroomScheduleCourses ?? 0,
-  ...automaticScan, quotaRetry: quotaStore,
+  ...automaticScan, quotaRetry: quotaStore, activation,
 }) : undefined;
 const scanAutomatic = runAutomatic && (input => quotaContext.run(true, () => runAutomatic(input)));
 const workSignal = createK67CtaWorkSignal();
 
 const { runtime, manualDocuments, ready } = createK67CtaStack({
   pool, runtimeVersion, getPortal, getMappings, classroomGet, classroomFallbackGet, docs, verifyCopy, speakingApi, log,
-  autoEnroll: config.autoEnroll === true, scanAutomatic, speakingInventory: speakingAdapter,
+  autoEnroll: config.autoEnroll === true, scanAutomatic, activation, speakingInventory: speakingAdapter,
   onWorkAvailable: workSignal.notify,
   writingConfiguration: writingPool ? {
     readRegistry: createK67WritingRegistry({ pool: writingPool, useReadonlyView: config.writing.useReadonlyView === true,
       classCodes: config.writing.classCodes }),
     submit: writingSubmit,
   } : undefined,
-  readingHomework: createScheduledReadingRegistrar({ request: readingHomework, log,
+  readingHomework: createScheduledHomeworkRegistrar({ name:'reading_homework', activation, request: readingHomework, log,
     adapter: autoAdapters.find(product => product.name === "reading_homework") }),
-  listeningHomework: (event, assignmentCode) => listeningHomework('/api/listening-homework67/admin/register-cta', event, { assignmentCode }),
+  listeningHomework: createScheduledHomeworkRegistrar({name:'listening_homework',activation,request:listeningHomework,log,
+    adapter: autoAdapters.find(product => product.name === 'listening_homework') }),
   readingPractice: event => readingPractice('/api/admin/register-cta', event),
   listeningPractice: event => listeningPractice('/api/admin/register-cta', event),
   async resolveSpeakingCourse(scope) {

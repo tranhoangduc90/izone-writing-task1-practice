@@ -58,7 +58,7 @@ function productScope(adapter) {
 
 export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallbackDocs, adapters,
   maxCourses = 12, maxAssignments = 12, maxCopies = 4, maxScheduleCourses = 0,
-  log = () => {}, clock = Date.now, classroomSchedules, quotaRetry }) {
+  log = () => {}, clock = Date.now, classroomSchedules, quotaRetry, activation }) {
   if ((fallbackGet !== undefined && typeof fallbackGet !== 'function') ||
       (fallbackDocs !== undefined && (typeof fallbackGet !== 'function' || typeof fallbackDocs?.read !== 'function')) ||
       ![maxCourses, maxAssignments, maxCopies].every(limit => Number.isSafeInteger(limit) && limit > 0) ||
@@ -208,6 +208,16 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
     const started = clock();
     const result = { status: 'done', courses: 0, assignments: 0, created: 0, verified: 0, pending: 0, deferred: 0, readOnly };
     const failures = [];
+    const lane=await activation?.begin({runId});
+    if(lane) {
+      const s=lane.state;
+      lastCourseId=s.lastCourseId; lastScheduleCourseId=s.lastScheduleCourseId;
+      lastPriorityScheduleCourseId=s.lastPriorityScheduleCourseId;
+      for(const [map,entries] of [[offset,s.offset],[copyOffsets,s.copies],[latestCoursework,s.latest]]){
+        map.clear();
+        for(const [key,value] of entries??[])map.set(key,value);
+      }
+    }
     const recordFailure = (stage, step, scope, error) => {
       const errorCode = automaticCtaErrorCode(error);
       const diagnostic = ctaErrorDetail(error?.ctaDiagnostic);
@@ -290,8 +300,17 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
       }
     }
     const courses = [...(result.rateLimited ? [] : managed.values())].sort((a, b) => a.courseId.localeCompare(b.courseId));
-    if (maxScheduleCourses && courses.length && scheduleObservers.length)
-      await sweepDrafts(courses, runId, result, recordRateLimit);
+    if(lane&&!result.rateLimited)await lane.prepare(managed,result.status==='done',recordRateLimit);
+    // A due assignment can use the existing draft observation window. Always join both
+    // operations before releasing the scheduler lock, even after a dependency failure.
+    const sweep=maxScheduleCourses&&courses.length&&scheduleObservers.length&&!result.rateLimited?
+      sweepDrafts(courses,runId,result,recordRateLimit).catch(error=>{
+        result.status='partial';
+        emit('automatic_classroom_schedule_pass',runId,{errorCode:automaticCtaErrorCode(error)});
+        if(throttled(error))recordRateLimit(error);
+      }):null;
+    if(!lane?.priority.length)await sweep;
+    try {
     const anchor = courses.findIndex(course => course.courseId === lastCourseId) + 1;
     const rotation = courses.slice(anchor).concat(courses.slice(0, anchor));
     // Give scoped pilots a bounded share and keep capacity for ordinary discovery.
@@ -323,21 +342,35 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
       ? rotation.find(course => course !== retry)
       : undefined;
     const resume = retry ? (ordinary ? [ordinary, retry] : [retry]) : [];
-    const selectedCourses = [...new Set([...resume, ...priority, ...rotation])].slice(0, maxCourses);
+    const urgent=lane?.priority.slice(0,Math.max(1,priorityLimit))??[];
+    const selectedCourses = [...new Set([...resume, ...urgent, ...priority, ...rotation])].slice(0, maxCourses);
+    // Preserve the regular cursor and visit a regular course even after a burst.
+    if(urgent.length&&maxCourses>1){
+      const normal=selectedCourses.find(c=>!urgent.includes(c)&&!priority.includes(c)&&c!==retry);
+      if(normal)selectedCourses.unshift(...selectedCourses.splice(selectedCourses.indexOf(normal),1));
+    }
     scan: for (const course of result.rateLimited ? [] : selectedCourses) {
+      if(lane?.blocked.has(course.courseId)){
+        result.status='partial';
+        emit('activation_scope',runId,{courseId:course.courseId,status:'review',reason:'CTA_SCOPE_CONFLICT'});
+        continue;
+      }
+      if(lane&&clock()-started>51_000)break;
       if (course === dueCourse) lastPriorityScheduleCourseId = course.courseId;
       lastVisitWasRetry = course === retry;
       const storedAssignment = stored.get(course.courseId)?.courseWorkId;
       const interruptedAssignment = storedAssignment ?? interruptedCourses.get(course.courseId);
       interruptedCourses.delete(course.courseId);
       newCourses.delete(course.courseId);
-      if (course !== retry && (course === ordinary || !priority.includes(course))) lastCourseId = course.courseId;
+      if (course !== retry && (course === ordinary || !priority.includes(course)&&!urgent.includes(course))) lastCourseId = course.courseId;
       result.courses++;
       let selectedReader,work,assignmentCursor,promoted;
       for (const [index, reader] of course.readers.entries()) {
         try {
           const all = [];
-          for await (const item of reader.inventory.copyAssignments(course.courseId)) {
+          const cached=lane?.cache.get(course.courseId);
+          const inventory=cached?.reader===reader?cached.items:reader.inventory.copyAssignments(course.courseId);
+          for await (const item of inventory) {
             if (products.some(product => product.includes(course.courseId,item.courseworkId))) all.push(item);
           }
           const resumeIndex = all.findIndex(item => item.courseworkId === interruptedAssignment);
@@ -356,6 +389,11 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
           if (resumeIndex < 0 && head && previous !== undefined && latest !== previous && !work.includes(head)) {
             promoted = head;
             work = [head, ...work.slice(0, maxAssignments - 1)];
+          }
+          const accelerated=resumeIndex<0&&lane?.select(course.courseId,all);
+          if(accelerated) {
+            promoted=accelerated;
+            work=[accelerated,...work.filter(w=>w!==accelerated).slice(0,maxAssignments-1)];
           }
           selectedReader = reader;
           if (!maxScheduleCourses && classroomSchedules) {
@@ -383,18 +421,26 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
       for (const item of work) {
         const { courseId, courseworkId, sourceVersion, templateIds } = item;
         const scope = { courseId, courseWorkId: courseworkId };
-        let native;
-        for (const product of products.filter(adapter => adapter.includes(courseId,courseworkId))) {
+        let native,unavailable;
+        const visit=lane?.visit(item);
+        const included=products.filter(adapter=>adapter.includes(courseId,courseworkId));
+        const order=visit?.expedited?visit.order(included):included;
+        for (const product of order) {
+          if(visit?.expedited&&clock()-started>47_000){visit.wake(0,'CTA_SCAN_BUDGET');break;}
+          if(result.rateLimited)break scan;
           const productScope = {...scope,product:product.name,accountIndex};
           const beforeRollout = Number.isFinite(product.writeNotBeforeMs) &&
             !(Date.parse(sourceVersion) >= product.writeNotBeforeMs);
           const readOnly = product.readOnly || beforeRollout;
           let matches;
           try {
+            if(unavailable)break;
             matches = await templateMatches(templateIds,product,item,selectedReader);
           } catch (error) {
             result.status = 'partial';
             const step = /^CTA_TEMPLATE_HTTP_[45]\d\d$/.test(automaticCtaErrorCode(error)) ? 'read_template' : 'match_source';
+            if(visit&&step==='read_template')unavailable=error;
+            if(visit&&!readOnly)await visit.error(product.name,null,error);
             recordFailure('automatic_classroom_assignment', step, {...productScope,readOnly}, error);
             if (throttled(error) && await postpone(error, courseId, courseworkId)) break scan;
             continue;
@@ -407,8 +453,10 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
               if (!product.readOnly && beforeRollout) logScope.writeDeferred = 'before_rollout';
               if (match.errorCode) throw Object.assign(Error(match.errorCode), {code:match.errorCode});
               result.assignments++;
-              const receipt = await product.registerAssignment({...scope,sourceVersion,readOnly,
+              const target=visit?.enabled&&!readOnly?visit.row(product.name,match.code):null;
+              const register=()=>product.registerAssignment({...scope,sourceVersion,readOnly,
                 assignmentCode:match.code,templateDocumentId:match.id,course,readClassroom,accountIndex});
+              const receipt = target?await activation.register(target,register):await register();
               if (receipt?.ok !== true || !['registered', 'eligible'].includes(receipt.status)
                 || typeof receipt.className !== 'string' || !receipt.className || (readOnly && receipt.created)) {
                 throw Object.assign(Error('CTA_ASSIGNMENT_REGISTRATION_UNVERIFIED'), {code:'CTA_ASSIGNMENT_REGISTRATION_UNVERIFIED'});
@@ -427,9 +475,12 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
               const key = JSON.stringify([courseId, courseworkId, product.name, match.code]);
               const cursor = (copyOffsets.get(key) ?? 0) % Math.max(1, copies.length);
               const copyAction = readOnly ? product.inspectCopy : product.registerCopy;
-              const batch = copyAction ? copies.slice(cursor).concat(copies.slice(0, cursor)).slice(0, maxCopies) : [];
+              const ordered=copies.slice(cursor).concat(copies.slice(0,cursor));
+              const batch=!copyAction?[]:target?await visit.choose(target,receipt,native,ordered,maxCopies):ordered.slice(0,maxCopies);
               if (copyAction) result.deferred += copies.length - batch.length;
-              for (const [index, source] of batch.entries()) {
+              let attemptedCopies=0;
+              const processCopy=async(index,source)=>{
+                attemptedCopies++;
                 const { documentId, classroom } = source;
                 const sourceTag = createHash('sha256').update(classroomSourceKey(source)).digest('hex').slice(0, 24);
                 // Advance per copy so a limited or conflicted document cannot starve the rest of the class.
@@ -437,8 +488,11 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
                 if (copyOffsets.size >= 2048) copyOffsets.delete(copyOffsets.keys().next().value);
                 copyOffsets.set(key, cursor + index + 1);
                 try {
-                  const proof = await copyAction.call(product, { doc_id: documentId, classroom_course_id: courseId, coursework_id: courseworkId,
-                    submission_id: classroom.submissionId, student_id: classroom.studentId, class_name: receipt.className },match.code,receipt,{readClassroom,accountIndex,templateDocumentId:match.id});
+                  const event={doc_id:documentId,classroom_course_id:courseId,coursework_id:courseworkId,
+                    submission_id:classroom.submissionId,student_id:classroom.studentId,class_name:receipt.className};
+                  const details={readClassroom,accountIndex,templateDocumentId:match.id};
+                  const task=()=>copyAction.call(product,event,match.code,receipt,details);
+                  const proof=target?await activation.execute({row:target,source,product,receipt,event,details,task}):await task();
                   const permitted = readOnly ? ['eligible', 'review'] : ['pending', 'verified'];
                   if (proof?.documentId !== documentId || !permitted.includes(proof.status)) {
                     throw Object.assign(Error('CTA_DOC_RECEIPT_UNVERIFIED'), { code: 'CTA_DOC_RECEIPT_UNVERIFIED' });
@@ -459,12 +513,24 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
                   else {
                     result.status = 'partial';
                     recordFailure('automatic_classroom_copy', readOnly ? 'inspect_copy' : 'register_copy', {...logScope,sourceTag}, error);
-                    if (throttled(error) && await postpone(error, courseId, courseworkId)) break scan;
+                    if (throttled(error))return await postpone(error,courseId,courseworkId)?'stop':'defer';
                   }
                 }
+              };
+              for(let index=0;index<batch.length;){
+                if(lane&&clock()-started>48_000){visit.wake(0,'CTA_SCAN_BUDGET');break;}
+                const width=target&&visit.expedited&&process.memoryUsage().rss<95*1024*1024?2:1;
+                const slice=batch.slice(index,index+width);
+                const outcomes=await Promise.allSettled(slice.map((source,i)=>processCopy(index+i,source)));
+                const failed=outcomes.find(entry=>entry.status==='rejected');
+                if(failed)throw failed.reason;
+                if(outcomes.some(entry=>entry.value==='stop'))break scan;
+                if(outcomes.some(entry=>entry.value==='defer'))break;
+                index+=slice.length;
               }
+              if(visit?.expedited&&attemptedCopies)visit.advance(product.name);
               emit('automatic_classroom_assignment', runId, { ...logScope, status: receipt.status, created: receipt.created,
-                submissions, waitingForDocs, attachedTemplateOnly, copyCount: copies.length, attemptedCopies: batch.length, readOnly });
+                submissions, waitingForDocs, attachedTemplateOnly, copyCount: copies.length, attemptedCopies, readOnly });
             } catch (error) {
               const errorId = automaticCtaErrorCode(error);
               if(product.name==='speaking_homework' &&
@@ -473,16 +539,27 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
                 continue;
               }
               result.status = 'partial';
+              if(visit&&!readOnly)await visit.error(product.name,match.code,error);
               recordFailure('automatic_classroom_assignment', match.errorCode ? 'match_source' : assignmentStep, {...logScope,readOnly}, error);
               if (throttled(error) && await postpone(error, courseId, courseworkId)) break scan;
             }
           }
         }
+        await visit?.end();
         await settle(courseId, courseworkId);
         if (item !== promoted) offset.set(courseId, ++assignmentCursor);
       }
     }
-    emit('automatic_classroom_scan', runId, { ...result, elapsedMs: clock() - started });
+    } finally {
+      if(sweep)await sweep;
+    }
+    if(lane) {
+      Object.assign(lane.state,{lastCourseId,lastScheduleCourseId,lastPriorityScheduleCourseId,
+        offset:[...offset].slice(-1024),latest:[...latestCoursework].slice(-1024),copies:[...copyOffsets].slice(-2048)});
+      await lane.persist();
+    }
+    emit('automatic_classroom_scan', runId, { ...result,
+      ...(lane?{activation:lane.mode,rssMiB:Math.ceil(process.memoryUsage().rss/1048576)}:{}),elapsedMs: clock() - started });
     return failures.length ? {...result,failureDetails:failures} : result;
   };
 }

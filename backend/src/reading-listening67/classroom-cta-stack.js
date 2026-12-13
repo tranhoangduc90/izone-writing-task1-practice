@@ -1,3 +1,4 @@
+import { withActivationWaits } from './classroom-cta-activation-store.js';
 import { pairedHomeworkCtaFragments } from './web-homework-docs.js';
 import { createClassroomCtaDiscovery } from './classroom-cta-discovery.js';
 import { createK67ClassroomScope } from './classroom-cta-scope.js';
@@ -112,7 +113,7 @@ export function verifyK67FinalProof(docs) {
 
 export function createK67CtaStack({ pool, runtimeVersion, getPortal, getMappings, classroomGet, classroomFallbackGet, resolveSpeakingCourse,
   docs, verifyCopy, speakingApi, readingHomework, listeningHomework, readingPractice, listeningPractice,
-  writingConfiguration, scanAutomatic, speakingInventory, autoEnroll = false, onWorkAvailable = () => {}, log = () => {} }) {
+  writingConfiguration, scanAutomatic, activation, speakingInventory, autoEnroll = false, onWorkAvailable = () => {}, log = () => {} }) {
   const store = createReadingListening67Store({ pool });
   const nativeStore = createK67NativeStore({ pool, runtimeVersion });
   const writing = writingConfiguration
@@ -132,7 +133,7 @@ export function createK67CtaStack({ pool, runtimeVersion, getPortal, getMappings
       return readFallback(scope);
     }
   }
-  const listScope = createK67ClassroomScope({ getPortal, getMappings,
+  const readScope = createK67ClassroomScope({ getPortal, getMappings,
     async getClassroomCourse(id) {
       const fields = { fields: 'id,name,courseState' };
       try {
@@ -142,6 +143,14 @@ export function createK67CtaStack({ pool, runtimeVersion, getPortal, getMappings
         return classroomFallbackGet('courses/' + id, fields);
       }
     } });
+  const listScope=async request=>{
+    const result=await readScope(request);
+    if(!activation)return result;
+    const checked=result.courses.filter(c=>c.classroomName.trim().toUpperCase()===c.classCode);
+    const missing=[...result.missing,...result.courses.filter(c=>!checked.includes(c))
+      .map(c=>({courseId:c.courseId,classCode:c.classCode,reason:'CTA_COURSE_NAME_CONFLICT'}))];
+    return {...result,courses:checked,missing,status:missing.length?'partial':'done'};
+  };
   const speaking = createK67SpeakingCta({
     api: speakingApi, docs, lockDocument, ownsScope: nativeStore.ownsScope, nativeInventory: speakingInventory, log,
     async getSnapshot(scope, { speakingSnapshot } = {}) {
@@ -190,7 +199,7 @@ export function createK67CtaStack({ pool, runtimeVersion, getPortal, getMappings
           errorCode: /^[A-Z0-9_]{1,100}$/.test(error?.code || '') ? error.code : 'CTA_WRITING_OUTCOME_UNKNOWN' });
       }
     } : undefined });
-  const process = createClassroomCtaProcessor({ store, adapters, verifyProof: verifyK67FinalProof(docs),
+  const process = createClassroomCtaProcessor({ store:activation?withActivationWaits(store,pool):store, adapters, verifyProof: verifyK67FinalProof(docs),
     ownsScope: nativeStore.ownsScope, ownsJob: nativeStore.ownsJob, lockDocument,
     // A recovered job rechecks each native link before acknowledging. Registrars avoid repeat writes.
     canReuseProof: () => false, log,

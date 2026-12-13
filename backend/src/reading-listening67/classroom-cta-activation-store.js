@@ -16,7 +16,7 @@ export function activationWaiting(reason) {
 export function activationOutcome(code, {writing=true, attempts=0, retryAt=0, now=Date.now()}={}) {
   const reason = /^[A-Z0-9_]{1,100}$/.test(code || '') ? code : 'CTA_AUTOMATIC_UNKNOWN';
   const temporary = activationWaiting(reason) || /(?:_429|_RATE_LIMITED|_QUOTA_LIMIT|_COOLING_DOWN)$/.test(reason) || retryAt>now;
-  const review = /(?:CONFLICT|AMBIGUOUS|DENIED|NOT_AUTHORIZED|MISMATCH|TARGET_CHANGED|SOURCE_CHANGED|SUBMITTED|RETURNED|UNAUTHORIZED|FORBIDDEN|_403|_404|WRONG_OWNER|DUPLICATE|PERMISSION|NOT_WRITABLE|REVOKED|POSITION_CHANGED|NOT_ENABLED|PAIR_INVALID|REVIEW_REQUIRED|INVALID_SCOPE)/.test(reason);
+  const review = /(?:CONFLICT|AMBIGUOUS|DENIED|NOT_AUTHORIZED|MISMATCH|TARGET_CHANGED|SOURCE_CHANGED|SUBMITTED|RETURNED|UNAUTHORIZED|FORBIDDEN|_403|_404|WRONG_OWNER|OWNER_CHANGED|DUPLICATE|PERMISSION|NOT_WRITABLE|REVOKED|POSITION_CHANGED|NOT_ENABLED|PAIR_INVALID|REVIEW_REQUIRED|INVALID_SCOPE)/.test(reason);
   const unknown = writing && !temporary && !review;
   const status = review ? 'review' : unknown ? 'unknown' : temporary ? 'waiting' : attempts>=7 ? 'review' : 'pending';
   const delay = status==='unknown' ? 3 : status==='waiting' ? 2 : Math.min(60, 2**Math.min(attempts,6));

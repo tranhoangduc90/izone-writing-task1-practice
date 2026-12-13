@@ -63,7 +63,7 @@ test('PostgreSQL journal, two clocks, lost ACK, delayed copies and three simulta
   const clock=()=>now;
   const store=createCtaActivationStore({pool,clock});
   assert.equal((await store.policy()).mode,'off');
-  await db.exec("UPDATE reading_listening67.cta_activation_policy SET mode='live',max_copies=3");
+  await db.exec("UPDATE reading_listening67.cta_activation_policy SET mode='live',max_copies=2");
   const rooms=[71,72,73].map(classroom);
   const offset=now;
   let mapped=false,started=false,generation=0;
@@ -93,6 +93,12 @@ test('PostgreSQL journal, two clocks, lost ACK, delayed copies and three simulta
   const entrance=(id,skill,marker)=>'https://tranhoangduc90.github.io/izone-ai-team-pages/'+
     (skill==='READING'?'reading-skills67/':'listening-homework/')+
     '?documentId='+id+'&assignmentCode='+marker+'&classroomHomework=1&contentVersion=v1';
+  const coordinators=new Set(),writerLocks=new Set();
+  const acquire=set=>async(id,action)=>{
+    assert.ok(!set.has(id),'lock contention');
+    set.add(id);
+    try{return await action();}finally{set.delete(id);}
+  };
   const adapter=(name,skill,marker)=>({
     name,readOnly:false,writeNotBefore:new Date(offset-1000).toISOString(),findCode:()=>marker,
     async registerAssignment(input){
@@ -102,6 +108,9 @@ test('PostgreSQL journal, two clocks, lost ACK, delayed copies and three simulta
     },
     async registerCopy(event){
       const id=event.doc_id,k=id+marker;
+      assert.ok(coordinators.has(id),'missing dispatch lock');
+      if(skill==='SPEAKING')assert.ok(writerLocks.has(id),'missing direct writer lock');
+      else await acquire(writerLocks)(id,async()=>true); // remote worker can take the writer lock
       writes.set(k,(writes.get(k)??0)+1);
       const link=entrance(id,skill,marker);
       links.set(id,{...links.get(id),[skill]:link});
@@ -119,7 +128,7 @@ test('PostgreSQL journal, two clocks, lost ACK, delayed copies and three simulta
   const services={getPortal:async()=>portal(started?rooms:[],now),getMappings:async()=>mapped?rooms.map(approved):[],
     autoEnroll:true,nativeStore:{ownership:async row=>enrolled.has(row.courseId)?1:null,
       enrollScope:async row=>{enrolled.add(row.courseId);return {status:'enrolled',epoch:1};}},
-    store,clock,docs,lockDocument:async(id,fn)=>fn(),log:q=>logs.push(q)};
+    store,clock,docs,lockDocument:acquire(writerLocks),dispatchDocument:acquire(coordinators),log:q=>logs.push(q)};
   const restart=()=>{
     generation++;
     return createAutomaticClassroomCtaScan({get,docs,adapters,clock,activation:createCtaActivation(services),
@@ -161,9 +170,11 @@ test('PostgreSQL journal, two clocks, lost ACK, delayed copies and three simulta
     student_id:context.source.classroom.studentId,submission_id:context.source.classroom.submissionId};
   assert.equal((await scheduled(event,code,await docs.read(id),context)).status,'verified');
   assert.equal(writes.get(id+code),1);
+  const unchanged=await docs.read(id);
   const changed=await docs.read(id);
   changed.tabs[0].tabProperties.tabId='another';
-  await assert.rejects(scheduled(event,code,changed,context),/CTA_POSITION_CHANGED/);
+  docs.read=async()=>changed;
+  await assert.rejects(scheduled(event,code,unchanged,context),/CTA_POSITION_CHANGED/);
   assert.equal(writes.get(id+code),1);
   await db.exec(`CREATE TABLE reading_listening67.source_document AS SELECT '1' course_id,'2' coursework_id,
     '3' submission_id,'doc' document_id,'run' cta_execution_id,'lease' cta_dispatch_token,
@@ -203,9 +214,10 @@ test('Listening old, excluded and stale work remain on the original API, current
 test('empty sibling is quarantined only with the same confirmed owner and two empty states',async()=>{
   const a=classroom(121);
   const other='612345';
-  let bad=false,wrong=false;
+  let bad=false,wrong=false,learner=false;
   const reader={readClassroom:async(path,params)=>{
     const id=path.split('/')[1];
+    if(path.endsWith('/students'))return learner?{students:[{courseId:id}]}:{};
     if(path.endsWith('/teachers/me'))return {courseId:id,userId:'101'};
     if(path.endsWith('/courseWork'))return bad&&params.courseWorkStates==='DRAFT'?{courseWork:[{id:'301'}]}:{};
     return {id,courseState:'ACTIVE',ownerId:id===other&&wrong?'707':'101'};
@@ -220,7 +232,9 @@ test('empty sibling is quarantined only with the same confirmed owner and two em
   assert.deepEqual([...got.blocked],[other]);
   bad=true;
   assert.equal((await read()).size,0);
-  bad=false;wrong=true;
+  bad=false;learner=true;
+  assert.equal((await read()).size,0);
+  learner=false;wrong=true;
   assert.equal((await read()).size,0);
   assert.equal((await emptyDuplicates(snap,[],managed,()=>{})).size,0);
 });
@@ -247,4 +261,14 @@ test('two writers reserve two DB clients, reuse their session for a nested key, 
   assert.ok(outcomes.every(x=>x.reason?.message==='lost ack'));
   assert.equal(total,0);assert.equal(high,2);
   assert.equal(await lock('next',async()=>true),true);
+});
+
+test('one concurrent extra copy only with both RSS and charged memory headroom',async()=>{
+  const {copyWidth}=await import('../src/reading-listening67/classroom-cta-automatic.js');
+  const width=(rss,used,max=128)=>copyWidth({rss:rss*1048576,read:p=>String((p.endsWith('max')?max:used)*1048576)});
+  assert.equal(width(121,71),2);
+  assert.equal(width(121,85),1);
+  assert.equal(width(141,72),1);
+  assert.equal(width(91,70,100),1);
+  assert.equal(width(101,70,NaN),1);
 });

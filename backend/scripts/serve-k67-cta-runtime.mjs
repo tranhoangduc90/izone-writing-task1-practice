@@ -11,7 +11,7 @@ import { createAutomaticClassroomCtaScan } from '../src/reading-listening67/clas
 import { createFastFoodCtaAdapter } from '../src/reading-listening67/classroom-cta-fast-food.js';
 import { createWritingHomeworkCtaAdapter } from '../src/reading-listening67/classroom-cta-writing-homework.js';
 import { createSpeakingCtaInventoryAdapter } from '../src/reading-listening67/classroom-cta-speaking-inventory.js';
-import { createNativeHomeworkCtaAdapter } from '../src/reading-listening67/classroom-cta-native-homework.js';
+import { createNativeHomeworkCtaAdapter, createScheduledReadingRegistrar } from '../src/reading-listening67/classroom-cta-native-homework.js';
 import { createClassroomReleaseObservation } from '../src/reading-listening67/classroom-cta-release-observation.js';
 import { createPracticeCtaInventoryAdapter } from '../src/reading-listening67/classroom-cta-native-practice.js';
 import { createClassroomCtaDocumentLock } from '../src/reading-listening67/classroom-cta-pipeline.js';
@@ -264,7 +264,8 @@ const { runtime, manualDocuments, ready } = createK67CtaStack({
       classCodes: config.writing.classCodes }),
     submit: writingSubmit,
   } : undefined,
-  readingHomework: event => readingHomework('/api/reading-skills67/admin/register-cta', event),
+  readingHomework: createScheduledReadingRegistrar({ request: readingHomework, log,
+    adapter: autoAdapters.find(product => product.name === "reading_homework") }),
   listeningHomework: (event, assignmentCode) => listeningHomework('/api/listening-homework67/admin/register-cta', event, { assignmentCode }),
   readingPractice: event => readingPractice('/api/admin/register-cta', event),
   listeningPractice: event => listeningPractice('/api/admin/register-cta', event),

@@ -69,3 +69,37 @@ export function createNativeHomeworkCtaAdapter({name, request, settings}) {
     inspectCopy: (event, assignmentCode, assignment) => requestCopy(event, assignmentCode, assignment, true),
   };
 }
+
+// The 15-minute worker and automatic scan must register the same Classroom
+// assignment. Never retry a failed native write through a second publisher.
+export function createScheduledReadingRegistrar({adapter, request, log = () => {}}) {
+  return async (event, assignmentCode, _document, context) => {
+    const {classroom_course_id: courseId, coursework_id: courseWorkId, class_name: className,
+      doc_id, submission_id, student_id} = event;
+    const sourceVersion = context.source.classroom.sourceVersion;
+    const native = adapter && !adapter.readOnly && adapter.accepts(assignmentCode)
+      && !adapter.excludedCourseIds.includes(courseId)
+      && (!adapter.scopes.length || adapter.scopes.some(s => s.courseId === courseId && s.courseWorkId === courseWorkId))
+      && Number.isFinite(Date.parse(sourceVersion))
+      && (!adapter.writeNotBefore || Date.parse(sourceVersion) >= Date.parse(adapter.writeNotBefore));
+    if (!native) return request('/api/reading-skills67/admin/register-cta', event);
+    const scope = {courseId, courseWorkId, assignmentCode, sourceVersion};
+    const trace = {stage:'scheduled_reading_homework', runId:context.runId, ...scope};
+    let step = 'assignment';
+    try {
+      const assignment = await adapter.registerAssignment({...scope, readOnly:false});
+      requireReceipt(assignment.status === 'registered' && assignment.className === className,
+        'CTA_CLASS_MISMATCH');
+      step = 'ownership';
+      await context.assertOwnership();
+      step = 'copy';
+      const result = await adapter.registerCopy({doc_id, submission_id, student_id,
+        classroom_course_id:courseId, coursework_id:courseWorkId}, assignmentCode, assignment);
+      log({...trace, step, status:result.status});
+      return result;
+    } catch (error) {
+      log({...trace, step, status:'error', errorCode:/^[A-Z0-9_]{1,100}$/.test(error?.code) ? error.code : 'CTA_UNKNOWN'});
+      throw error;
+    }
+  };
+}

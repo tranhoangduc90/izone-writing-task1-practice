@@ -65,3 +65,24 @@ FROM reading_listening67.cta_activation_checkpoint c,
   LATERAL jsonb_array_elements(coalesce(c.payload->'alerts','[]'::jsonb)) AS a(item),
   LATERAL (SELECT a.item->1 AS i) v
 ORDER BY since;
+
+-- A poll is a change signal only. The work table tracks actual readback and rights.
+WITH targets AS (
+  SELECT (w.v->>0) AS work_key, (w.v->1) AS memo,
+    to_timestamp((p.v->>1)::bigint/1000.0) AS next_scan
+  FROM reading_listening67.cta_activation_checkpoint c
+  CROSS JOIN LATERAL jsonb_array_elements(coalesce(c.payload->'work','[]'::jsonb)) AS w(v)
+  JOIN LATERAL jsonb_array_elements(coalesce(c.payload->'pending','[]'::jsonb)) AS p(v)
+    ON p.v->>0=w.v->>0
+  WHERE (c.payload->'monitored') ? split_part((w.v->>0),'/',1)
+), watches AS (
+  SELECT work_key,next_scan, memo ? 'copySignal' AS has_baseline,
+    to_timestamp((memo->>'copyPollAt')::bigint/1000.0) AS next_poll
+  FROM targets WHERE memo ? 'copySignal' OR memo ? 'previousCount'
+)
+SELECT split_part(work_key,'/',1) AS course_id,split_part(work_key,'/',2) AS coursework_id,
+  has_baseline,next_poll,next_scan,
+  CASE WHEN least(next_poll,next_scan)<now()-interval '2 minutes' THEN 'CHECK_LAG_OR_QUOTA'
+       WHEN NOT has_baseline THEN 'AWAITING_BASELINE'
+       ELSE 'WATCHING' END AS watch
+FROM watches ORDER BY next_poll;

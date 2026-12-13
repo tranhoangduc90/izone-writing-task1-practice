@@ -22,3 +22,10 @@ Trước mỗi lần ghi kiểm lại vị trí hiện tại và vị trí trong
 - Với Reading và Listening Homework, kiểm chính xác trang, tham số và toàn bộ nhãn. Trang cũ cần chủ ERP được duyệt, API đăng ký cũ ở chế độ chỉ kiểm tra và phản hồi cửa vào khớp lớp, chủ, phiên bản và tài liệu. Đường mới phải có phiên bản đã ghim. Không lấy URL trong Docs làm địa chỉ yêu cầu nội bộ.
 - Với Practice, API phải nhận ra chính xác biên nhận đã tồn tại. Nút dùng chung còn phải khớp lớp và chủ ở cửa vào. Chỉ tự đối soát lại `CLASSROOM_PRACTICE_COPY_CONFLICT` có vị trí và phiên bản đã ghim, không chạy writer. Kiểm `activation_reconciled` hoặc `activation_reconciliation_failed`. Sai đích, sai chủ, mất quyền và tín hiệu chưa chắc chắn giữ ở hàng rà soát.
 - Hai ca cần PostgreSQL thật được chạy trên dịch vụ cách ly của PR. Dùng dữ liệu giả. Không trỏ bài thử đó vào CSDL vận hành hoặc kho dùng chung vì harness dọn schema của chính nó.
+
+## Học viên đến sau
+
+- Khi ERP mở lớp hoặc cặp ghép hợp lệ lần đầu, kiểm bài mới nhất ngay cả khi Classroom đã có lớp từ trước. Một lớp lạ chỉ xuất hiện trong danh sách của giáo viên không đi vào hàng ưu tiên này.
+- Với bài đã nhận, bộ quét lưu một giá trị băm của danh sách mã lượt nộp, người học và tệp đính kèm sau khi sắp xếp. Đổi thứ tự hoặc đổi trạng thái nộp đơn thuần không đánh thức luồng ghi. Khi nâng cấp, đối chiếu số bản hoàn tất ở sổ cũ rồi lấy mốc so sánh. Đổi tệp mà không đổi tổng bản trước mốc này cần lượt đối soát thường.
+- Khi đến hạn sau 3 phút, kiểm tối đa 6 bài mỗi lượt theo thứ tự quá hạn, trong ngân sách 18 giây tính từ đầu lượt chuẩn bị. Chỉ đọc danh sách bản, không mở Docs khi so sánh. Nếu thay đổi, đưa đúng bài lên đầu lượt xử lý, kiểm lại nguồn và quyền từng sản phẩm. Hàng bài thông thường và đối soát sâu 6 giờ vẫn chạy. Khi bị giới hạn, tôn trọng Retry-After. Với nhiều bài hoặc quota thấp, thời gian chờ thực có thể dài hơn 3 phút.
+- Xem truy vấn cuối trong activation-status.sql, log activation_copy_poll, activation_copy_poll_failed và activation_copy_set_changed. Nếu trễ hơn 2 phút sau hạn, đối chiếu quota, lượt trước và hai lịch dùng chung khóa. Không công bố giá trị băm hoặc thông tin cá nhân.

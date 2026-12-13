@@ -67,7 +67,7 @@ test('PostgreSQL journal, two clocks, lost ACK, delayed copies and three simulta
   await db.exec("UPDATE reading_listening67.cta_activation_policy SET mode='live',max_copies=2");
   const rooms=[71,72,73].map(classroom);
   const offset=now;
-  let mapped=false,started=false,generation=0;
+  let mapped=false,started=false,generation=0,joined=false;
   const writes=new Map(),registrations=new Set(),links=new Map(),logs=[],enrolled=new Set();
   const inventory=new Map();
   const sourceVersion=new Date(now).toISOString();
@@ -82,7 +82,7 @@ test('PostgreSQL journal, two clocks, lost ACK, delayed copies and three simulta
       ...Array.from({length:18},(_,i)=>({id:String(i+1),name:'Ordinary '+i,courseState:'ACTIVE'}))]};
     const [,id,,w]=path.split('/');
     if(!rooms.some(c=>c.courseId===id)){inventory.set(id,(inventory.get(id)??0)+1);return {courseWork:[]};}
-    if(path.endsWith('/studentSubmissions'))return {studentSubmissions:Array.from({length:20},(_,i)=>{
+    if(path.endsWith('/studentSubmissions'))return {studentSubmissions:Array.from({length:joined&&id===rooms[0].courseId?21:20},(_,i)=>{
       const attached=i!==19||now-offset>=5*minute;
       return {id:'2'+id+i,userId:'3'+id+i,courseId:id,courseWorkId:workId(id),state:attached?'CREATED':'NEW',
         assignmentSubmission:{attachments:attached?[{driveFile:{id:documentId(id,i),
@@ -164,6 +164,27 @@ test('PostgreSQL journal, two clocks, lost ACK, delayed copies and three simulta
   scan=restart();
   for(let i=0;i<5;i++)await tick();
   assert.equal([...writes.values()].reduce((v,n)=>v+n,0),180);
+  assert.ok(logs.some(e=>e.stage==='activation_copy_poll'&&e.checked>0));
+  assert.ok(!logs.some(e=>e.stage==='activation_copy_set_changed'));
+  // A student joins after all links are verified. Nothing updates the coursework.
+  const key=rooms[0].courseId+'/'+workId(rooms[0].courseId);
+  const checkpoint=await store.load();
+  const memo=new Map(checkpoint.work).get(key);
+  assert.ok(memo.copySignal);
+  // Start exactly at the next probe, before the slower ordinary rotation.
+  now=Math.max(now,memo.copyPollAt);
+  assert.ok(new Map(checkpoint.pending).get(key)>now);
+  joined=true;
+  scan=restart();
+  for(let i=0;i<6;i++)await tick();
+  assert.ok(logs.some(e=>e.stage==='activation_copy_set_changed'&&e.courseId===rooms[0].courseId));
+  assert.equal(writes.size,183);
+  assert.equal(links.size,61);
+  scan=restart();
+  for(let i=0;i<4;i++)await tick();
+  assert.deepEqual(await counts(),[{status:'verified',n:183}]);
+  assert.equal([...writes.values()].reduce((v,n)=>v+n,0),183);
+  assert.equal(registrations.size,9);
   assert.doesNotMatch(JSON.stringify(await store.load()),/doc_fixture|studentId|entryUrl/);
   const c=rooms[0],id=documentId(c.courseId,0);
   const context={source:{documentId:id,classroom:{sourceVersion,courseId:c.courseId,courseworkId:workId(c.courseId),
@@ -395,4 +416,64 @@ test('Legacy Homework must match the canonical page, original owner, actual docu
     }
     assert.equal((await go(link)).status,'verified');
   }
+});
+
+test('probe upgrades, 429 and frozen Coursework times do not grant access or erase the ordinary deadline',async()=>{
+  const room=classroom(500),other=classroom(501),id=room.courseId;
+  let now=Date.now(),calls=0,limit=0;
+  const key=id+'/700',version=new Date(now-5*60*minute).toISOString();
+  const originalDeadline=now+360*minute;
+  let checkpoint={discoveryEpoch:now,monitored:[id],approvedCourses:[id],pending:[[key,originalDeadline]],
+    work:[[key,{v:version,at:now-60*minute,attempted:true}]]};
+  let mode='live',active=[room],digest='a'.repeat(64),quota=false;
+  const item={courseId:id,courseworkId:'700',sourceVersion:version};
+  const inventory={
+    async *copyAssignments(courseId){ yield {...item,courseId}; },
+    async copySignal(c,w){
+      assert.equal(c,id);
+      assert.equal(w,'700');
+      calls++;
+      if(quota)throw Object.assign(Error('quota'),{status:429,retryAfter:'300'});
+      return {digest,count:20};
+    },
+  };
+  const managed=new Map([room,other].map(c=>[c.courseId,{
+    courseId:c.courseId,classroomName:c.classCode,readers:[{inventory}],
+  }]));
+  const logs=[];
+  const check=async()=>{
+    const svc=createCtaActivation({
+      clock:()=>now,log:e=>logs.push(e),getPortal:async()=>portal(active,now),getMappings:async()=>active.map(approved),
+      store:{policy:async()=>({mode}),load:async()=>structuredClone(checkpoint),save:async value=>{checkpoint=value;},
+        overview:async()=>[{courseId:id,courseWorkId:'700',expected:20,verified:20,copies:20,observed:20}]},
+    });
+    const lane=await svc.begin({runId:randomUUID()});
+    await lane.prepare(managed,true,()=>{limit++;});
+    return lane.priority.map(c=>c.courseId);
+  };
+  assert.deepEqual(await check(),[]);
+  assert.equal(calls,0);
+  assert.deepEqual(await check(),[]);
+  assert.equal(calls,1);
+  now+=3*minute;
+  mode='observe';
+  assert.deepEqual(await check(),[]);
+  assert.equal(calls,1);
+  mode='live';quota=true;
+  assert.deepEqual(await check(),[]);
+  assert.equal(limit,1);
+  assert.ok(logs.some(e=>e.stage==='activation_copy_poll_failed'&&e.next===now+5*minute));
+  quota=false;digest='b'.repeat(64);now+=4*minute;
+  assert.deepEqual(await check(),[]);
+  assert.equal(calls,2);
+  assert.equal(new Map(checkpoint.pending).get(key),originalDeadline);
+  now+=minute;
+  assert.deepEqual(await check(),[id]);
+  assert.equal(calls,3);
+  assert.equal(logs.filter(e=>e.stage==='activation_copy_set_changed').length,1);
+  // Existing managed room has only now become eligible. Its aged latest work wakes up.
+  active=[room,other];
+  assert.deepEqual((await check()).sort(),[id,other.courseId].sort());
+  assert.equal(calls,3);
+  assert.doesNotMatch(JSON.stringify(logs),/aaaaaaa|bbbbbbb/);
 });

@@ -275,7 +275,7 @@ export function createCtaActivation({store,getPortal,getMappings,docs,lockDocume
     const priority=[],cache=new Map(),monitored=new Set();
     const blocked=new Set();
     const elapsed=clock();
-    const ids=new Set(state.courses??[]);
+    const previousApproved=Array.isArray(state.approvedCourses)?new Set(state.approvedCourses):null;
     const next=(id,at)=>{if(!pending.has(id)||at<pending.get(id))pending.set(id,at);};
     const persist=()=>store.save({...state,pending:compact(pending,2048),last:compact(delivered,1024),work:compact(work,4096)});
     const trace=(stage,details)=>log({stage,runId,...details});
@@ -303,19 +303,20 @@ export function createCtaActivation({store,getPortal,getMappings,docs,lockDocume
               }
               trace('activation_scope',{...item,status:'visible',sourceAt:snapshot.observedAt});
               intended.add(item.courseId);
-              if(waiting.has(item.erpClassId))newlyApproved.add(item.courseId);
+              if(waiting.has(item.erpClassId)||(previousApproved&&!previousApproved.has(item.courseId)))
+                newlyApproved.add(item.courseId);
             }catch(error){blocked.add(item.courseId);trace('activation_scope',{...item,status:'waiting',reason:codeOf(error)});}
           }
+          state.approvedCourses=[...intended];
           state.waitingClasses=[...new Set([...mapped.missing.map(r=>r.erpClassId),
             ...mapped.courses.filter(c=>blocked.has(c.courseId)).map(c=>c.erpClassId)])].slice(-256);
         }catch(error){
           trace('activation_scope',{status:'unavailable',reason:codeOf(error),next:clock()+minute});
         }
-        const added=new Set(state.added??[]);
-        if(ids.size)for(const course of managed.keys())if(!ids.has(course))added.add(course);
-        state.added=[...added].filter(id=>managed.has(id)).slice(-32);
-        state.courses=[...managed.keys()];
-        for(const id of state.added)intended.add(id);
+        // A new managed course by itself cannot enter the expedited ERP lane.
+        // Classroom-only registration keeps its original, independent discovery path.
+        delete state.added;
+        delete state.courses;
       }
       if(policy.mode==='pilot'&&managed.has(policy.pilot))intended.add(policy.pilot);
       // The pilot only changes priority. Existing adapters, cutoffs and per-copy proof remain mandatory.
@@ -371,6 +372,48 @@ export function createCtaActivation({store,getPortal,getMappings,docs,lockDocume
           (policy.mode==='live'&&!intended.has(key.split('/')[0])&&clock()-(work.get(key)?.at??0)>24*60*minute))
           pending.delete(key);
       }
+      // A new student or a replacement copy need not bump Coursework.updateTime.
+      // Only poll previously processed assignments. Do not read the underlying Docs
+      // or grant write access from this hint. The ordinary pipeline checks all of it again.
+      if(!stopped&&policy.mode!=='observe'){
+        const probes=[];
+        for(const [key,deadline] of pending) {
+          const [courseId,courseWorkId]=key.split('/');
+          const memo=work.get(key),current=cache.get(courseId);
+          if(!memo?.attempted||!current||deadline<=clock()||!ok(policy,courseId)||
+             blocked.has(courseId)||!current.reader.inventory.copySignal)continue;
+          if(!memo.copySignal&&memo.previousCount===undefined)continue;
+          const at=memo.copyPollAt??0;
+          if(at<=clock())probes.push({key,courseId,courseWorkId,memo,at,current});
+        }
+        probes.sort((a,b)=>a.at-b.at||a.key.localeCompare(b.key));
+        let checked=0;
+        for(const probe of probes.slice(0,6)){
+          if(stopped||clock()-elapsed>=18_000)break;
+          const {key,memo,current,courseId,courseWorkId}=probe;
+          try{
+            const {digest:signature,count}=await current.reader.inventory.copySignal(courseId,courseWorkId);
+            if(!Number.isSafeInteger(count)||count<0||!/^[a-f0-9]{64}$/.test(signature))failure('CTA_COPY_SIGNAL_INVALID');
+            if(memo.copySignal?memo.copySignal!==signature:memo.previousCount!==count){
+              next(key,clock());
+              trace('activation_copy_set_changed',{courseId,courseWorkId,sourceVersion:memo.v});
+            }
+            memo.copySignal=signature;
+            delete memo.previousCount;
+            memo.copyPollAt=clock()+3*minute;
+            checked++;
+          }catch(error){
+            const retryAt=error.retryAt??googleRetryAfterAt(error.retryAfter,clock());
+            memo.copyPollAt=Math.max(clock()+minute,retryAt||0);
+            trace('activation_copy_poll_failed',{courseId,courseWorkId,reason:codeOf(error),next:memo.copyPollAt});
+            if(error.scopedGoogleQuota||error.status===429||/_429$/.test(codeOf(error))){
+              limited(error);stopped=true;
+            }
+          }
+        }
+        if(probes.length)trace('activation_copy_poll',{due:probes.length,checked,
+          lagMs:Math.max(0,clock()-probes[0].at),elapsedMs:clock()-elapsed});
+      }
       state.startedAt??=clock();
       const active=[...pending].filter(([key,at])=>at<=clock()&&cache.has(key.split('/')[0]));
       const due=new Set(active.map(([key])=>key.split('/')[0]));
@@ -380,6 +423,17 @@ export function createCtaActivation({store,getPortal,getMappings,docs,lockDocume
       if(store.overview&&cache.size&&policy.mode!=='observe'){
         try{
           const current=await store.overview([...cache.keys()]);
+          // Bootstrap only previously completed work on upgrade. A first unchanged
+          // count establishes the baseline without replaying any historic document.
+          for(const item of current){
+            const key=item.courseId+'/'+item.courseWorkId;
+            const memo=work.get(key);
+            if(memo?.attempted&&pending.has(key)&&!memo.copySignal&&memo.previousCount===undefined&&
+               item.copies>0&&item.expected===item.copies&&item.verified===item.copies&&!item.reason){
+              memo.previousCount=item.expected;
+              memo.copyPollAt=clock();
+            }
+          }
           updateActivationAlerts(state,current.filter(r=>work.has(r.courseId+'/'+r.courseWorkId)),clock(),trace);
         }catch(e){
           trace('activation_monitor_unavailable',{reason:codeOf(e),responsible:'product',next:clock()+minute});
@@ -419,6 +473,12 @@ export function createCtaActivation({store,getPortal,getMappings,docs,lockDocume
         matched=true;
         const {submissions,waitingForDocs,attachedTemplateOnly}=native.copyInventory;
         const states=await store.sync(target,receipt,native.sources);
+        if(native.copySignal&&work.has(key)){
+          const memo=work.get(key);
+          memo.copySignal=native.copySignal;
+          delete memo.previousCount;
+          memo.copyPollAt=clock()+3*minute;
+        }
         const due=ordered.filter(source=>{
           const status=states.get(activationKey(target,source));
           return recheckPractice(target,status,clock())||(status.next<=clock()&&!['gone','review'].includes(status.status));

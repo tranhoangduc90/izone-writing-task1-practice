@@ -497,7 +497,7 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
               }
               if (receipt.created) result.created++;
               assignmentStep = 'discover_copies';
-              native ||= await discover({ ...scope, shared: true, classroomName: course.classroomName,
+              native ||= await discover({ ...scope, shared: true, trackCopies:visit?.enabled===true, classroomName: course.classroomName,
                 classCode: course.classroomName, templateIds });
               const { submissions, waitingForDocs, attachedTemplateOnly } = native.copyInventory;
               if (!countedInventory) {

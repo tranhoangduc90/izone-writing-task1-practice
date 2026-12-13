@@ -674,3 +674,48 @@ test('a verified practice link reopens after Classroom transfers ownership on tu
     f.state.copy.state='TURNED_IN';
   }
 });
+
+test('Shared and legacy practice receipts must agree with current owner and learner entrance',async()=>{
+  for(const [position,[name,code]] of Object.entries(codes).entries()){
+    const f=fixture(),pageBase='https://example.test/'+name.replace('_','-')+'/';
+    const doc=f.state.docs.get(docId);
+    const item=doc.tabs[0].documentTab.body.content[position].table.tableRows[0].tableCells[0].content[0];
+    const bindingId='00000000-0000-4000-8000-000000000002';
+    const event={doc_id:docId,classroom_course_id:courseId,coursework_id:courseWorkId,
+      submission_id:submissionId,student_id:googleUserId};
+    let owner={state:'mapped',classId:'99009',studentRef:'fixture-owner',classCode:'fixture'};
+    let mode,link,badRef=false,reads=0;
+    const adapter=createPracticeCtaInventoryAdapter({
+      name,readOnly:false,writeAllScopes:true,pageBase,lockDocument:async(_id,action)=>action(),
+      authorizeSource:async()=>owner,docs:{...f.docs,write:async()=>assert.fail('no write')},
+      async request(path,input,params,options){
+        if(path==='/api/entry-context'){
+          assert.equal(input,undefined);assert.equal(options.sendCredential,false);
+          assert.deepEqual(params,{documentId:docId,code});reads++;
+          return {entryMode:mode,bindingId,assignmentCode:code,documentId:docId,version:'v1',
+            classId:owner.classId,classCode:owner.classCode,selectedStudentRef:badRef?'another':owner.studentRef,
+            students:[{id:owner.studentRef}]};
+        }
+        assert.equal(path,'/api/admin/classroom-practice/copy');
+        assert.equal(input.checkOnly,true);assert.equal(input.observedUrl,link);
+        return {...input,ok:true,status:'verified',created:false,entryUrl:link,bindingId,entryMode:mode};
+      }
+    });
+    const call=action=>adapter[action](event,code,{templateDocumentId:templateId,version:'v1'},{readClassroom:f.get});
+    for(mode of ['shared','homework']){
+      link=mode==='shared'?pageBase+'?lesson='+code+'&mode=student&class=fixture&documentId='+docId:
+        pageBase+'?assignmentCode='+code+'&documentId='+docId+'#login?entry='+'x'.repeat(43);
+      item.paragraph.elements[0].textRun.textStyle={link:{url:link}};
+      for(const action of ['registerCopy','readVerifiedCopy']){
+        assert.equal((await call(action)).status,'verified');
+        badRef=true;
+        await assert.rejects(call(action),{code:'CTA_PRACTICE_OWNER_MISMATCH'});
+        badRef=false;
+        owner.state='unmapped';
+        await assert.rejects(call(action),{code:'CTA_PRACTICE_ERP_REVIEW_REQUIRED'});
+        owner.state='mapped';
+      }
+    }
+    assert.equal(reads,8);
+  }
+});

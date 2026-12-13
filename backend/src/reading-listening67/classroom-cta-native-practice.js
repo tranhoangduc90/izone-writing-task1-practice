@@ -183,14 +183,36 @@ export function createPracticeCtaInventoryAdapter({name,request,docs,fallbackDoc
       return {document,target};
     };
     const {document,target}=forWrite?await checkCopy(docs):await readWithFallback(checkCopy,accountIndex);
+    let authority;
     if(authorizeSource){
-      const authority=await authorizeSource({courseId,googleUserId,email});
+      authority=await authorizeSource({courseId,googleUserId,email});
       if(!['mapped','unmapped'].includes(authority?.state))fail('CTA_PRACTICE_ERP_REVIEW_REQUIRED');
     }
-    return {document,tabId:target.tabId,heading:target.status,name:student.profile.name?.fullName};
+    return {document,tabId:target.tabId,heading:target.status,name:student.profile.name?.fullName,authority};
   }
 
-  async function verifySubmittedLink(input,document,target){
+  async function verifyExistingReceipt(receipt,authority,input,observedUrl){
+    if(!['homework','shared'].includes(receipt?.entryMode))return false;
+    if(!observedUrl||receipt.ok!==true||receipt.status!=='verified'||receipt.created!==false||
+      receipt.entryUrl!==observedUrl||!/^[0-9a-f-]{36}$/i.test(receipt.bindingId||'')||
+      ['courseId','courseWorkId','submissionId','documentId','tabId','code','version'].some(k=>receipt[k]!==input[k]))
+      fail('CTA_PRACTICE_COPY_RECEIPT_INVALID');
+    // Only the product can attest its legacy job. Recheck the independently resolved,
+    // current owner and version through the actual learner entrance. No login or write.
+    if(authority?.state!=='mapped'||!authority.studentRef||!authority.classId||!authority.classCode)
+      fail('CTA_PRACTICE_ERP_REVIEW_REQUIRED');
+    const {documentId,code}=input;
+    const entry=await request('/api/entry-context',undefined,{documentId,code},{sendCredential:false});
+    if(entry?.entryMode!==receipt.entryMode||entry.bindingId!==receipt.bindingId||
+       entry.documentId!==documentId||entry.assignmentCode!==code||entry.version!==input.version||
+       entry.classId!==authority.classId||entry.classCode!==authority.classCode||
+       entry.selectedStudentRef!==authority.studentRef||!Array.isArray(entry.students)||
+       entry.students.length!==1||entry.students[0]?.id!==authority.studentRef)
+      fail('CTA_PRACTICE_OWNER_MISMATCH');
+    return true;
+  }
+
+  async function verifySubmittedLink(input,document,target,authority){
     if(target.tabId!==input.tabId||typeof input.version!=='string'||!input.version)
       fail('CTA_PRACTICE_SUBMITTED_LINK_UNVERIFIED');
     const {documentId,tabId,code,courseId,courseWorkId,version,templateDocumentId,googleUserId,submissionId}=input;
@@ -208,12 +230,13 @@ export function createPracticeCtaInventoryAdapter({name,request,docs,fallbackDoc
       receipt.documentId!==documentId||receipt.tabId!==tabId||receipt.code!==code||receipt.courseId!==courseId||
       receipt.courseWorkId!==courseWorkId||receipt.submissionId!==submissionId||receipt.version!==version)
       fail('CTA_PRACTICE_SUBMITTED_LINK_UNVERIFIED');
+    await verifyExistingReceipt(receipt,authority,input,observedUrl);
   }
 
   async function writeCopy(event,code,assignment,readClassroom,accountIndex){
     const previous=await sharedWriter?.current(event.doc_id);
     if(previous&&previous.product!==name)return {documentId:event.doc_id,status:'pending'};
-    const {document,tabId,heading}=await attest(event,code,assignment,readClassroom,{accountIndex,forWrite:!sharedWriter});
+    const {document,tabId,heading,authority}=await attest(event,code,assignment,readClassroom,{accountIndex,forWrite:!sharedWriter});
     const {documentId,revisionId}=document;
     if(!sharedWriter&&(typeof revisionId!=='string'||!revisionId.trim()))fail('DOC_WRITE_UNAVAILABLE');
     const input={documentId,tabId,code,courseId:event.classroom_course_id,courseWorkId:event.coursework_id,
@@ -248,7 +271,13 @@ export function createPracticeCtaInventoryAdapter({name,request,docs,fallbackDoc
     if(existingLinks.length>1)fail('CTA_PRACTICE_EXISTING_LINK_REVIEW');
     const [observedUrl]=existingLinks;
     // An occupied CTA may only reuse a binding. Do not reserve a second entry.
-    const receipt=checked(await request(route,observedUrl?{...input,observedUrl,checkOnly:true}:input));
+    const response=await request(route,observedUrl?{...input,observedUrl,checkOnly:true}:input);
+    if(await verifyExistingReceipt(response,authority,input,observedUrl)){
+      if(previous||cta.fragments.some(fragment=>fragment.chars.some(ch=>ch.style.link?.url!==observedUrl)))
+        fail('CTA_PRACTICE_EXISTING_LINK_REVIEW');
+      return response;
+    }
+    const receipt=checked(response);
     const expectedUrl=receipt.entryUrl;
     if(observedUrl&&(receipt.created!==false||observedUrl!==expectedUrl))fail('CTA_PRACTICE_EXISTING_LINK_REVIEW');
     const job={kind:'cta',payload:{url:expectedUrl}};
@@ -325,7 +354,7 @@ export function createPracticeCtaInventoryAdapter({name,request,docs,fallbackDoc
       await verifySubmittedLink({documentId:event.doc_id,tabId:proof.tabId,code,
         courseId:event.classroom_course_id,courseWorkId:event.coursework_id,version:assignment.version,
         templateDocumentId:assignment.templateDocumentId,googleUserId:event.student_id,submissionId:event.submission_id},
-      proof.document,{tabId:proof.tabId,status:proof.heading});
+      proof.document,{tabId:proof.tabId,status:proof.heading},proof.authority);
       return {documentId:event.doc_id,status:'verified',assignmentCode:code,version:assignment.version};
     },
     async inspectCopy(event,code,assignment,{readClassroom,accountIndex}) {

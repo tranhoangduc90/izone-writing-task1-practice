@@ -1,0 +1,47 @@
+name: K67 CTA PostgreSQL
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - .github/workflows/k67-cta-postgres.yml
+      - backend/src/reading-listening67/classroom-cta*.js
+      - backend/test/classroom-cta-*.test.js
+      - backend/scripts/serve-k67-cta-runtime.mjs
+      - docs/migrations/*cta*.sql
+permissions:
+  contents: read
+jobs:
+  replay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    container: node:24-bookworm
+    # Disposable fixture only. Never share the database or pass deployment secrets to the job.
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: lab
+          POSTGRES_DB: lab
+          POSTGRES_PASSWORD: local-fixture-${{ github.run_id }}
+        options: >-
+          --health-cmd "pg_isready -U lab -d lab"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Chuẩn bị thư viện
+        working-directory: backend
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Kiểm quyền nhận lớp và khóa liên phiên
+        working-directory: backend
+        env:
+          PGPASSWORD: local-fixture-${{ github.run_id }}
+          K67_CTA_REPLAY_DB: postgresql://lab@postgres:5432/lab
+        run: |
+          node --test --test-reporter=tap --test-name-pattern="^(quyền nhận lớp|native scans serialize)" test/classroom-cta-pipeline.test.js > replay.tap || { cat replay.tap; exit 1; }
+          cat replay.tap
+          grep -qx '# pass 2' replay.tap
+          grep -qx '# skipped 0' replay.tap

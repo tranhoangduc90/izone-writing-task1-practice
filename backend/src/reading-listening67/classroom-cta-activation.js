@@ -92,6 +92,12 @@ export function activationCourses(snapshot,rows,managed,quarantined=new Set()) {
   return {courses:courses.filter(c=>!blocked.has(c.courseId)),missing,blocked};
 }
 
+function recheckPractice(row,prior,now) {
+  return prior?.status==='review' && prior.reason==='CLASSROOM_PRACTICE_COPY_CONFLICT' &&
+    !!prior.position_hash && ['reading_practice','listening_practice'].includes(row.product) &&
+    (prior.next===Infinity||prior.next<=now);
+}
+
 function position(document,code,product) {
   if(!document?.revisionId)failure('CTA_DOC_IDENTITY_MISMATCH');
   if(homework.has(product)) {
@@ -122,6 +128,46 @@ function position(document,code,product) {
   return {id:tag(markers)};
 }
 
+// One open incident per assignment and button. Repeated inventory passes and restarts
+// must not multiply the alert. A missing or incomplete read can never close it.
+export function updateActivationAlerts(state,rows,now,trace){
+  const alerts=new Map(state.alerts??[]);
+  for(const item of rows){
+    const {courseId,courseWorkId,product,assignmentCode,expected,copies,verified}=item;
+    const key=tag([courseId,courseWorkId,product,assignmentCode]);
+    const before=alerts.get(key);
+    const sourceGap=item.reason||item.pendingReason;
+    const age=Math.max(0,now-new Date(item.oldest??item.firstSeen).getTime());
+    let reason;
+    if(item.unknown)reason='CTA_ACK_RECONCILIATION_REQUIRED';
+    else if(item.review)reason='CTA_TARGET_REVIEW_REQUIRED';
+    else if(expected===null)reason='CTA_SOURCE_NOT_READY';
+    else if(expected===0)reason='CTA_CLASS_EMPTY';
+    else if(copies>verified&&age>=30*minute)reason='CTA_MISSING_AFTER_30M';
+    else if(copies>0&&verified===0&&age>=10*minute)reason='CTA_CLASS_NO_LINK_10M';
+    else if(expected>copies)reason='CTA_WAITING_FOR_DOCS';
+    else if(copies>expected||item.observed!==copies)reason='CTA_INVENTORY_MISMATCH';
+    else if(item.reason)reason='CTA_ASSIGNMENT_BLOCKED';
+    const scope={courseId,courseWorkId,product,assignmentCode};
+    if(!reason){
+      if(before&&copies>0&&verified===copies&&expected===copies&&!sourceGap){
+        trace('activation_resolved',{...scope,previous:before.reason,verified});
+        alerts.delete(key);
+      }
+      continue;
+    }
+    const responsible=/OWNER|MAPPED|SCOPE|ERP/.test(sourceGap??'')?'mapping':
+      /WAITING_FOR_DOCS|CLASS_EMPTY/.test(reason)?'classroom':'product';
+    const level=reason==='CTA_WAITING_FOR_DOCS'||reason==='CTA_CLASS_EMPTY'?'waiting':'alert';
+    if(before?.reason===reason&&before.sourceGap===sourceGap)continue;
+    const entry={...scope,reason,sourceGap,level,responsible,since:before?.since??now};
+    alerts.set(key,entry);
+    trace('activation_alert',{...entry,ageMs:age,expected,copies,verified,
+      review:item.review,uncertain:item.unknown,next:item.nextCheck,sourceVersion:item.sourceVersion});
+  }
+  state.alerts=[...alerts];
+}
+
 export function createCtaActivation({store,getPortal,getMappings,docs,lockDocument,dispatchDocument,nativeStore,verifyCopy,autoEnroll=false,log=()=>{},clock=Date.now}) {
   async function execute({row,source,product,receipt,event,details,task,document,locked=false}) {
     const key=activationKey(row,source);
@@ -129,7 +175,8 @@ export function createCtaActivation({store,getPortal,getMappings,docs,lockDocume
       // Refresh under the same document lock as the legacy worker. A prior process may have
       // finished after the inventory read, including when its HTTP acknowledgement was lost.
       const prior=(await store.sync(row,receipt,[source],false)).get(key);
-      if(!prior||prior.status==='review'||prior.status==='gone')failure(prior?.reason??'DOC_TARGET_CHANGED');
+      const recheck=recheckPractice(row,prior,clock());
+      if(!prior||(prior.status==='review'&&!recheck)||prior.status==='gone')failure(prior?.reason??'DOC_TARGET_CHANGED');
       if(prior.status==='running'&&prior.next>clock())failure('CTA_DOCUMENT_BUSY');
       if(['pending','waiting','unknown'].includes(prior.status)&&prior.next>clock())failure('CTA_PENDING');
       let writing=false;
@@ -142,7 +189,7 @@ export function createCtaActivation({store,getPortal,getMappings,docs,lockDocume
           position(document,row.assignmentCode,row.product).id!==anchor.id))failure('CTA_POSITION_CHANGED');
         if(prior.position_hash&&prior.position_hash!==anchor.id)failure('CTA_POSITION_CHANGED');
         const submitted=source.submissionState!==undefined&&!['CREATED','RECLAIMED_BY_STUDENT'].includes(source.submissionState);
-        const recovering=submitted||['running','unknown','verified'].includes(prior.status);
+        const recovering=recheck||submitted||['running','unknown','verified'].includes(prior.status);
         const linked=anchor.links?.some(Boolean);
         if(submitted&&!linked&&homework.has(row.product))failure('CTA_COPY_SUBMITTED');
         let proof;
@@ -166,7 +213,12 @@ export function createCtaActivation({store,getPortal,getMappings,docs,lockDocume
         }
         if(!proof||proof.documentId!==source.documentId||!['pending','verified'].includes(proof.status))
           failure('CTA_DOC_RECEIPT_UNVERIFIED');
-        await store.finish(key,row,{status:proof.status,reason:proof.status==='pending'?'CTA_PENDING':null,
+        if(recheck){
+          if(proof.status!=='verified'||proof.version!==receipt.version||proof.assignmentCode!==row.assignmentCode)
+            failure('CTA_ENTRY_MISMATCH');
+          await store.reconcilePractice(key,row,receipt,prior,{verified:true});
+          log({stage:'activation_reconciled',...row,targetHash:key,status:'verified',previousReason:prior.reason});
+        }else await store.finish(key,row,{status:proof.status,position:anchor.id,reason:proof.status==='pending'?'CTA_PENDING':null,
           next:clock()+(proof.status==='pending'?2:360)*minute});
         log({stage:'activation_copy',...row,targetHash:key,status:proof.status,readbackOnly:!writing});
         return proof;
@@ -177,7 +229,12 @@ export function createCtaActivation({store,getPortal,getMappings,docs,lockDocume
           outcome.status='unknown';
           if(outcome.reason==='CTA_UNKNOWN_REVIEW_REQUIRED')Object.assign(outcome,{status:'review',next:null});
         }
-        await store.finish(key,row,outcome);
+        if(recheck){
+          if(outcome.reason!=='CTA_ACTIVATION_LEASE_LOST')
+            await store.reconcilePractice(key,row,receipt,prior,{retry:outcome.status==='waiting'?outcome.next:null});
+          outcome.status='review';
+          log({stage:'activation_reconciliation_failed',...row,targetHash:key,status:'review',reason:outcome.reason});
+        }else await store.finish(key,row,outcome);
         log({stage:'activation_copy',...row,targetHash:key,...outcome});
         throw error;
       }
@@ -224,6 +281,7 @@ export function createCtaActivation({store,getPortal,getMappings,docs,lockDocume
     const trace=(stage,details)=>log({stage,runId,...details});
     async function prepare(managed,complete,limited) {
       const intended=new Set();
+      const newlyApproved=new Set(state.approvalQueue??[]);
       if(complete) {
         try {
           const snapshot=readK67PortalSnapshot(await getPortal(),clock());
@@ -232,6 +290,7 @@ export function createCtaActivation({store,getPortal,getMappings,docs,lockDocume
           const mapped=activationCourses(snapshot,rows,managed,empty);
           for(const id of mapped.blocked)blocked.add(id);
           for(const item of mapped.missing)trace('activation_scope',{...item,status:'waiting',next:clock()+minute});
+          const waiting=new Set(state.waitingClasses??[]);
           for(const item of mapped.courses) {
             try{
               if(ok(policy,item.courseId)&&autoEnroll&&await nativeStore.ownership(item)===null) {
@@ -244,8 +303,11 @@ export function createCtaActivation({store,getPortal,getMappings,docs,lockDocume
               }
               trace('activation_scope',{...item,status:'visible',sourceAt:snapshot.observedAt});
               intended.add(item.courseId);
+              if(waiting.has(item.erpClassId))newlyApproved.add(item.courseId);
             }catch(error){blocked.add(item.courseId);trace('activation_scope',{...item,status:'waiting',reason:codeOf(error)});}
           }
+          state.waitingClasses=[...new Set([...mapped.missing.map(r=>r.erpClassId),
+            ...mapped.courses.filter(c=>blocked.has(c.courseId)).map(c=>c.erpClassId)])].slice(-256);
         }catch(error){
           trace('activation_scope',{status:'unavailable',reason:codeOf(error),next:clock()+minute});
         }
@@ -276,14 +338,16 @@ export function createCtaActivation({store,getPortal,getMappings,docs,lockDocume
               const key=id+'/'+item.courseworkId;
               keys.add(key);
               const previous=work.get(key);
-              if(previous?.v===item.sourceVersion)continue;
+              const approved=newlyApproved.has(id)&&item===items[0];
+              if(previous?.v===item.sourceVersion&&!approved)continue;
               const recent=clock()-Date.parse(item.sourceVersion)<180*minute;
-              if(previous||seen.has(id)||recent) {
+              if(previous||seen.has(id)||recent||approved) {
                 next(key,clock());
                 trace('activation_detected',{courseId:id,courseWorkId:item.courseworkId,sourceVersion:item.sourceVersion});
               }
               work.set(key,{v:item.sourceVersion,at:clock()});
             }
+            newlyApproved.delete(id);
             for(const key of work.keys())if(key.startsWith(id+'/')&&!keys.has(key)){
               pending.delete(key);work.delete(key);
             }
@@ -312,6 +376,15 @@ export function createCtaActivation({store,getPortal,getMappings,docs,lockDocume
       const due=new Set(active.map(([key])=>key.split('/')[0]));
       priority.push(...[...due].sort((a,b)=>(delivered.get(a)??0)-(delivered.get(b)??0))
         .filter(id=>ok(policy,id)).map(id=>managed.get(id)));
+      state.approvalQueue=[...newlyApproved].slice(-256);
+      if(store.overview&&cache.size&&policy.mode!=='observe'){
+        try{
+          const current=await store.overview([...cache.keys()]);
+          updateActivationAlerts(state,current.filter(r=>work.has(r.courseId+'/'+r.courseWorkId)),clock(),trace);
+        }catch(e){
+          trace('activation_monitor_unavailable',{reason:codeOf(e),responsible:'product',next:clock()+minute});
+        }
+      }
       await persist();
       trace('activation_inventory',{mode:policy.mode,monitored:cache.size,pending:pending.size,due:priority.length,
         oldestMs:active.length?Math.max(...active.map(([key])=>clock()-(work.get(key)?.at??clock()))):0,elapsedMs:clock()-elapsed});
@@ -348,7 +421,7 @@ export function createCtaActivation({store,getPortal,getMappings,docs,lockDocume
         const states=await store.sync(target,receipt,native.sources);
         const due=ordered.filter(source=>{
           const status=states.get(activationKey(target,source));
-          return status.next<=clock()&&!['gone','review'].includes(status.status);
+          return recheckPractice(target,status,clock())||(status.next<=clock()&&!['gone','review'].includes(status.status));
         });
         const age=clock()-(work.get(key)?.at??clock());
         const missing=waitingForDocs+attachedTemplateOnly;
@@ -376,7 +449,19 @@ export function createCtaActivation({store,getPortal,getMappings,docs,lockDocume
       }
       const order=adapters=>loop(adapters,adapters.findIndex(a=>a.name===work.get(key)?.lastProduct)+1);
       const advance=product=>{if(work.has(key))work.get(key).lastProduct=product;};
-      return {row,choose,end,wake,error,enabled,expedited,order,advance};
+      function markers(unknown){
+        const previous=work.get(key);
+        if(!previous)return;
+        const hashes=[...new Set(unknown)].sort();
+        const prior=previous.unsupported??[];
+        if(prior.join()===hashes.join()){if(hashes.length)wake(30,'CTA_UNSUPPORTED_CODE');return;}
+        previous.unsupported=hashes;
+        trace('activation_marker',{courseId:item.courseId,courseWorkId:item.courseworkId,
+          sourceVersion:item.sourceVersion,reason:hashes.length?'CTA_UNSUPPORTED_CODE':'CTA_MARKERS_RECOGNIZED',
+          count:hashes.length,codeHashes:hashes,responsible:'product',next:clock()+5*minute});
+        if(hashes.length)wake(5,'CTA_UNSUPPORTED_CODE');
+      }
+      return {row,choose,end,wake,error,enabled,expedited,order,advance,markers};
     }
     return {prepare,priority,cache,blocked,select,visit,state,persist,started:elapsed,mode:policy.mode};
   }

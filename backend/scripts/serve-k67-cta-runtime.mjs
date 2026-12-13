@@ -48,7 +48,7 @@ if (!automaticScan || typeof automaticScan !== 'object' || Array.isArray(automat
 }
 
 const activationEnabled = process.env.K67_CTA_ACTIVATION==='1';
-const pool = new Pool({ connectionString: secret(config.ctaDatabaseFile), max: activationEnabled?7:4, connectionTimeoutMillis: 4000 });
+const pool = new Pool({ connectionString: secret(config.ctaDatabaseFile), max: 4, connectionTimeoutMillis: 4000 });
 const mappingPool = new Pool({ connectionString: secret(config.mappingDatabaseFile), max: 2, connectionTimeoutMillis: 4000 });
 for (const connection of [pool, mappingPool]) connection.on('error', () => log({ stage: 'postgres', errorCode: 'CTA_DB_CONNECTION_LOST' }));
 const getMappings = createK67MappingReader({ pool: mappingPool });

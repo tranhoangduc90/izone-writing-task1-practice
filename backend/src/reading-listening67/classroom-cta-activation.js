@@ -15,10 +15,54 @@ const compact=(map,limit)=>[...map].slice(-limit);
 
 // Authoritative ID and Google teacher inventory must agree. A single duplicate is quarantined
 // independently. A name alone can veto a bad match, never approve one.
-export function activationCourses(snapshot,rows,managed) {
-  const courses=[],missing=[],blocked=new Set();
+// A teacher can have an unused duplicate. Keep it quarantined, never choose by
+// name. Only the already approved ID remains eligible when the sibling has the
+// same verified owner and neither published work nor drafts. Any uncertainty
+// falls through to the ordinary collision check.
+export async function emptyDuplicates(snapshot,rows,managed,trace) {
+  const empty=new Set();
+  for(const row of snapshot.classes){
+    const pair=rows.filter(m=>m.erpClassId===row.erpClassId&&m.status==='approved');
+    if(pair.length!==1||Number(pair[0].approvedCourseReferences)!==1)continue;
+    const main=managed.get(pair[0].courseId);
+    if(!main||main.classroomName.trim().toUpperCase()!==row.classCode)continue;
+    for(const sibling of managed.values()){
+      if(sibling===main||sibling.classroomName.trim().toUpperCase()!==row.classCode)continue;
+      if(rows.some(m=>m.status==='approved'&&m.courseId===sibling.courseId))continue;
+      try{
+        const reader=main.readers.find(r=>sibling.readers.includes(r));
+        if(!reader)continue;
+        const get=reader.readClassroom;
+        const path='courses/'+sibling.courseId;
+        const fields={fields:'id,courseState,ownerId'};
+        const expected=await get('courses/'+main.courseId,fields);
+        const other=await get(path,fields);
+        const teacher=await get('courses/'+main.courseId+'/teachers/me',{fields:'courseId,userId'});
+        if(expected.id!==main.courseId||other.id!==sibling.courseId||!expected.ownerId||
+          expected.courseState!=='ACTIVE'||other.courseState!=='ACTIVE'||other.ownerId!==expected.ownerId||
+          teacher.courseId!==main.courseId||teacher.userId!==expected.ownerId)continue;
+        let unused=true;
+        for(const state of ['PUBLISHED','DRAFT']){
+          const data=await get(path+'/courseWork',{courseWorkStates:state,pageSize:'1',fields:'nextPageToken,courseWork(id)'});
+          if(!data||typeof data!=='object'||Array.isArray(data)||data.error||data.nextPageToken||
+            (data.courseWork!==undefined&&(!Array.isArray(data.courseWork)||data.courseWork.length)))unused=false;
+        }
+        if(unused){
+          empty.add(sibling.courseId);
+          trace('activation_duplicate',{classCode:row.classCode,courseId:sibling.courseId,
+            approved:main.courseId,status:'review',reason:'CTA_UNASSIGNED_DUPLICATE'});
+        }
+      }catch(error){trace('activation_duplicate',{classCode:row.classCode,reason:codeOf(error),status:'review'});}
+    }
+  }
+  return empty;
+}
+
+export function activationCourses(snapshot,rows,managed,quarantined=new Set()) {
+  const courses=[],missing=[],blocked=new Set(quarantined);
   const names=new Map();
   for (const course of managed.values()) {
+    if(quarantined.has(course.courseId))continue;
     const name=course.classroomName.trim().toUpperCase();
     names.set(name,[...(names.get(name)??[]),course.courseId]);
   }
@@ -152,6 +196,12 @@ export function createCtaActivation({store,getPortal,getMappings,docs,lockDocume
     if(!state||typeof state!=='object'||Array.isArray(state))failure('CTA_CHECKPOINT_INVALID');
     const pending=new Map(state.pending??[]);
     const work=new Map(state.work??[]);
+    // Starting observation or switching pilots is not a class launch. Never turn a
+    // one-off inventory scan into automatic historical remediation.
+    if(!state.discoveryEpoch){
+      for(const key of pending.keys())if(Date.parse(work.get(key)?.v)<clock()-180*minute)pending.delete(key);
+      state.discoveryEpoch=clock();
+    }
     const delivered=new Map(state.last??[]);
     const priority=[],cache=new Map(),monitored=new Set();
     const blocked=new Set();
@@ -165,7 +215,9 @@ export function createCtaActivation({store,getPortal,getMappings,docs,lockDocume
       if(complete) {
         try {
           const snapshot=readK67PortalSnapshot(await getPortal(),clock());
-          const mapped=activationCourses(snapshot,await getMappings(snapshot.classes),managed);
+          const rows=await getMappings(snapshot.classes);
+          const empty=await emptyDuplicates(snapshot,rows,managed,trace);
+          const mapped=activationCourses(snapshot,rows,managed,empty);
           for(const id of mapped.blocked)blocked.add(id);
           for(const item of mapped.missing)trace('activation_scope',{...item,status:'waiting',next:clock()+minute});
           for(const item of mapped.courses) {
@@ -213,7 +265,7 @@ export function createCtaActivation({store,getPortal,getMappings,docs,lockDocume
               keys.add(key);
               const previous=work.get(key);
               if(previous?.v===item.sourceVersion)continue;
-              const recent=clock()-Date.parse(item.sourceVersion)<(state.startedAt&&!seen.has(id)?14*24:3)*60*minute;
+              const recent=clock()-Date.parse(item.sourceVersion)<180*minute;
               if(previous||seen.has(id)||recent) {
                 next(key,clock());
                 trace('activation_detected',{courseId:id,courseWorkId:item.courseworkId,sourceVersion:item.sourceVersion});
@@ -239,7 +291,9 @@ export function createCtaActivation({store,getPortal,getMappings,docs,lockDocume
       }
       if(complete){
         state.monitored=[...new Set([...seen,...cache.keys()])].filter(id=>intended.has(id)).slice(-128);
-        for(const key of pending.keys())if(!managed.has(key.split('/')[0]))pending.delete(key);
+        for(const key of pending.keys())if(!managed.has(key.split('/')[0])||
+          (policy.mode==='live'&&!intended.has(key.split('/')[0])&&clock()-(work.get(key)?.at??0)>24*60*minute))
+          pending.delete(key);
       }
       state.startedAt??=clock();
       const active=[...pending].filter(([key,at])=>at<=clock()&&cache.has(key.split('/')[0]));
@@ -253,17 +307,21 @@ export function createCtaActivation({store,getPortal,getMappings,docs,lockDocume
     function select(id,items) {
       if(!ok(policy,id)||!monitored.has(id)||blocked.has(id))return;
       const candidates=items.filter(x=>pending.get(id+'/'+x.courseworkId)<=clock());
-      candidates.sort((a,b)=>pending.get(id+'/'+a.courseworkId)-pending.get(id+'/'+b.courseworkId));
+      candidates.sort((a,b)=>{
+        const ka=id+'/'+a.courseworkId,kb=id+'/'+b.courseworkId;
+        return Number(!!work.get(ka)?.attempted)-Number(!!work.get(kb)?.attempted)||
+          pending.get(ka)-pending.get(kb)||Date.parse(b.sourceVersion)-Date.parse(a.sourceVersion);
+      });
       return candidates[0];
     }
     function visit(item) {
       const key=item.courseId+'/'+item.courseworkId;
-      const expedited=ok(policy,item.courseId)&&!blocked.has(item.courseId)&&pending.has(key);
+      const expedited=ok(policy,item.courseId)&&monitored.has(item.courseId)&&!blocked.has(item.courseId)&&pending.has(key);
       let delay=Infinity,matched=false,reason;
       const wake=(minutes,why)=>{if(minutes<delay){delay=minutes;reason=why;}};
       const row=(product,assignmentCode)=>({runId,courseId:item.courseId,courseWorkId:item.courseworkId,
         sourceVersion:item.sourceVersion,product,assignmentCode});
-      const enabled=ok(policy,item.courseId)&&!blocked.has(item.courseId);
+      const enabled=ok(policy,item.courseId)&&monitored.has(item.courseId)&&!blocked.has(item.courseId);
       async function error(product,code,problem) {
         if(!enabled)return;
         const result=activationOutcome(codeOf(problem),{writing:false,now:clock(),
@@ -296,6 +354,7 @@ export function createCtaActivation({store,getPortal,getMappings,docs,lockDocume
       async function end() {
         if(!enabled)return;
         delivered.set(item.courseId,clock());
+        if(work.has(key))work.get(key).attempted=true;
         pending.delete(key);
         if((matched||Number.isFinite(delay))&&work.has(key)){
           next(key,clock()+Math.min(delay,360)*minute);

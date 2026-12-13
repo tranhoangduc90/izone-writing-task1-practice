@@ -1,3 +1,4 @@
+import {AsyncLocalStorage} from 'node:async_hooks';
 import { createHash, randomUUID } from 'node:crypto';
 import { classroomSourceKey } from './classroom-cta-discovery.js';
 import { ctaErrorDetail } from './classroom-cta-diagnostics.js';
@@ -240,18 +241,34 @@ export function createClassroomCtaProcessor({ store, adapters, verifyProof, owns
   };
 }
 
+// Keep the existing four-connection pool. The DB role is shared with other processes.
+// Reserve one session for ordinary queries and the Google budget while the scheduler
+// holds its own lock. A nested assignment lock uses its caller's Docs session.
+const heldSession=new AsyncLocalStorage();
+const capacity=new WeakMap();
 // A session-level advisory lock can span network calls without an open transaction.
 export function createClassroomSessionLock(pool, tryAgain, releaseCode) {
   return async (key, execute) => {
-    const client = await pool.connect();
+    const parent=heldSession.getStore();
+    const nested=parent?.pool===pool&&parent.active;
+    if(!nested){
+      const taken=capacity.get(pool)??0;
+      if(taken>=2)return tryAgain();
+      capacity.set(pool,taken+1);
+    }
+    let client;
+    try {client=nested?parent.client:await pool.connect();}
+    catch(error){if(!nested)capacity.set(pool,capacity.get(pool)-1);throw error;}
+    const scope={client,pool,active:true};
     let locked = false;
     let releaseError;
     try {
       const { rows } = await client.query('SELECT pg_try_advisory_lock(hashtextextended($1, 0)) AS locked', [key]);
       locked = rows[0]?.locked === true;
       if (!locked) return tryAgain();
-      return await execute();
+      return await heldSession.run(scope,execute);
     } finally {
+      scope.active=false;
       if (locked) {
         try {
           const { rows } = await client.query('SELECT pg_advisory_unlock(hashtextextended($1, 0)) AS released', [key]);
@@ -260,7 +277,10 @@ export function createClassroomSessionLock(pool, tryAgain, releaseCode) {
           releaseError = error;
         }
       }
-      client.release(releaseError);
+      if(!nested){
+        capacity.set(pool,capacity.get(pool)-1);
+        client.release(releaseError??scope.releaseError);
+      } else if(releaseError) parent.releaseError=releaseError;
       if (releaseError) throw releaseError;
     }
   };

@@ -155,3 +155,34 @@ test('rejects duplicate classes, coursework from another class and duplicate cop
     }, { code });
   }
 });
+
+test('copy signal survives reordering, detects a changed learner or file and rejects incomplete pagination',async()=>{
+  const other={id:'second',userId:'another'};
+  let members=[row([googleDoc]),row([],other)],cycle=false;
+  const get=async(path,query)=>{
+    if(path===base+'/200')return work;
+    assert.equal(path,base+'/200/studentSubmissions');
+    if(query.pageToken)return {studentSubmissions:[members[1]],...(cycle?{nextPageToken:'p2'}:{})};
+    return {studentSubmissions:[members[0]],nextPageToken:'p2'};
+  };
+  const signal=()=>createClassroomCtaInventory({get}).copySignal('100','200');
+  const found=await createClassroomCtaDiscovery({get})({
+    courseId:'100',classCode:'TEST',courseWorkId:'200',shared:true,templateIds:['template'],trackCopies:true,
+  });
+  const baseline=await signal();
+  assert.equal(baseline.count,2);
+  assert.match(baseline.digest,/^[a-f0-9]{64}$/);
+  assert.equal(baseline.digest,found.copySignal);
+  members.reverse();
+  members[0].state='TURNED_IN';
+  assert.deepEqual(await signal(),baseline);
+  members[0]=row([],{...other,userId:'different'});
+  assert.notEqual((await signal()).digest,baseline.digest);
+  members[0]=row([googleDoc],other);
+  assert.notEqual((await signal()).digest,baseline.digest);
+  cycle=true;
+  await assert.rejects(signal(),/CLASSROOM_PAGE_TOKEN_INVALID/);
+  cycle=false;
+  members[0]=members[1];
+  await assert.rejects(signal(),/CLASSROOM_SUBMISSION_DUPLICATE/);
+});

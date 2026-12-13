@@ -1,3 +1,5 @@
+import {createHash} from 'node:crypto';
+
 const documentUrl = /^https:\/\/docs\.google\.com\/document\/d\/([A-Za-z0-9_-]{20,200})(?:\/|$)/;
 const courseworkFields = 'nextPageToken,courseWork(id,courseId,title,state,updateTime)';
 const submissionFields = 'nextPageToken,studentSubmissions(id,courseId,courseWorkId,userId,state,assignmentSubmission(attachments(driveFile(id,alternateLink))))';
@@ -46,6 +48,15 @@ async function* pages(get, maxPages, path, collection, query, onPage = () => {})
   }
   requireSource(false, 'CLASSROOM_PAGE_LIMIT');
 }
+
+// Compare the identities of submissions and attachments, not answers, names or
+// state transitions. Either endpoint can return pages in a different order.
+function copyMember(row) {
+  const ids=(row.assignmentSubmission?.attachments??[]).map(x=>x.driveFile)
+    .filter(Boolean).map(file=>JSON.stringify([file.id||'',String(file.alternateLink||'').match(documentUrl)?.[1]||''])).sort();
+  return JSON.stringify([row.id,row.userId,ids]);
+}
+const copyDigest=members=>createHash('sha256').update(JSON.stringify(members.sort())).digest('hex');
 
 // Use the same verified teacher account for every page in one inventory read.
 export function createClassroomCtaInventory({ get, maxPages = 100 }) {
@@ -113,7 +124,19 @@ export function createClassroomCtaInventory({ get, maxPages = 100 }) {
     }
   }
 
-  return { managedCourses, copyAssignments, draftSchedules };
+  async function copySignal(courseId,courseWorkId) {
+    requireSource(numericId(courseId)&&numericId(courseWorkId),'CLASSROOM_SCOPE_INVALID');
+    const path='courses/'+courseId+'/courseWork/'+courseWorkId+'/studentSubmissions';
+    const members=[],seen=new Set();
+    for await(const row of pages(get,maxPages,path,'studentSubmissions',{fields:submissionFields})){
+      requireSource(row?.courseId===courseId&&row.courseWorkId===courseWorkId&&
+        typeof row.id==='string'&&row.id&&typeof row.userId==='string'&&row.userId,'CLASSROOM_SUBMISSION_IDENTITY');
+      requireSource(!seen.has(row.id),'CLASSROOM_SUBMISSION_DUPLICATE');
+      seen.add(row.id);members.push(copyMember(row));
+    }
+    return {digest:copyDigest(members),count:members.length};
+  }
+  return { managedCourses, copyAssignments, draftSchedules, copySignal };
 }
 
 // A scan is scoped to one Classroom course and one verified Google account.
@@ -122,7 +145,7 @@ export function createClassroomCtaDiscovery({ get, maxPages = 100 }) {
   requireSource(typeof get === 'function' && Number.isSafeInteger(maxPages) && maxPages > 0,
     'CLASSROOM_READER_CONFIGURATION_INVALID');
 
-  return async ({ courseId, classCode, classroomName, shared, speaking = [], courseWorkId, templateIds }) => {
+  return async ({ courseId, classCode, classroomName, shared, speaking = [], courseWorkId, templateIds, trackCopies=false }) => {
     requireSource(numericId(courseId) && typeof shared === 'boolean'
       && typeof classCode === 'string' && classCode.length > 0
       && (!courseWorkId || numericId(courseWorkId)), 'CLASSROOM_SCOPE_INVALID');
@@ -137,6 +160,7 @@ export function createClassroomCtaDiscovery({ get, maxPages = 100 }) {
       : undefined;
     const templates = new Set(templateIds);
     const seenSubmissions = new Set();
+    const members=trackCopies&&templateIds?[]:null;
     const counts = { courseworkPages: 0, courseworkReads: 0, submissionPages: 0 };
 
     for (const scope of speaking) {
@@ -218,6 +242,7 @@ export function createClassroomCtaDiscovery({ get, maxPages = 100 }) {
           if (copyInventory) {
             requireSource(!seenSubmissions.has(row.id), 'CLASSROOM_SUBMISSION_DUPLICATE');
             seenSubmissions.add(row.id);
+            if(members)members.push(copyMember(row));
             copyInventory.submissions++;
             if (!personalDocs) {
               if (attachedTemplate) copyInventory.attachedTemplateOnly++;
@@ -244,6 +269,7 @@ export function createClassroomCtaDiscovery({ get, maxPages = 100 }) {
         else result.submissions = [...speakingSubmissions.values()];
       }
     }
-    return { courseId, sources: [...sources.values()], speaking: speakingResults, counts, ...(copyInventory ? { copyInventory } : {}) };
+    return { courseId, sources: [...sources.values()], speaking: speakingResults, counts, ...(copyInventory ? { copyInventory } : {}),
+      ...(members?{copySignal:copyDigest(members)}:{}) };
   };
 }

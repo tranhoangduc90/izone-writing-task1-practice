@@ -129,7 +129,21 @@ export function createPracticeCtaInventoryAdapter({name,request,docs,fallbackDoc
       ?await releaseObservations.lookup({courseId:work.courseId,courseWorkId:work.id,sourceVersion:work.updateTime,templateIds:templates})
       :null);
   }
-  async function attest(event,code,assignment,readClassroom,{account,accountIndex,forWrite=false,submittedEntry}={}){
+  const submittedEnabled=courseId=>allowSubmittedReopen&&
+    (!submittedReopenCourseIds.length||submittedReopenCourseIds.includes(courseId));
+
+  async function readSubmittedOwner(readClassroom,courseId){
+    const [course,teacher]=await Promise.all([
+      readClassroom('courses/'+courseId,{fields:'id,courseState,ownerId'}),
+      readClassroom('courses/'+courseId+'/teachers/me',{fields:'courseId,userId'}),
+    ]);
+    if(course?.id!==courseId||course.courseState!=='ACTIVE'||teacher?.courseId!==courseId||
+      !/^[1-9][0-9]{0,39}$/.test(teacher.userId||'')||!/^[1-9][0-9]{0,39}$/.test(course.ownerId||''))
+      fail('CTA_PRACTICE_SUBMITTED_OWNER_UNVERIFIED');
+    return course.ownerId;
+  }
+
+  async function attest(event,code,assignment,readClassroom,{account,accountIndex,forWrite=false,submittedEntry,readback=false}={}){
     const {doc_id:documentId,classroom_course_id:courseId,coursework_id:courseWorkId,
       submission_id:submissionId,student_id:googleUserId}=event;
     if(!contract.code.test(code)||!fileId.test(documentId)||!/^[A-Za-z0-9_-]{1,200}$/.test(submissionId)||
@@ -161,9 +175,12 @@ export function createPracticeCtaInventoryAdapter({name,request,docs,fallbackDoc
         fail('CTA_PRACTICE_COPY_OWNER_CHANGED');
       const transferred=owner!==email;
       if(transferred){
-        if(!submittedEntry||submission.state!=='TURNED_IN'||!submittedOwnerEmails.includes(owner))
+        // A transferred file is never writable here. An inventory read must prove
+        // the same teacher, student access and already-issued link as a learner reopen.
+        if(forWrite||submission.state!=='TURNED_IN'||!submittedOwnerEmails.includes(owner)||
+           (!submittedEntry&&!(readback&&submittedEnabled(courseId))))
           fail('CTA_PRACTICE_COPY_OWNER_CHANGED');
-        const {ownerId}=submittedEntry;
+        const ownerId=submittedEntry?.ownerId??await readSubmittedOwner(readClassroom,courseId);
         const teacher=await readClassroom('courses/'+courseId+'/teachers/'+ownerId,
           {fields:'courseId,userId,profile(id,emailAddress)'});
         if(teacher?.courseId!==courseId||teacher.userId!==ownerId||teacher.profile?.id!==ownerId||
@@ -174,7 +191,9 @@ export function createPracticeCtaInventoryAdapter({name,request,docs,fallbackDoc
       const document=await reader.read(documentId);
       const target=locate(document,contract,code);
       if(document?.documentId!==documentId||target?.code!==code)fail('CTA_PRACTICE_CODE_MISMATCH');
-      if(transferred)await verifySubmittedLink(submittedEntry.input,document,target);
+      // For readback, readVerifiedCopy verifies the observed link after resolving
+      // the current owner below. Interactive reopen always supplies its pinned input.
+      if(transferred&&submittedEntry)await verifySubmittedLink(submittedEntry.input,document,target);
       for(const otherId of attachments.filter(id=>id!==documentId&&!templates.includes(id))) {
         const other=await reader.read(otherId);
         if(other!==null&&(other?.documentId!==otherId||locate(other,contract,code)))
@@ -350,7 +369,7 @@ export function createPracticeCtaInventoryAdapter({name,request,docs,fallbackDoc
       return {...result,observedSourceVersion:sourceVersion};
     },
     async readVerifiedCopy(event,code,assignment,{readClassroom,accountIndex}) {
-      const proof=await attest(event,code,assignment,readClassroom,{accountIndex});
+      const proof=await attest(event,code,assignment,readClassroom,{accountIndex,readback:true});
       await verifySubmittedLink({documentId:event.doc_id,tabId:proof.tabId,code,
         courseId:event.classroom_course_id,courseWorkId:event.coursework_id,version:assignment.version,
         templateDocumentId:assignment.templateDocumentId,googleUserId:event.student_id,submissionId:event.submission_id},
@@ -366,8 +385,7 @@ export function createPracticeCtaInventoryAdapter({name,request,docs,fallbackDoc
       if(!authorizeSource)fail('CTA_PRACTICE_MAPPING_UNAVAILABLE');
       const {courseId,courseWorkId,submissionId,googleUserId,documentId,code,tabId,templateDocumentId}=input;
       ownedRead(readClassroom,courseId,courseWorkId);
-      const inSubmittedScope=allowSubmittedReopen&&input.verifiedEntry===true&&
-        (!submittedReopenCourseIds.length||submittedReopenCourseIds.includes(courseId));
+      const inSubmittedScope=input.verifiedEntry===true&&submittedEnabled(courseId);
       const [course,teacher]=await Promise.all([
         readClassroom('courses/'+courseId,{fields:inSubmittedScope?'id,courseState,ownerId':'id,courseState'}),
         readClassroom('courses/'+courseId+'/teachers/me',{fields:'courseId,userId'}),

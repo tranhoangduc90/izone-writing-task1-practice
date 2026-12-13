@@ -654,14 +654,36 @@ test('a verified practice link reopens after Classroom transfers ownership on tu
     const adapter=createPracticeCtaInventoryAdapter({...options,submittedReopenCourseIds:[courseId]});
     const outOfScope=createPracticeCtaInventoryAdapter({...options,submittedReopenCourseIds:['12345']});
     const issued={...target,verifiedEntry:true};
+    const event={doc_id:docId,classroom_course_id:courseId,coursework_id:courseWorkId,student_id:googleUserId,submission_id:submissionId};
+    const recheck=(product=adapter,get=readers)=>product.readVerifiedCopy(event,code,{templateDocumentId:templateId,version},{readClassroom:get});
+    assert.equal((await recheck()).status,'verified');
+    await assert.rejects(recheck(outOfScope),{code:'CTA_PRACTICE_COPY_OWNER_CHANGED'});
+    await assert.rejects(recheck(adapter,async(path,q)=>path===coursePath?{id:courseId,courseState:'ARCHIVED',ownerId}:readers(path,q)),
+      {code:'CTA_PRACTICE_SUBMITTED_OWNER_UNVERIFIED'});
+    await assert.rejects(recheck(adapter,async(path,q)=>path===coursePath+'/teachers/'+ownerId?
+      {courseId,userId:ownerId,profile:{id:ownerId,emailAddress:'unrelated@example.test'}}:readers(path,q)),
+      {code:'CTA_PRACTICE_SUBMITTED_OWNER_UNVERIFIED'});
+    const prior=createPracticeCtaInventoryAdapter({...options,
+      authorizeSource:async()=>({state:'mapped',classCode:'QA',classId:'91',studentRef:'ref'}),
+      request:async(path,payload,query,settings)=>{
+        if(path==='/api/entry-context'){
+          assert.equal(settings.sendCredential,false);
+          return {entryMode:'shared',bindingId,assignmentCode:code,version,documentId:docId,classCode:'QA',
+            classId:'91',selectedStudentRef:'ref',students:[{id:'ref'}]};
+        }
+        return {...await request(path,payload),entryMode:'shared'};
+      }});
+    assert.equal((await recheck(prior)).status,'verified');
     await assert.rejects(outOfScope.verifyCopy(issued,readers),{code:'CTA_PRACTICE_COPY_OWNER_CHANGED'});
     await assert.rejects(adapter.verifyCopy(target,readers),{code:'CTA_PRACTICE_COPY_OWNER_CHANGED'});
     assert.deepEqual(await adapter.verifyCopy({...issued,entryUrl},readers,account),{name:'QA learner'});
     assert.deepEqual(await adapter.verifyCopy(issued,readers),{name:'QA learner'});
     verified=false;
+    await assert.rejects(recheck(),{code:'CTA_PRACTICE_SUBMITTED_LINK_UNVERIFIED'});
     await assert.rejects(adapter.verifyCopy(issued,readers),{code:'CTA_PRACTICE_SUBMITTED_LINK_UNVERIFIED'});
     verified=true;
     readable=false;
+    await assert.rejects(recheck(prior),{code:'CTA_PRACTICE_SUBMITTED_LEARNER_ACCESS_MISSING'});
     await assert.rejects(adapter.verifyCopy(issued,readers),{code:'CTA_PRACTICE_SUBMITTED_LEARNER_ACCESS_MISSING'});
     readable=true;
     await assert.rejects(adapter.verifyCopy({...issued,entryUrl},readers,{...account,email:'other@example.test'}),

@@ -35,6 +35,7 @@ test('activation requires an unambiguous active pair, isolates bad classes and n
 test('uncertain writes, permission errors, quota and known waits have distinct outcomes',()=>{
   assert.equal(activationOutcome('CTA_NATIVE_HTTP_503').status,'unknown');
   assert.equal(activationOutcome('DOC_TARGET_CHANGED').status,'review');
+  assert.equal(activationOutcome('CTA_PRACTICE_COPY_OWNER_CHANGED').status,'review');
   assert.equal(activationOutcome('SPEAKING_SOURCE_CODE_AMBIGUOUS').next,null);
   assert.equal(activationOutcome('OWNER_NOT_MAPPED',{attempts:99}).status,'waiting');
   assert.equal(activationOutcome('CTA_NATIVE_HTTP_429',{now:1,retryAt:240000}).next,240000);

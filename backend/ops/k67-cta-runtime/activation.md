@@ -54,3 +54,9 @@ Quy tắc này thay hướng dẫn quét nháp toàn bộ danh mục giáo viên
 - Khi kiểm, chạy `node --test backend/test/classroom-cta-cohorts.test.js` với dữ liệu giả. Thử hai giáo viên thiếu trang, mã dùng chung, đổi lớp và thu hồi khi đã đọc bản cá nhân. Dùng `node backend/scripts/replay-k67-cta-cadence.mjs` so lượt đọc và độ trễ trên cùng ngày mô phỏng. Bản cũ chỉ có mặt trong mô phỏng. Chỉ mở rộng nhịp sau khi đã đo riêng hiệu quả lọc theo lớp.
 - Theo dõi `automatic_classroom_scope` theo lượt và đối chiếu `automatic_classroom_schedule_pass`. Kiểm tổng ID danh mục, đủ điều kiện, mất lớp, tên xung đột, lớp trùng chưa duyệt và lỗi nguồn. So với số lượt Google thật và thời gian tới khi link mở được. Đọc `scheduled_scope` khi gặp đăng ký cũ. Giữ bí mật nội dung học viên. Kiểm nguồn trước khi thử lại. Tuyệt đối không suy danh mục đầy đủ chỉ từ một trang.
 - Nếu có sai lớp, mất quyền hay bỏ sót, ngưng riêng nhánh bị ảnh hưởng, giữ dấu việc chờ và biên nhận, chỉ quay lại bản có cùng giới hạn lớp hoặc tạm dừng quét tự động trong khi khôi phục. Không bật lại quét toàn danh mục giáo viên. Không khôi phục đè bài và không gỡ quyền học viên để xử lý lỗi bộ quét.
+
+## Đọc nguyên nhân lượt tự động chưa hoàn tất · 14/12/2026
+
+Đếm mỗi lượt một lần theo `run_id` của `cta_automatic_slot`. Với `automatic_classroom_scan`, ưu tiên `time_budget`, tiếp đến `quota` khi công việc bị hoãn, rồi mã đã lọc của biên nhận đầu trong `failure_details`. Chỉ khi thiếu mã mới lấy `link_conflict`, `copy_review` hoặc nhãn chung `inventory`. Dùng danh sách chi tiết khi một lượt có nhiều lỗi. Một lượt chưa hoàn tất không chứng minh Classroom bị giới hạn hoặc một học viên thiếu nút.
+
+Khi đọc nhật ký cũ có `partialReason=inventory`, nối theo mã lượt rồi ưu tiên `failure_details -> 0 ->> 'code'` nếu có. Không ghi đè nhật ký cũ. Đối chiếu trạng thái nguồn và từng đích trước khi thử lại.

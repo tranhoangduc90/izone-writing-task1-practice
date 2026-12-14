@@ -74,6 +74,7 @@ function productScope(adapter) {
   if (!name || typeof registerAssignment !== 'function' ||
       (findCodes === undefined ? typeof findCode !== 'function' : typeof findCodes !== 'function') ||
       (!readOnly && typeof registerCopy !== 'function') || (inspectCopy !== undefined && typeof inspectCopy !== 'function') ||
+      (adapter.inspectIssuedCopy !== undefined && typeof adapter.inspectIssuedCopy !== 'function') ||
       typeof readOnly !== 'boolean' || !Array.isArray(scopes) || !Array.isArray(excludedCourseIds) ||
       !excludedCourseIds.every(id) || new Set(excludedCourseIds).size !== excludedCourseIds.length ||
       !scopes.every(scope => id(scope?.courseId) && id(scope.courseWorkId) && !excludedCourseIds.includes(scope.courseId)))
@@ -127,20 +128,23 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
   const newCourses = new Set(), interruptedCourses = new Map();
   const emit = (stage, runId, details) => log({ stage, runId, ...details });
 
+  async function readWithTeacher(reader,id) {
+    try {
+      return {document:await readTemplate(reader.docs,id),accountIndex:reader.accountIndex};
+    } catch(error) {
+      if(!fallbackDocs||!templateAccessError(automaticCtaErrorCode(error)))throw error;
+      const accountIndex=reader.accountIndex===0?1:0;
+      return {document:await readTemplate(accountIndex===1?fallbackDocs:docs,id),accountIndex};
+    }
+  }
+
   async function templateMatches(audience,ids, product, context, reader, maxAge = publishedTemplateCacheMs) {
     const matches = [];
     for (const id of ids) {
       const cacheKey = reader.accountIndex + ':' + id;
       let memo = templates.get(cacheKey);
       if (!memo || clock() - memo.readAt >= maxAge) {
-        let doc, templateAccountIndex = reader.accountIndex;
-        try {
-          doc = await readTemplate(reader.docs, id);
-        } catch (error) {
-          if (!fallbackDocs || !templateAccessError(automaticCtaErrorCode(error))) throw error;
-          templateAccountIndex = reader.accountIndex === 0 ? 1 : 0;
-          doc = await readTemplate(templateAccountIndex === 1 ? fallbackDocs : docs, id);
-        }
+        const {document:doc,accountIndex:templateAccountIndex}=await readWithTeacher(reader,id);
         if (doc === null) {
           memo = { markers: new Map(), readAt: clock() };
         } else {
@@ -584,7 +588,8 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
               const copies = native.sources.sort((left, right) => classroomSourceKey(left).localeCompare(classroomSourceKey(right)));
               const key = JSON.stringify([courseId, courseworkId, product.name, match.code]);
               const cursor = (copyOffsets.get(key) ?? 0) % Math.max(1, copies.length);
-              const copyAction = readOnly ? product.inspectCopy : product.registerCopy;
+              const inspectIssued=beforeRollout&&product.inspectIssuedCopy;
+              const copyAction = inspectIssued || (readOnly ? product.inspectCopy : product.registerCopy);
               const ordered=copies.slice(cursor).concat(copies.slice(0,cursor));
               const batch=!copyAction?[]:target?await visit.choose(target,receipt,native,ordered,maxCopies):ordered.slice(0,maxCopies);
               if (copyAction) result.deferred += copies.length - batch.length;
@@ -601,12 +606,14 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
                   const event={doc_id:documentId,classroom_course_id:courseId,coursework_id:courseworkId,
                     submission_id:classroom.submissionId,student_id:classroom.studentId,class_name:receipt.className};
                   const details={readClassroom,accountIndex,templateDocumentId:match.id};
+                  // Personal copies are never served from the shared template cache.
+                  if(inspectIssued)details.readDocument=async()=>(await readWithTeacher(selectedReader,documentId)).document;
                   const task=async()=>{
                     if(!target)await checkScope();
                     return copyAction.call(product,event,match.code,receipt,details);
                   };
                   const observation=target&&visit?.observed?.(target,source);
-                  const proof=await withReason({...info,requestReason:'proof',priority:true},()=>
+                  const proof=await withReason({...info,requestReason:'proof',priority:!inspectIssued},()=>
                     target?activation.execute({row:target,source,product,receipt,event,details,task,checkScope}):task());
                   const permitted = readOnly ? ['eligible', 'review'] : ['pending', 'verified'];
                   if (proof?.documentId !== documentId || !permitted.includes(proof.status)) {
@@ -622,6 +629,9 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
                     if (linkStatus === 'conflict') result.status = 'partial';
                   }
                   emit('automatic_classroom_copy', runId, { ...logScope, sourceTag, status: proof.status,
+                    ...(inspectIssued&&proof.issuedLinkVerified===true?{issuedLinkVerified:true}:{}),
+                    ...(inspectIssued&&['ready','awaiting_student'].includes(proof.confirmationState)
+                      ?{confirmationState:proof.confirmationState}:{}),
                     ...(linkStatus ? {linkStatus} : {}) });
                 } catch (error) {
                   const errorId = automaticCtaErrorCode(error);

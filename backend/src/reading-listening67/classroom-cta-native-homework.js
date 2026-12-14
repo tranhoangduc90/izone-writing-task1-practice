@@ -1,6 +1,6 @@
 import {isConfirmationUrl} from './classroom-cta-confirmation.js';
 import { findK67ListeningHomeworkCode, findReadingHomeworkCode, standaloneHomeworkCodes } from './classroom-cta-adapters.js';
-import { hasHomeworkCtaLabel, hasStructuredHomeworkCta } from './web-homework-docs.js';
+import { hasHomeworkCtaLabel, hasStructuredHomeworkCta, pairedHomeworkCtaFragments } from './web-homework-docs.js';
 
 const listeningLabel = 'NHẤN VÀO ĐÂY ĐỂ LUYỆN TẬP LISTENING';
 const routes = {
@@ -121,6 +121,23 @@ export function createNativeHomeworkCtaAdapter({name, request, settings, resolve
       requireReceipt(response?.ok===true&&binding?.documentId===event.doc_id&&binding.assignmentCode===code&&
         binding.version===assignment.version&&binding.classroomHomework===true,'CTA_ENTRY_MISMATCH');
       return {ok:true,status:'verified',assignmentCode:code,documentId:event.doc_id,version:binding.version,entryUrl:url};
+    },
+    // A historical assignment can already point at a legacy binding, Classroom or
+    // a confirmation card. Choose from the actual button, never from a failed write.
+    async inspectIssuedCopy(event,code,assignment,{readDocument}) {
+      const document=await readDocument();
+      requireReceipt(document?.documentId===event.doc_id&&document.revisionId,'CTA_DOC_IDENTITY_MISMATCH');
+      const label=reading?'NHẤN VÀO ĐÂY ĐỂ LUYỆN TẬP READING':listeningLabel;
+      const parts=pairedHomeworkCtaFragments(document,code,label);
+      const links=parts.flatMap(p=>p.chars.map(c=>c.style.link?.url));
+      requireReceipt(links[0]&&links.every(url=>url===links[0]),'CTA_LINK_CONFLICT');
+      const proof=await this.readVerified(event,code,assignment,links[0]);
+      requireReceipt(proof?.ok===true&&proof.status==='verified'&&proof.documentId===event.doc_id&&
+        proof.assignmentCode===code&&proof.version===assignment.version,'CTA_ENTRY_MISMATCH');
+      if(proof.confirmationState!==undefined)requireReceipt(['ready','awaiting_student'].includes(proof.confirmationState),
+        'CTA_CONFIRMATION_RECEIPT_MISMATCH');
+      return {documentId:event.doc_id,status:'eligible',issuedLinkVerified:true,
+        ...(proof.confirmationState?{confirmationState:proof.confirmationState}:{})};
     },
     registerCopy: (event, assignmentCode, assignment) => requestCopy(event, assignmentCode, assignment),
     inspectCopy: (event, assignmentCode, assignment) => requestCopy(event, assignmentCode, assignment, true),

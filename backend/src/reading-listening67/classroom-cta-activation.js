@@ -93,10 +93,10 @@ export function activationCourses(snapshot,rows,managed,quarantined=new Set()) {
   return {courses:courses.filter(c=>!blocked.has(c.courseId)),missing,blocked};
 }
 
-function recheckPractice(row,prior,now) {
-  return prior?.status==='review' && prior.reason==='CLASSROOM_PRACTICE_COPY_CONFLICT' &&
-    !!prior.position_hash && ['reading_practice','listening_practice'].includes(row.product) &&
-    (prior.next===Infinity||prior.next<=now);
+function recheckReadOnly(row,prior,now) {
+  if(prior?.status!=='review'||!prior.position_hash||!(prior.next===Infinity||prior.next<=now))return false;
+  if(prior.reason==='CTA_COPY_REAPPEARED_READBACK')return true;
+  return prior.reason==='CLASSROOM_PRACTICE_COPY_CONFLICT'&&['reading_practice','listening_practice'].includes(row.product);
 }
 
 function position(document,code,product) {
@@ -235,7 +235,7 @@ export function createCtaActivation({store,cadence,readClasses,getPortal,getMapp
       // Refresh under the same document lock as the legacy worker. A prior process may have
       // finished after the inventory read, including when its HTTP acknowledgement was lost.
       const prior=(await store.sync(row,receipt,[source],false)).get(key);
-      const recheck=recheckPractice(row,prior,clock());
+      const recheck=recheckReadOnly(row,prior,clock());
       if(!prior||(prior.status==='review'&&!recheck)||prior.status==='gone')failure(prior?.reason??'DOC_TARGET_CHANGED');
       if(prior.status==='running'&&prior.next>clock())failure('CTA_DOCUMENT_BUSY');
       if(['pending','waiting','unknown'].includes(prior.status)&&prior.next>clock())failure('CTA_PENDING');
@@ -285,9 +285,15 @@ export function createCtaActivation({store,cadence,readClasses,getPortal,getMapp
           failure('CTA_CONFIRMATION_RECEIPT_MISMATCH');
         const reason=awaiting?waitingForLearner:proof.status==='pending'?'CTA_PENDING':null;
         if(recheck){
-          if(proof.status!=='verified'||proof.version!==receipt.version||proof.assignmentCode!==row.assignmentCode)
+          const matchesVersion=row.product.startsWith('writing_')
+            ?proof.contentVersion===receipt.contentVersion&&proof.readbackOnly===true
+            :proof.version===receipt.version;
+          if(proof.status!=='verified'||!matchesVersion||proof.assignmentCode!==row.assignmentCode)
             failure('CTA_ENTRY_MISMATCH');
-          await store.reconcilePractice(key,row,receipt,prior,{verified:true,awaiting});
+          checkingScope=true;
+          await checkScope?.();
+          checkingScope=false;
+          await store.reconcileReadOnly(key,row,receipt,prior,{verified:true,awaiting});
           log({stage:'activation_reconciled',...row,targetHash:key,status:'verified',previousReason:prior.reason});
         }else await store.finish(key,row,{status:proof.status,position:anchor.id,reason,
           next:clock()+(proof.status==='pending'?2:awaiting?30:360)*minute});
@@ -306,9 +312,10 @@ export function createCtaActivation({store,cadence,readClasses,getPortal,getMapp
         }
         if(recheck){
           if(outcome.reason!=='CTA_ACTIVATION_LEASE_LOST')
-            await store.reconcilePractice(key,row,receipt,prior,{retry:outcome.status==='waiting'?outcome.next:null});
+            await store.reconcileReadOnly(key,row,receipt,prior,{retry:outcome.status==='waiting'?outcome.next:null});
           outcome.status='review';
-          log({stage:'activation_reconciliation_failed',...row,targetHash:key,status:'review',reason:outcome.reason});
+          log({stage:'activation_reconciliation_failed',...row,targetHash:key,status:'review',
+            previousReason:prior.reason,reason:outcome.reason});
         }else await store.finish(key,row,outcome);
         log({stage:'activation_copy',...row,targetHash:key,...outcome});
         throw error;
@@ -665,7 +672,7 @@ export function createCtaActivation({store,cadence,readClasses,getPortal,getMapp
         }
         const due=ordered.filter(source=>{
           const status=states.get(activationKey(target,source));
-          return recheckPractice(target,status,clock())||(status.next<=clock()&&!['gone','review'].includes(status.status));
+          return recheckReadOnly(target,status,clock())||(status.next<=clock()&&!['gone','review'].includes(status.status));
         });
         // Sample existing proof read-only on a rotating basis. Unfinished and
         // newly created copies always go first. A failed read never triggers a rewrite.

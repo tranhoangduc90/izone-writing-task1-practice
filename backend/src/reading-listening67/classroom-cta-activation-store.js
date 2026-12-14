@@ -69,23 +69,37 @@ export function createCtaActivationStore({pool, clock=Date.now}) {
     const keys=copies.map(source=>activationKey(row,source));
     const pin=hash([row.assignmentCode,version(receipt)]);
     // Complete is true only for a fully paginated, verified inventory, never for an individual job.
-    if(complete)await query(`UPDATE ${prefix}target SET status='gone',reason='CTA_COPY_NOT_IN_INVENTORY',
+    if(complete)await query(`UPDATE ${prefix}target SET status='gone',
+      reason=CASE WHEN (status='verified' OR (status='review' AND reason='CTA_COPY_REAPPEARED_READBACK'))
+        AND verified_at IS NOT NULL AND position_hash IS NOT NULL AND source_version=$7 AND pin=$8
+        THEN 'CTA_VERIFIED_COPY_NOT_IN_INVENTORY' ELSE 'CTA_COPY_NOT_IN_INVENTORY' END,
       next_check=NULL,last_seen=now(),run_id=$5 WHERE course_id=$1 AND coursework_id=$2 AND product=$3
-        AND code=$4 AND status NOT IN ('running','gone','unknown','review') AND NOT(target_hash=ANY($6::char(64)[]))`,
-      [...workKey(row),row.runId,keys]);
+        AND code=$4 AND (status NOT IN ('running','gone','unknown','review') OR
+        (status='review' AND reason='CTA_COPY_REAPPEARED_READBACK')) AND NOT(target_hash=ANY($6::char(64)[]))`,
+      [...workKey(row),row.runId,keys,row.sourceVersion,pin]);
     if(!keys.length)return new Map();
+    // The same target hash fixes document, submission, account, Classroom, product and code.
+    // A job for a single document may not reopen a missing copy. Require a complete inventory.
+    const returning=`(t.status='gone' AND t.reason='CTA_VERIFIED_COPY_NOT_IN_INVENTORY'
+      AND t.verified_at IS NOT NULL AND t.position_hash IS NOT NULL
+      AND t.pin=excluded.pin AND t.source_version=excluded.source_version)`;
+    const changed=`(t.pin<>excluded.pin OR (t.reason='CTA_COPY_REAPPEARED_READBACK'
+      AND t.source_version<>excluded.source_version))`;
     const {rows}=await query(`INSERT INTO ${prefix}target AS t
       (course_id,coursework_id,product,code,run_id,source_version,pin,target_hash,status,next_check)
       SELECT $1,$2,$3,$4,$5,$6,$7,k,'pending',now() FROM unnest($8::char(64)[]) AS k ORDER BY k
       ON CONFLICT(target_hash) DO UPDATE SET last_seen=now(),
-        status=CASE WHEN t.pin<>excluded.pin OR t.status='gone' THEN 'review' ELSE t.status END,
-        reason=CASE WHEN t.pin<>excluded.pin OR t.status='gone' THEN 'DOC_TARGET_CHANGED' ELSE t.reason END,
-        next_check=CASE WHEN t.pin<>excluded.pin OR t.status='gone' THEN NULL
+        status=CASE WHEN ${returning} AND NOT $9::boolean THEN 'gone'
+          WHEN ${changed} OR t.status='gone' THEN 'review' ELSE t.status END,
+        reason=CASE WHEN ${returning} THEN CASE WHEN $9::boolean THEN 'CTA_COPY_REAPPEARED_READBACK' ELSE t.reason END
+          WHEN ${changed} OR t.status='gone' THEN 'DOC_TARGET_CHANGED' ELSE t.reason END,
+        next_check=CASE WHEN ${returning} AND $9::boolean THEN now()
+          WHEN ${changed} OR t.status='gone' THEN NULL
           WHEN t.status IN ('pending','waiting','verified') AND t.source_version<>excluded.source_version THEN now()
           ELSE t.next_check END,
         source_version=excluded.source_version
       RETURNING target_hash,status,next_check,attempts,position_hash,reason`,
-      [...workKey(row),row.runId,row.sourceVersion,pin,keys]);
+      [...workKey(row),row.runId,row.sourceVersion,pin,keys,complete===true]);
     return new Map(rows.map(r=>[r.target_hash,{...r,next:r.next_check?new Date(r.next_check).getTime():Infinity}]));
   }
   async function claim(key,row,position) {
@@ -105,18 +119,26 @@ export function createCtaActivationStore({pool, clock=Date.now}) {
         RETURNING target_hash`,[key,row.runId,status,reason,next==null?null:new Date(next),position]);
     if(!rows.length)fail('CTA_ACTIVATION_LEASE_LOST');
   }
-  async function reconcilePractice(key,row,receipt,prior,{verified=false,retry=null,awaiting=false}={}) {
+  async function reconcileReadOnly(key,row,receipt,prior,{verified=false,retry=null,awaiting=false}={}) {
     const pin=hash([row.assignmentCode,version(receipt)]);
     // An old review can only be cleared by a positive product read, never by a writer retry.
-    const {rows}=await query(`UPDATE ${prefix}target SET last_seen=now(),run_id=$2,
+    const {rows}=await query(`UPDATE ${prefix}target AS t SET last_seen=now(),run_id=$2,
         status=CASE WHEN $3 THEN 'verified' ELSE 'review' END,
         verified_at=CASE WHEN $3 THEN coalesce(verified_at,now()) ELSE verified_at END,
-        reason=CASE WHEN $3 AND $8 THEN 'CTA_AWAITING_SELF_CONFIRMATION' WHEN $3 THEN NULL WHEN $4::timestamptz IS NULL THEN 'CTA_PRACTICE_UNRESOLVED_REVIEW_REQUIRED' ELSE reason END,
+        reason=CASE WHEN $3 AND $8 THEN 'CTA_AWAITING_SELF_CONFIRMATION' WHEN $3 THEN NULL
+          WHEN $4::timestamptz IS NOT NULL THEN reason
+          WHEN $9='CTA_COPY_REAPPEARED_READBACK' THEN 'CTA_REAPPEARED_COPY_REVIEW_REQUIRED'
+          ELSE 'CTA_PRACTICE_UNRESOLVED_REVIEW_REQUIRED' END,
         next_check=CASE WHEN $3 AND $8 THEN now()+interval '30 minutes' WHEN $3 THEN now()+interval '6 hours' ELSE $4 END
       WHERE target_hash=$1 AND pin=$5 AND position_hash=$6 AND source_version=$7
-        AND product IN ('reading_practice','listening_practice') AND status='review'
-        AND reason='CLASSROOM_PRACTICE_COPY_CONFLICT' RETURNING target_hash`,
-      [key,row.runId,verified,retry==null?null:new Date(retry),pin,prior.position_hash,row.sourceVersion,awaiting]);
+        AND status='review' AND reason=$9 AND (
+          ($9='CLASSROOM_PRACTICE_COPY_CONFLICT' AND product IN ('reading_practice','listening_practice')) OR
+          ($9='CTA_COPY_REAPPEARED_READBACK' AND verified_at IS NOT NULL AND EXISTS (
+             SELECT 1 FROM ${prefix}work w WHERE w.course_id=t.course_id AND w.coursework_id=t.coursework_id
+             AND w.product=t.product AND w.code=t.code AND w.source_version=$7 AND w.content_version=$10)))
+        RETURNING target_hash`,
+      [key,row.runId,verified,retry==null?null:new Date(retry),pin,prior.position_hash,row.sourceVersion,awaiting,
+        prior.reason,version(receipt)]);
     if(!rows.length)fail('CTA_ACTIVATION_LEASE_LOST');
   }
   async function overview(courseIds){
@@ -138,7 +160,7 @@ export function createCtaActivationStore({pool, clock=Date.now}) {
       GROUP BY w.course_id,w.coursework_id,w.product,w.code`,[courseIds]);
     return rows;
   }
-  return {policy,load,save,register,record,sync,claim,finish,reconcilePractice,overview};
+  return {policy,load,save,register,record,sync,claim,finish,reconcileReadOnly,overview};
 }
 
 // Keep normal source settlement, historical proof and the lease contract intact.

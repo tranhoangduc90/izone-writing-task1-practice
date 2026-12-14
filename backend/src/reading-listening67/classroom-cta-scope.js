@@ -59,13 +59,16 @@ export function selectK67ClassroomMappings(snapshot, rows) {
 
 // The mapping verifies the relationship. Google verifies access and active state.
 // Fetch by approved ID. A single unavailable course cannot hide the other courses.
-export function createK67ClassroomScope({ getPortal, getMappings, getClassroomCourse, clock = Date.now }) {
+export function createK67ClassroomScope({ readClasses, getPortal, getMappings, getClassroomCourse, clock = Date.now }) {
   return async ({ classCode: filter } = {}) => {
     requireScope(filter === undefined || classCode(filter), 'CTA_MANUAL_CLASS_INVALID');
-    const snapshot = readK67PortalSnapshot(await getPortal(), clock());
+    const snapshot = readClasses ? await readClasses() : readK67PortalSnapshot(await getPortal(), clock());
     requireScope(!filter || snapshot.classes.some(row => row.classCode === filter), 'CTA_MANUAL_CLASS_OUTSIDE_SCOPE');
     const selected = { ...snapshot, classes: snapshot.classes.filter(row => !filter || row.classCode === filter) };
-    const { mapped, missing } = selectK67ClassroomMappings(selected, await getMappings(selected.classes));
+    const mappings = readClasses
+      ? snapshot.mappings.filter(row=>selected.classes.some(c=>c.erpClassId===row.erpClassId))
+      : await getMappings(selected.classes);
+    const { mapped, missing } = selectK67ClassroomMappings(selected, mappings);
     const courses = [];
     for (const row of mapped) {
       try {
@@ -82,4 +85,46 @@ export function createK67ClassroomScope({ getPortal, getMappings, getClassroomCo
     return { observedAt: snapshot.observedAt, portalClasses: snapshot.classes.length, courses, missing,
       status: missing.length ? 'partial' : 'done' };
   };
+}
+
+// Single K67 discovery contract for both clocks and every adapter. This read is
+// not an entitlement. Google and the product must still verify each assignment.
+export function createK67ClassReader(pool) {
+  return async () => {
+    const {rows}=await pool.query(`SELECT class_id::text AS "erpClassId", class_code AS "classCode",
+      course_id AS "courseId", membership_observed_at AS "observedAt",
+      membership_observed_at BETWEEN now()-interval '36 hours' AND now() AS fresh
+      FROM mapping.k67_cta_classes ORDER BY class_id`);
+    requireScope(Array.isArray(rows)&&rows.length>0,'CTA_CLASS_SOURCE_EMPTY');
+    const classes=[],mappings=[],ids=new Set(),names=new Set(),courses=new Set();
+    let oldest=Infinity;
+    for(const row of rows){
+      const {erpClassId,classCode:name,courseId}=row;
+      requireScope(numericId(erpClassId)&&numericId(courseId)&&classCode(name)&&
+        !ids.has(erpClassId)&&!courses.has(courseId)&&!names.has(name),'CTA_CLASS_SOURCE_INVALID');
+      ids.add(erpClassId);courses.add(courseId);names.add(name);
+      const observed=new Date(row.observedAt).getTime();
+      requireScope(row.fresh===true&&Number.isFinite(observed)&&row.observedAt!=null,'CTA_CLASS_SOURCE_STALE');
+      oldest=Math.min(oldest,observed);
+      classes.push({erpClassId,classCode:name});
+      mappings.push({erpClassId,courseId,status:'approved',approvedCourseReferences:1});
+    }
+    return {classes,mappings,observedAt:new Date(oldest).toISOString()};
+  };
+}
+
+// Enrollment has a stricter ten-minute evidence window than roster reads.
+// Check exactly one ERP class only when acquiring a new scope. Re-read the
+// approved pair after that call. Never relabel an old membership timestamp as new.
+export function withK67EnrollmentCheck(store,readClasses,confirm,clock=Date.now){
+  return {...store,async enrollScope(item){
+    requireScope(numericId(item.erpClassId),'CTA_CLASS_SOURCE_INVALID');
+    const evidence=readK67PortalSnapshot(await confirm(item.erpClassId),clock());
+    requireScope(evidence.classes.length===1&&evidence.classes[0].erpClassId===item.erpClassId&&
+      evidence.classes[0].classCode===item.classCode,'CTA_CLASS_ENROLLMENT_CHANGED');
+    const scope=await readClasses();
+    requireScope(scope.classes.some(c=>c.erpClassId===item.erpClassId&&c.classCode===item.classCode)&&
+      scope.mappings.some(c=>c.erpClassId===item.erpClassId&&c.courseId===item.courseId),'CTA_CLASS_ENROLLMENT_CHANGED');
+    return store.enrollScope({...item,observedAt:evidence.observedAt});
+  }};
 }

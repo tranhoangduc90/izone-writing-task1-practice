@@ -3,18 +3,8 @@ BEGIN READ ONLY;
 SET LOCAL ROLE mapping_app;
 SET LOCAL statement_timeout = '12s';
 WITH classes AS (
-  SELECT scope.class_id, scope.class_code, scope.membership_observed_at,
-         CASE WHEN count(*)=1 THEN min(class_map.classroom_course_id::text) END AS classroom_course_id
-  FROM mapping.course67_matching_scope scope
-  JOIN mapping.classroom_course_mapping class_map
-    ON class_map.erp_course_class_id = scope.class_id AND class_map.status = 'approved'
-  WHERE scope.active AND scope.course_key='67' AND scope.source_key='erp:course:5'
-    AND scope.membership_observed_at IS NOT NULL
-    AND upper(btrim(class_map.erp_class_name_snapshot))=upper(btrim(scope.class_code))
-    AND class_map.classroom_course_id ~ '^[1-9][0-9]{0,17}$'
-    AND (SELECT count(*) FROM mapping.classroom_course_mapping other
-         WHERE other.classroom_course_id=class_map.classroom_course_id AND other.status='approved')=1
-  GROUP BY scope.class_id, scope.class_code, scope.membership_observed_at HAVING count(*)=1
+  SELECT class_id, class_code, membership_observed_at, course_id AS classroom_course_id
+  FROM mapping.k67_cta_classes
 ), students AS (
   SELECT DISTINCT c.class_code, student.public_id::text AS student_ref,
          student.erp_student_name_snapshot AS display_name

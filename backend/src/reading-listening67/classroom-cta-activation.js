@@ -128,6 +128,65 @@ function position(document,code,product) {
   return {id:tag(markers)};
 }
 
+const waitingForLearner='CTA_AWAITING_SELF_CONFIRMATION';
+const assignedTo=reason=>/OWNER|MAPPED|SCOPE|ERP|MAPPING|PROFILE|CLASS_MISMATCH/.test(reason??'')?'mapping':
+  /WAITING_FOR_DOCS|CLASS_EMPTY|PERMISSION|ACCESS_MISSING/.test(reason??'')?'classroom':'product';
+
+// The journal keeps one row per button. Group only known accounts in the same
+// course with the same problem. A partial inventory never closes a case.
+export function updateActivationCases(state,rows,accounts,now,trace) {
+  const known=new Map(state.cases??[]);
+  const seen=new Set(),pending=new Map();
+  for(const item of rows){
+    if(!Array.isArray(item.targets))continue;
+    for(const {key,status,reason} of item.targets){
+      if(!key||status==='gone')continue;
+      const account=accounts.get(key);
+      if(!account)continue;
+      seen.add(key);
+      if(!['review','unknown'].includes(status)&&!(status==='verified'&&reason===waitingForLearner))continue;
+      const why=reason||'CTA_TARGET_REVIEW_REQUIRED';
+      const level=status==='verified'?'waiting':'alert';
+      const id=tag([item.courseId,account,why,level]);
+      const entry=pending.get(id)??{courseId:item.courseId,reason:why,level,
+        responsible:level==='waiting'?'student':assignedTo(why),since:known.get(id)?.since??now,buttons:[]};
+      entry.buttons.push({key,courseWorkId:item.courseWorkId,product:item.product,assignmentCode:item.assignmentCode});
+      pending.set(id,entry);
+    }
+  }
+  for(const [id,previous] of known){
+    const keep=previous.buttons.filter(t=>!seen.has(t.key));
+    if(keep.length){
+      const entry=pending.get(id)??{...previous,buttons:[]};
+      entry.buttons.push(...keep);
+      pending.set(id,entry);
+    }
+    if(!pending.has(id))trace('activation_case_closed',{caseId:id,courseId:previous.courseId,reason:previous.reason});
+  }
+  for(const [id,current] of pending){
+    current.buttons.sort((a,b)=>a.key.localeCompare(b.key));
+    if(JSON.stringify(known.get(id)?.buttons)!==JSON.stringify(current.buttons))
+      trace('activation_case',{caseId:id,courseId:current.courseId,reason:current.reason,
+        level:current.level,responsible:current.responsible,count:current.buttons.length});
+  }
+  state.cases=[...pending];
+}
+
+// A positive, read-only response never grants permission to edit a turned-in file.
+export function writingReadback(read,row,receipt,source){
+  if(!read||read.ok!==true||read.documentId!==source.documentId||
+      read.assignmentCode!==row.assignmentCode||!receipt.assignmentId||read.assignmentId!==receipt.assignmentId||
+      !Number.isSafeInteger(receipt.contentVersion)||read.contentVersion!==receipt.contentVersion)
+    failure('CTA_WRITING_COPY_RECEIPT_MISMATCH');
+  if(read.linkStatus==='conflict')failure('CTA_WRITING_LINK_CONFLICT');
+  if(read.linkStatus!=='current')failure('CTA_WRITING_LINK_MISSING_REVIEW_REQUIRED');
+  if(read.readOnlyVerified===true){
+    if(read.status!=='review'||source.submissionState!=='TURNED_IN')
+      failure('CTA_WRITING_SUBMISSION_MISMATCH');
+  }else if(read.status!=='eligible')failure('CTA_WRITING_OWNER_REVIEW_REQUIRED');
+  return {...read,status:'verified',readbackOnly:true};
+}
+
 // One open incident per assignment and button. Repeated inventory passes and restarts
 // must not multiply the alert. A missing or incomplete read can never close it.
 export function updateActivationAlerts(state,rows,now,trace){
@@ -156,8 +215,7 @@ export function updateActivationAlerts(state,rows,now,trace){
       }
       continue;
     }
-    const responsible=/OWNER|MAPPED|SCOPE|ERP/.test(sourceGap??'')?'mapping':
-      /WAITING_FOR_DOCS|CLASS_EMPTY/.test(reason)?'classroom':'product';
+    const responsible=assignedTo(sourceGap||reason);
     const level=reason==='CTA_WAITING_FOR_DOCS'||reason==='CTA_CLASS_EMPTY'?'waiting':'alert';
     if(before?.reason===reason&&before.sourceGap===sourceGap)continue;
     const entry={...scope,reason,sourceGap,level,responsible,since:before?.since??now};
@@ -201,7 +259,7 @@ export function createCtaActivation({store,readClasses,getPortal,getMappings,doc
             proof=await product.verifyCopy(event,row.assignmentCode,receipt.version);
           else if(row.product.startsWith('writing_')&&product.inspectCopy){
             const read=await product.inspectCopy(event,row.assignmentCode,receipt,details);
-            if(read.linkStatus==='current'&&read.status==='eligible')proof={...read,status:'verified'};
+            proof=writingReadback(read,row,receipt,source);
           }
           else if(product.readVerifiedCopy)
             proof=await product.readVerifiedCopy(event,row.assignmentCode,receipt,details);
@@ -213,14 +271,21 @@ export function createCtaActivation({store,readClasses,getPortal,getMappings,doc
         }
         if(!proof||proof.documentId!==source.documentId||!['pending','verified'].includes(proof.status))
           failure('CTA_DOC_RECEIPT_UNVERIFIED');
+        const awaiting=proof.confirmationState==='awaiting_student';
+        if(proof.confirmationState!==undefined&&(!['ready','awaiting_student'].includes(proof.confirmationState)||
+          proof.status!=='verified'||proof.version!==receipt.version||proof.assignmentCode!==row.assignmentCode||
+          !/^(?:reading|listening)_(?:homework|practice)$|^speaking_homework$/.test(row.product)))
+          failure('CTA_CONFIRMATION_RECEIPT_MISMATCH');
+        const reason=awaiting?waitingForLearner:proof.status==='pending'?'CTA_PENDING':null;
         if(recheck){
           if(proof.status!=='verified'||proof.version!==receipt.version||proof.assignmentCode!==row.assignmentCode)
             failure('CTA_ENTRY_MISMATCH');
-          await store.reconcilePractice(key,row,receipt,prior,{verified:true});
+          await store.reconcilePractice(key,row,receipt,prior,{verified:true,awaiting});
           log({stage:'activation_reconciled',...row,targetHash:key,status:'verified',previousReason:prior.reason});
-        }else await store.finish(key,row,{status:proof.status,position:anchor.id,reason:proof.status==='pending'?'CTA_PENDING':null,
-          next:clock()+(proof.status==='pending'?2:360)*minute});
-        log({stage:'activation_copy',...row,targetHash:key,status:proof.status,readbackOnly:!writing});
+        }else await store.finish(key,row,{status:proof.status,position:anchor.id,reason,
+          next:clock()+(proof.status==='pending'?2:awaiting?30:360)*minute});
+        log({stage:'activation_copy',...row,targetHash:key,status:proof.status,reason,readbackOnly:!writing||proof.readbackOnly===true,
+          ...(proof.confirmationState?{confirmationState:proof.confirmationState}:{})});
         return proof;
       } catch(error) {
         const outcome=activationOutcome(codeOf(error),{attempts:prior.attempts,writing,now:clock(),
@@ -272,12 +337,13 @@ export function createCtaActivation({store,readClasses,getPortal,getMappings,doc
       state.discoveryEpoch=clock();
     }
     const delivered=new Map(state.last??[]);
+    const accounts=new Map(state.targetAccounts??[]);
     const priority=[],cache=new Map(),monitored=new Set();
     const blocked=new Set();
     const elapsed=clock();
     const previousApproved=Array.isArray(state.approvedCourses)?new Set(state.approvedCourses):null;
     const next=(id,at)=>{if(!pending.has(id)||at<pending.get(id))pending.set(id,at);};
-    const persist=()=>store.save({...state,pending:compact(pending,2048),last:compact(delivered,1024),work:compact(work,4096)});
+    const persist=()=>store.save({...state,targetAccounts:compact(accounts,4096),pending:compact(pending,2048),last:compact(delivered,1024),work:compact(work,4096)});
     const trace=(stage,details)=>log({stage,runId,...details});
     async function prepare(managed,complete,limited) {
       const intended=new Set();
@@ -434,7 +500,9 @@ export function createCtaActivation({store,readClasses,getPortal,getMappings,doc
               memo.copyPollAt=clock();
             }
           }
-          updateActivationAlerts(state,current.filter(r=>work.has(r.courseId+'/'+r.courseWorkId)),clock(),trace);
+          const activeRows=current.filter(r=>work.has(r.courseId+'/'+r.courseWorkId));
+          updateActivationCases(state,activeRows,accounts,clock(),trace);
+          updateActivationAlerts(state,activeRows,clock(),trace);
         }catch(e){
           trace('activation_monitor_unavailable',{reason:codeOf(e),responsible:'product',next:clock()+minute});
         }
@@ -473,6 +541,13 @@ export function createCtaActivation({store,readClasses,getPortal,getMappings,doc
         matched=true;
         const {submissions,waitingForDocs,attachedTemplateOnly}=native.copyInventory;
         const states=await store.sync(target,receipt,native.sources);
+        for(const source of native.sources){
+          const student=source.classroom?.studentId;
+          if(!student)continue;
+          const targetId=activationKey(target,source);
+          accounts.delete(targetId);
+          accounts.set(targetId,tag([target.courseId,student]));
+        }
         if(native.copySignal&&work.has(key)){
           const memo=work.get(key);
           memo.copySignal=native.copySignal;

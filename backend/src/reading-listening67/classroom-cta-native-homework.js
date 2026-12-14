@@ -1,3 +1,4 @@
+import {isConfirmationUrl} from './classroom-cta-confirmation.js';
 import { findK67ListeningHomeworkCode, findReadingHomeworkCode, standaloneHomeworkCodes } from './classroom-cta-adapters.js';
 import { hasHomeworkCtaLabel, hasStructuredHomeworkCta } from './web-homework-docs.js';
 
@@ -11,7 +12,7 @@ function requireReceipt(verified, code) {
   if (!verified) throw Object.assign(Error(code), {code});
 }
 
-export function createNativeHomeworkCtaAdapter({name, request, settings, resolveLegacyOwner}) {
+export function createNativeHomeworkCtaAdapter({name, request, settings, resolveLegacyOwner, inspectConfirmation}) {
   const {readOnly = true, writeNotBefore, scopes = [], excludedCourseIds = [], lessons} = settings;
   const base = routes[name], reading = name === 'reading_homework';
   const findCode = reading ? findReadingHomeworkCode : findK67ListeningHomeworkCode;
@@ -98,6 +99,10 @@ export function createNativeHomeworkCtaAdapter({name, request, settings, resolve
       return result;
     },
     async readVerified(event,code,assignment,url) {
+      if(isConfirmationUrl(url)) {
+        requireReceipt(inspectConfirmation,'CTA_CONFIRMATION_UNAVAILABLE');
+        return inspectConfirmation(event,code,assignment,url);
+      }
       const entry=URL.canParse(url)?new URL(url):null;
       requireReceipt(entry?.origin==='https://tranhoangduc90.github.io' &&
         !entry.username&&!entry.password&&!entry.hash&&entry.pathname===page(code)&&

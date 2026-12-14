@@ -15,6 +15,7 @@ export const writingIdeasCodes = Object.freeze([
   'hw-writing-67-idea-truy-cap-trao-doi-thong-tin',
   'hw-writing-67-idea-fashion',
 ]);
+const livingAloneCode = 'hw-writing-67-practice-living-alone';
 const practiceSkillsCode = 'hw-writing-67-practice-skills';
 const legacyPracticeCode = 'hw-writing-67-practice-q51';
 const publicWritingCode = code => code === legacyPracticeCode ? practiceSkillsCode : code;
@@ -23,7 +24,7 @@ export const classroomWritingCodes = Object.freeze([...writingIdeasCodes,
   'hw-writing-67-handout-lesson-7',
   'hw-writing-67-handout-lesson-9',
   'hw-writing-67-traffic-congestion',
-  practiceSkillsCode,
+  practiceSkillsCode, livingAloneCode,
 ]);
 export const fastFoodWritingCode = 'hw-writing-67-fast-food';
 // Namespaces identify existing records, not products exposed to teachers.
@@ -62,7 +63,7 @@ function documentParagraphs(document) {
 
 export function standaloneHomeworkCodes(document, allowed) {
   const codes = documentParagraphs(document).map(text=>publicWritingCode(text.trim())).filter(code=>allowed.has(code));
-  requireAdapter(codes.filter(code=>code===practiceSkillsCode).length<=1, 'WRITING_HOMEWORK_CTA_CODE_AMBIGUOUS');
+  requireAdapter([practiceSkillsCode,livingAloneCode].every(key=>codes.filter(code=>code===key).length<=1), 'WRITING_HOMEWORK_CTA_CODE_AMBIGUOUS');
   return [...new Set(codes)];
 }
 

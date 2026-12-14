@@ -1,3 +1,4 @@
+import {LIVING_POLICY,livingIdeas} from './writing-practice02-share.mjs';
 import {isLesson6Outline,lesson6OutlineRelation,LESSON6_SHARE_POLICY,LESSON6_STANCES} from './writing-lesson6.mjs';
 
 import {FASHION_SHARE_POLICY,FASHION_STANCES,isFashionIdeas} from './writing-fashion-homework.mjs';
@@ -18,13 +19,20 @@ export const OUTLINE_DIRECTIONS={agree:'Nghiêng về đồng ý',disagree:'Nghi
 export const isBodyOutline=s=>s.outlineOnly===true;
 export const isTwoQuestionOutline=s=>isBodyOutline(s)&&(s.activity==='lesson4'||isFashionIdeas(s));
 export const validOutlineDirection=value=>typeof value==='string'&&Object.hasOwn(OUTLINE_DIRECTIONS,value);
-export const validOutlineStance=(s,value)=>isLesson6Outline(s)?typeof value==='string'&&Object.hasOwn(LESSON6_STANCES,value):validOutlineDirection(value);
+export const validOutlineStance=(s,value)=>livingIdeas(s)?['positive','negative'].includes(value):isLesson6Outline(s)?typeof value==='string'&&Object.hasOwn(LESSON6_STANCES,value):validOutlineDirection(value);
 export function fashionDirections(session) {
   const normalize = value => FASHION_STANCES.includes(value) ? value : null;
   return {chat:normalize(session.practice?.stance),body:normalize(session.steps?.body2_topic?.fashionStance)};
 }
 
 export function practice01StanceRelation(session) {
+  if(livingIdeas(session)){
+    if(session.practice?.status!=='accepted'||session.practice.policy!==LIVING_POLICY||
+      !validOutlineStance(session,session.responses.stance)||
+      session.steps.body1_topic?.status!=='passed'||session.steps.body1_topic.direction!=='reasons'||
+      session.steps.body2_topic?.status!=='passed')return 'waiting';
+    return session.steps.body2_topic.direction===session.responses.stance?'passed':'stance';
+  }
   if(session.practice?.status!=='accepted'||session.practice.policy!==PRACTICE01_SHARE_POLICY)return 'waiting';
   const {stance}=session.responses;
   const steps=[session.steps.body1_topic,session.steps.body2_topic];
@@ -38,6 +46,7 @@ export function outlineRelation(s){
  if(isPractice01Ideas(s)){
   const stance=practice01StanceRelation(s);
   // Legacy approvals already used for handoff have no explicit pair review step.
+  if(livingIdeas(s)&&!s.steps[Q51_PAIR])return 'waiting';
   if(stance!=='passed'||!s.steps[Q51_PAIR])return stance;
   return s.steps[Q51_PAIR].status==='passed'?'passed':'waiting';
  }

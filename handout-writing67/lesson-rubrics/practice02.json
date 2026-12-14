@@ -1,0 +1,23 @@
+{
+  "practice02-ideas": {
+    "version": "practice02-ideas-rubric-v1",
+    "outlineRubric": "Cho dùng tiếng Việt, tiếng Anh hoặc kết hợp. Xét thông điệp và hai ý của thân đang xét. Thân 1 giải thích lựa chọn sống một mình. Thân 2 đánh giá qua hệ quả. Không yêu cầu mắt xích X ở bước chọn ý. Mỗi lần chỉ hỏi một điều cần sửa."
+  },
+  "practice02-outline": {
+    "version": "practice02-outline-rubric-v1",
+    "bodyRubrics": {
+      "1": {
+        "topic": "Nêu điểm chung của hai nguyên nhân. Có thể dùng tiếng Việt hoặc tiếng Anh. Điều gì khiến ngày càng nhiều người trẻ chọn sống một mình thay vì ở cùng gia đình?",
+        "si1": "A là tình huống hoặc thay đổi. X giải thích nhu cầu hay khả năng mới. B chỉ ra vì sao sống một mình trở nên đáng chọn hoặc khả thi.",
+        "si2": "A là tình huống hoặc thay đổi. X giải thích nhu cầu hay khả năng mới. B chỉ ra vì sao sống một mình trở nên đáng chọn hoặc khả thi. Đọc hai nguyên nhân. Chung đích sống một mình vẫn được nếu con đường dẫn đến đó khác nhau.",
+        "vocab": "Chỉ lấy hai chuỗi đã duyệt của thân đang chấm. Trả đúng hai cụm tiếng Anh khác nhau mỗi nhóm A1, X1, B1, A2, X2, B2. Một cụm tối đa năm từ, có nghĩa tiếng Việt đúng với nội dung ô. Ưu tiên cụm tự nhiên để diễn đạt điều người học muốn nói. không tự thêm ví dụ, thuật ngữ, kết luận hoặc viết sẵn câu."
+      },
+      "2": {
+        "topic": "Cho thấy cách em đánh giá hai tác động. Không cần kể hết ý trong câu chủ đề. Sau khi sống một mình, điều gì thay đổi và vì sao em đánh giá như vậy?",
+        "si1": "A là đặc điểm của việc sống một mình. X cho thấy điều thay đổi trong đời sống. B là hệ quả có ích hoặc bất lợi.",
+        "si2": "A là đặc điểm của việc sống một mình. X cho thấy điều thay đổi trong đời sống. B là hệ quả có ích hoặc bất lợi. Đối chiếu tác động với kết luận chung. Nếu hai mặt trái chiều, cho thấy mặt nào quan trọng hơn và vì sao.",
+        "vocab": "Chỉ lấy hai chuỗi đã duyệt của thân đang chấm. Trả đúng hai cụm tiếng Anh khác nhau mỗi nhóm A1, X1, B1, A2, X2, B2. Một cụm tối đa năm từ, có nghĩa tiếng Việt đúng với nội dung ô. Ưu tiên cụm tự nhiên để diễn đạt điều người học muốn nói. không tự thêm ví dụ, thuật ngữ, kết luận hoặc viết sẵn câu."
+      }
+    }
+  }
+}

@@ -1,0 +1,43 @@
+{
+  "activity": "practice02-outline",
+  "number": 2,
+  "title": "Writing thực chiến 02 · Dàn ý",
+  "shortTitle": "Writing thực chiến 02",
+  "topic": "In some countries, an increasing number of young people are choosing to live alone rather than with their families. What are the reasons for this trend? Do you think this is a positive or negative development?",
+  "aInstruction": "Từ ý đã chốt, nêu tình huống (A), giải thích mối liên hệ (X) và kết quả (B).",
+  "ideaHint": "Phân biệt lý do chọn sống một mình với hệ quả sau khi đã chuyển ra.",
+  "description": "Thân 1 trả lời Vì sao. Thân 2 đánh giá xu hướng qua hệ quả.",
+  "rosterScope": "lesson",
+  "workflowMode": "whole-chain-v1",
+  "workflowVersion": 1,
+  "handoutMode": "two-bodies-v1",
+  "objective": "BAX",
+  "helpTitle": "Hai câu hỏi của đề",
+  "helpItems": [
+    "Người trẻ chủ động sống một mình thay vì ở cùng gia đình. Ở ghép không phải sống một mình.",
+    "Xét động cơ và điều kiện trước quyết định ở thân 1. Xét hệ quả sau quyết định ở thân 2.",
+    "Chọn đánh giá chung rõ ràng. Không bắt buộc trình bày cả hai mặt."
+  ],
+  "bodies": [
+    {
+      "body": 1,
+      "objective": "BAX",
+      "title": "Thân bài 1 · Nguyên nhân",
+      "focus": "Điều gì khiến ngày càng nhiều người trẻ chọn sống một mình thay vì ở cùng gia đình?",
+      "ideaHint": "Chọn hai động cơ hoặc điều kiện khác nhau từ trước khi chuyển ra.",
+      "topicInstruction": "Nêu điểm chung của hai nguyên nhân. Có thể dùng tiếng Việt hoặc tiếng Anh.",
+      "chainInstruction": "A là tình huống hoặc thay đổi. X giải thích nhu cầu hay khả năng mới. B chỉ ra vì sao sống một mình trở nên đáng chọn hoặc khả thi.",
+      "comparisonInstruction": "Đọc hai nguyên nhân. Chung đích sống một mình vẫn được nếu con đường dẫn đến đó khác nhau."
+    },
+    {
+      "body": 2,
+      "objective": "BAX",
+      "title": "Thân bài 2 · Đánh giá",
+      "focus": "Sau khi sống một mình, điều gì thay đổi và vì sao em đánh giá như vậy?",
+      "ideaHint": "Chọn hai hệ quả để bảo vệ nhận định chung. Em có thể nhượng bộ.",
+      "topicInstruction": "Cho thấy cách em đánh giá hai tác động. Không cần kể hết ý trong câu chủ đề.",
+      "chainInstruction": "A là đặc điểm của việc sống một mình. X cho thấy điều thay đổi trong đời sống. B là hệ quả có ích hoặc bất lợi.",
+      "comparisonInstruction": "Đối chiếu tác động với kết luận chung. Nếu hai mặt trái chiều, cho thấy mặt nào quan trọng hơn và vì sao."
+    }
+  ]
+}

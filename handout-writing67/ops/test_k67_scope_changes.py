@@ -65,6 +65,37 @@ class ChangeTests(unittest.TestCase):
             self.run1()
         self.assertEqual(len(self.calls),4)
 
+    def test_living_alone_missing_or_closed_independently_of_skills(self):
+        (self.path / 'living-alone.enabled').touch()
+        def status(missing=True, changed=False):
+            return json.dumps(dict(eligible=3, pendingMapping=0, opened=['IC1','IC2'], closed=['IC3'], missing=[],
+                livingAlone=dict(eligible=3, opened=(['IC3'] if missing else ['IC1','IC3']) + (['IC2'] if changed else []),
+                                 closed=[] if changed else ['IC2'], missing=['IC1'] if missing else [])))
+        with patch.object(scope,'run',return_value=status()) as run:
+            result = scope.q51(self.path,False)
+            self.assertTrue(result['wouldUpdate'])
+            self.assertEqual(result['livingAlone'],dict(opened=1,closed=1,missing=1))
+            self.assertEqual(run.call_count,1)
+        with patch.object(scope,'run',side_effect=[status(),status(False),status(False)]) as run:
+            result = scope.q51(self.path,True)
+            self.assertEqual(result['closed'],1)
+            self.assertEqual(result['livingAlone'],dict(opened=2,closed=1,missing=0))
+            self.assertEqual(['--apply' in x.args[0] for x in run.call_args_list],[False,True,False])
+        with patch.object(scope,'run',side_effect=[status(),status(False),status(False,True)]):
+            with self.assertRaisesRegex(ValueError,'READBACK'):
+                scope.q51(self.path,True)
+        with patch.object(scope,'run',return_value=json.dumps(dict(eligible=1,opened=['IC1'],closed=[],missing=[]))):
+            with self.assertRaisesRegex(ValueError,'PROFILE_CHANGED'):
+                scope.q51(self.path,True)
+
+    def test_living_alone_target_diff_and_disabled_legacy_fingerprint(self):
+        with patch.object(scope,'run',return_value=json.dumps([['abc','old']])):
+            self.assertEqual(scope.destination('q51',self.path),scope.digest(['abc','old']))
+        (self.path / 'living-alone.enabled').touch()
+        with patch.object(scope,'run',side_effect=[json.dumps([['abc','old'],['xyz','one']]),
+                                                   json.dumps([['abc','old'],['xyz','two']])]):
+            self.assertNotEqual(scope.destination('q51',self.path),scope.destination('q51',self.path))
+
     def test_no_apply_to_manually_closed(self):
         def result(missing):
             return json.dumps(dict(eligible=2, missing=missing, opened=['IC1'] if not missing else [],

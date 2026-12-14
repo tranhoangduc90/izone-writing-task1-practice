@@ -102,21 +102,30 @@ def destination(kind, root):
             return 'missing'
     # Only a fingerprint comes back from the isolated release database.
     # Do not acquire the release lock, provision classes or check every student.
-    state = run(['docker', 'exec', '-i', 'izone-q51-practice-postgres-1', 'psql', '-XqAt',
-                 '-v', 'ON_ERROR_STOP=1', '-U', 'q51_practice', '-d', 'writing_practice_q51'], b"""
+    include_living = (root / 'living-alone.enabled').is_file()
+    # Preserve the old Skills-only signal until the sibling is installed. One
+    # database query fingerprints both exercises, with no per-student reads.
+    query = b"""
 BEGIN READ ONLY;
 SET LOCAL statement_timeout='5s';
-SELECT json_build_array(
- (SELECT xmin::text FROM term_test.content_version WHERE id='writing-practice-q51-v1'),
+WITH profiles(key) AS (VALUES ('q51')""" + (b", ('q25')" if include_living else b"") + b""")
+SELECT json_agg(json_build_array(
+ (SELECT xmin::text FROM term_test.content_version WHERE id='writing-practice-'||p.key||'-v1'),
  (SELECT md5(jsonb_agg(jsonb_build_array(id,class_code,portal_class_id,is_open,is_class_started)
               ORDER BY id)::text) FROM term_test.release
-  WHERE content_version_id='writing-practice-q51-v1' OR id LIKE 'writing-practice-q51-class-%'));
+  WHERE content_version_id='writing-practice-'||p.key||'-v1'
+     OR id LIKE ('writing-practice-'||p.key||'-class-%'))) ORDER BY p.key DESC)
+FROM profiles AS p;
 ROLLBACK;
-""", timeout=12)
-    content, releases = json.loads(state)
-    if not content:
+"""
+    state = run(['docker', 'exec', '-i', 'izone-q51-practice-postgres-1', 'psql', '-XqAt',
+                 '-v', 'ON_ERROR_STOP=1', '-U', 'q51_practice', '-d', 'writing_practice_q51'], query, timeout=12)
+    values = json.loads(state)
+    if not values or not values[0][0]:
         raise ValueError('Q51_CONTENT_MISSING')
-    return digest([content, releases])
+    if include_living and (len(values) != 2 or not values[1][0]):
+        raise ValueError('LIVING_ALONE_CONTENT_MISSING')
+    return digest(values if include_living else values[0])
 
 
 def valid(value):
@@ -254,26 +263,42 @@ def q51(root, live, *, fence=None, scope=None):
     if scope:
         cmd.extend(['--expected-scope', scope['releaseScope']])
 
+    include_living = (root / 'living-alone.enabled').is_file()
+
+    def profiles(data):
+        return [data, data['livingAlone']] if include_living else [data]
+
     def sync(perform=False):
         data = json.loads(run(cmd + (['--apply'] if perform else []), timeout=55))
-        names = data['opened'] + data['closed'] + data['missing']
-        if (not names or len(names) != data['eligible'] or len(names) != len(set(names))
-                or (scope and digest(sorted(names)) != scope['names'])):
-            raise ValueError('Q51_SCOPE_CHANGED')
+        if ('livingAlone' in data) != include_living:
+            raise ValueError('PRACTICE_PROFILE_CHANGED')
+        expected = None
+        for item in profiles(data):
+            names = item['opened'] + item['closed'] + item['missing']
+            if (not names or len(names) != item['eligible'] or len(names) != len(set(names))
+                    or (scope and digest(sorted(names)) != scope['names'])
+                    or (expected is not None and expected != set(names))):
+                raise ValueError('Q51_SCOPE_CHANGED')
+            expected = set(names)
         return data
 
     result = sync()
-    change = bool(result['missing'])
+    change = any(item['missing'] for item in profiles(result))
     if change and live:
         if fence:
             fence()
-        closed = result['closed']
+        closed = [d['closed'] for d in profiles(result)]
         saved = sync(True)
         result = sync()
-        if (result['missing'] or saved['closed'] != closed or result['closed'] != closed):
+        if any(d['missing'] or d['closed'] != closed[i]
+               for state in (saved, result) for i, d in enumerate(profiles(state))):
             raise ValueError('Q51_RELEASE_READBACK_FAILED')
-    return dict(wouldUpdate=change, count=result['eligible'], blocked=result['pendingMapping'],
-                closed=len(result['closed']), fingerprint=digest([result['opened'], result['closed']]))
+    states = [[d['opened'], d['closed']] for d in profiles(result)]
+    summary = dict(wouldUpdate=change, count=result['eligible'], blocked=result['pendingMapping'],
+                   closed=len(result['closed']), fingerprint=digest(states if include_living else states[0]))
+    if include_living:
+        summary['livingAlone'] = {k: len(result['livingAlone'][k]) for k in ('opened','closed','missing')}
+    return summary
 
 
 def atomic(path, data, mode=0o600):

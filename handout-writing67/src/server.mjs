@@ -1,3 +1,4 @@
+import {LIVING_IDEAS,LIVING_OUTLINE,LIVING_STARTER,livingShareEnabled,verifyLivingConversation,livingShareAnalyzer} from './writing-practice02-share.mjs';
 import pg from 'pg';
 import fs from 'node:fs';
 import {OAuth2Client} from 'google-auth-library';
@@ -115,7 +116,10 @@ if(fashionAccess.all){
   if(!lesson8CourseOutlines) useCourseClasses(lessons.lesson8,fashionCourseRoster);
 }
 let q51CurrentRoster;
-const q51Activities=[PRACTICE01_IDEAS,'practice01-outline'];
+const livingActive=livingShareEnabled(lessons[LIVING_IDEAS]);
+if((lessons[LIVING_IDEAS]||lessons[LIVING_OUTLINE])&&(!livingActive||!lessons[LIVING_OUTLINE]))
+  throw Error('PRACTICE02_LESSON_INCOMPLETE');
+const q51Activities=[PRACTICE01_IDEAS,'practice01-outline',...(livingActive?[LIVING_IDEAS,LIVING_OUTLINE]:[])];
 const q51CourseScope=(process.env.HANDOUT67_Q51_COURSE_SCOPE||'').split(',').map(ref=>ref.trim()).filter(Boolean);
 const allK67Q51=q51CourseScope.length===1&&q51CourseScope[0]==='*';
 if((!allK67Q51&&q51CourseScope.some(ref=>!/^IC[0-9]+$/.test(ref)))||new Set(q51CourseScope).size!==q51CourseScope.length||
@@ -187,7 +191,7 @@ const legacyFashionClasses=fashionAccess.enabled?(process.env.HANDOUT67_FASHION_
 if(legacyFashionClasses?.some(ref=>!historicalFashion.includes(ref)))throw Error('FASHION_COURSE_SCOPE_INVALID');
 const writingEntryKey=process.env.HANDOUT67_WRITING_ENTRY_KEY_FILE?
   fs.readFileSync(process.env.HANDOUT67_WRITING_ENTRY_KEY_FILE,'utf8').trim():null;
-if((lesson4ShareEnabled(lessons.lesson4)||lesson6ShareEnabled(lessons.lesson6)||fashionShareEnabled(lessons.lesson8)||practice01ShareEnabled(lessons[PRACTICE01_IDEAS])||lessons['practice01-outline'])&&(!writingEntryKey||writingEntryKey.length<32||
+if((livingActive||lesson4ShareEnabled(lessons.lesson4)||lesson6ShareEnabled(lessons.lesson6)||fashionShareEnabled(lessons.lesson8)||practice01ShareEnabled(lessons[PRACTICE01_IDEAS])||lessons['practice01-outline'])&&(!writingEntryKey||writingEntryKey.length<32||
   [settings.internalSecret,settings.secret].includes(writingEntryKey)))throw Error('WRITING_ENTRY_CONFIG_REQUIRED');
 const q51GuidedClasses=(process.env.HANDOUT67_Q51_GUIDED_CLASSES||'').split(',').map(value=>value.trim()).filter(Boolean);
 const service=createService({store,roster,secret:settings.secret,renderJob,lessons,q51GuidedClasses,
@@ -219,11 +223,13 @@ if(nativeDispatch) {
 }
 const practice01Share=practice01ShareEnabled(lessons[PRACTICE01_IDEAS]);
 const q51ShareKeyFile=process.env.HANDOUT67_Q51_SHARE_READER_KEY_FILE;
-const readQ51Share=practice01Share?createPractice01ShareClient({
+const readQ51Share=practice01Share||livingActive?createPractice01ShareClient({
   endpoint:process.env.HANDOUT67_Q51_SHARE_READER_URL,
   key:q51ShareKeyFile?fs.readFileSync(q51ShareKeyFile,'utf8').trim():undefined,
 }):null;
 const shareWorkers=[
+ livingActive&&createLesson4ShareWorker({store,readShare:readQ51Share,analyze:livingShareAnalyzer(callAI),
+   starterUrl:LIVING_STARTER,activity:LIVING_IDEAS,verify:verifyLivingConversation,recognizerVersion:'living-alone-evidence-v1'}),
  practice01Share&&createLesson4ShareWorker({store,readShare:readQ51Share,analyze:practice01ShareAnalyzer(callAI),
    starterUrl:PRACTICE01_STARTER,activity:PRACTICE01_IDEAS,verify:verifyPractice01Conversation,recognizerVersion:PRACTICE01_RECOGNIZER_VERSION}),
  fashionShareEnabled(lessons.lesson8)&&createLesson4ShareWorker({store,readShare:readSpeakingShare,analyze:fashionShareAnalyzer(callAI),

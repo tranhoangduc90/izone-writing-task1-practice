@@ -1,3 +1,4 @@
+import {livingStages,livingIdeas} from './writing-practice02-share.mjs';
 import { readFile } from 'node:fs/promises';
 import {LEGACY_LESSON5,validateLesson} from './lessons.mjs';
 import {isBodyOutline,isTwoQuestionOutline} from './workflow.mjs';
@@ -31,6 +32,7 @@ export async function promptRenderer(path,{classes}={}) {
   const render=job=>{
     const activity=job.snapshot.activity||'lesson5',entry=entries[activity];
     const useGuided=q51Activity(activity)&&job.snapshot.q51GuidedFeedback===true;
+    if(livingStages(job.snapshot)&&!useGuided)throw new Error('LIVING_ALONE_GUIDED_REQUIRED');
     if(!Object.hasOwn(entries,activity)||job.promptVersion!==entry.version+(useGuided?Q51_GUIDED_SUFFIX:'')||job.snapshot.topic!==lessons[activity].topic)throw new Error('PROMPT_LESSON_MISMATCH');
     if(isBodyOutline(lessons[activity])){
       const n=job.bodyIndex;
@@ -48,7 +50,7 @@ export async function promptRenderer(path,{classes}={}) {
       const r=job.snapshot.responses,prefix='body'+n+'_';
       if(q51){
         const individual=job.snapshot.q51Check==='body-v2';
-        if(q51GuidedJob(job))return renderQ51Guided(job,{topic:job.snapshot.topic,bodyIndex:n,stance:r.stance,current:body(n)});
+        if(q51GuidedJob(job))return renderQ51Guided(job,{topic:job.snapshot.topic,bodyIndex:n,stance:livingIdeas(job.snapshot)&&n===1?undefined:r.stance,current:body(n)});
         const individualRubric='Dùng tiếng Việt, gọi học viên là em. Chỉ kiểm hướng lập luận và hai ý của thân này. Thông điệp nêu kỹ năng nào quan trọng hơn với cùng tình huống hoặc mục tiêu. Hai ý làm hai công việc khác nhau, cùng chứng minh thông điệp và gắn với đời sống thường ngày. Chấp nhận một phía, nhượng bộ và đánh giá có điều kiện. Nhượng bộ hợp lý không bị trừ nếu khác lập trường chính. Nếu cần sửa, chỉ chỗ vướng và hỏi gợi mở.';
         return [
           individual?individualRubric:entry.outlineRubric,
@@ -124,7 +126,7 @@ function renderMultiBody(job,entry,definition){
  const chain=i=>({idea:r['idea'+i],A:r['a'+i],X:r['x'+i],B:r['b'+i]});
  const key=job.kind==='vocab'?'vocab':section;
  const content=key==='vocab'?{SI1:chain(1),SI2:chain(2)}:key==='topic'?{idea1:r.idea1,idea2:r.idea2,topicSentence:r.topicSentence}:{ideaIndex:n,idea:r['idea'+n],topicSentence:r.topicSentence,...chain(n),...(n===2?{approved_si1:chain(1)}:{})};
- if(q51GuidedJob(job))return renderQ51Guided(job,{topic:definition.topic,bodyIndex:b,content});
+ if(q51GuidedJob(job))return renderQ51Guided(job,{topic:definition.topic,bodyIndex:b,...(livingStages(job.snapshot)&&b===2?{stance:job.snapshot.chosenStance}:{}),content});
  const history=(job.snapshot.history||[]).map(h=>({...h,snapshot:Object.fromEntries(Object.entries(h.snapshot||{}).filter(([k])=>bodyIndexOf(k)===b).map(([k,v])=>[localKey(k),v]))}));
  const schema=key==='vocab'?'{"A1":[{"phrase":"...","meaningVi":"..."},{"phrase":"...","meaningVi":"..."}],"X1":[...],"B1":[...],"A2":[...],"X2":[...],"B2":[...]}':'{"resultStatus":"passed|needs_revision","feedback":"Nhận xét tiếng Việt tối đa 100 từ"}';
  const instructions=job.snapshot.q51GuidedFeedback&&job.kind==='vocab'?'Đọc ghi chú tiếng Việt, tiếng Anh hoặc kết hợp. Trả cụm tiếng Anh và nghĩa Việt. Giữ nguyên điều học viên muốn nói.\n\n':'';

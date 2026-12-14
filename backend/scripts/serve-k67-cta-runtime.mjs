@@ -9,6 +9,7 @@ import { createK67InternalClient, createK67MappingReader, createK67PortalClient,
 import { createK67ClassReader, withK67EnrollmentCheck } from '../src/reading-listening67/classroom-cta-scope.js';
 import { createK67CtaStack } from '../src/reading-listening67/classroom-cta-stack.js';
 import { createConfirmationInspector } from '../src/reading-listening67/classroom-cta-confirmation.js';
+import { createCtaCadence } from '../src/reading-listening67/classroom-cta-cadence.js';
 import { createCtaActivation } from '../src/reading-listening67/classroom-cta-activation.js';
 import { createCtaActivationStore } from '../src/reading-listening67/classroom-cta-activation-store.js';
 import { createK67NativeStore } from '../src/reading-listening67/classroom-cta-native-store.js';
@@ -87,6 +88,9 @@ const scopeStore=withK67EnrollmentCheck(createK67NativeStore({pool,runtimeVersio
 const quotaMode = process.env.K67_CTA_GOOGLE_QUOTA_MODE ?? 'off';
 if (!['off', 'observe', 'guard'].includes(quotaMode)) throw Error('CTA_GOOGLE_QUOTA_MODE_INVALID');
 const quotaContext = new AsyncLocalStorage();
+const cadence=createCtaCadence(process.env.K67_CTA_CADENCE);
+if(cadence&&(!activationEnabled||quotaMode!=='guard'))throw Error('CTA_CADENCE_GUARD_REQUIRED');
+const withReason=(details,action)=>quotaContext.run({...quotaContext.getStore(),...details},action);
 const quotaStore = quotaMode === 'guard' ? createCtaGoogleQuotaStore({ pool }) : undefined;
 if (quotaStore) await quotaStore.ready();
 
@@ -104,8 +108,16 @@ const quotaTransport = (file, account, labels = {}) => quotaMode === 'off' ? tra
     docs:{read:{project:{limit:200},account:{limit:48}},write:{project:{limit:100},account:{limit:30}}},
     drive:{read:{project:{limit:240},account:{limit:120}}},
   }:undefined),
-  enforce: () => !!quotaStore && quotaContext.getStore() === true,
-  flow: () => quotaContext.getStore() === true ? 'automatic_cta' : 'other',
+  enforce: api=>!!quotaStore&&(quotaContext.getStore()?.automatic===true||!!cadence&&api==='classroom'),
+  flow: ()=>quotaContext.getStore()?.automatic===true?'automatic_cta':'other',
+  softPercent:cadence?70:100,
+  priority:({api,requestType})=>api==='classroom'&&!!cadence&&(
+    ['classes','membership','permission'].includes(requestType)||quotaContext.getStore()?.priority===true||
+    !quotaContext.getStore()?.automatic&&requestType!=='copies'),
+  context:()=>{
+    const {runId,requestReason='scheduled_or_access',ageGroup}=quotaContext.getStore()??{};
+    return {runId,requestReason,ageGroup};
+  },
   log, ...labels,
 });
 function classroomReader(file, account, accountLabel, verifyFallbackScopes) {
@@ -248,7 +260,7 @@ if(activationStore){
   await activationStore.policy();
   await activationStore.load();
 }
-const activation=activationStore?createCtaActivation({store:activationStore,readClasses,log,
+const activation=activationStore?createCtaActivation({store:activationStore,cadence,readClasses,log,
   dispatchDocument:createClassroomCtaDocumentLock({pool,dispatch:true}),
   docs,verifyCopy,lockDocument:lockPracticeDoc,autoEnroll:config.autoEnroll===true,
   nativeStore:scopeStore}):null;
@@ -284,14 +296,14 @@ const practiceVerifier=Object.keys(practiceProducts).length?createPracticeVerifi
 const runAutomatic = autoAdapters.length ? createAutomaticClassroomCtaScan({
   get:classroomGet,fallbackGet:classroomFallbackGet,docs:templateDocs,fallbackDocs:fallbackTemplateDocs,
   adapters:autoAdapters,log,classroomSchedules:practiceReleaseObservation,maxScheduleCourses:config.practiceClassroomScheduleCourses ?? 0,
-  ...automaticScan, quotaRetry: quotaStore, activation,
+  ...automaticScan, quotaRetry: quotaStore, activation, cadence, withReason,
 }) : undefined;
-const scanAutomatic = runAutomatic && (input => quotaContext.run(true, () => runAutomatic(input)));
+const scanAutomatic = runAutomatic && (input => withReason({automatic:true,runId:input.runId,requestReason:'rotation'},()=>runAutomatic(input)));
 const workSignal = createK67CtaWorkSignal();
 
 const { runtime, manualDocuments, ready } = createK67CtaStack({
   pool, runtimeVersion, readClasses, scopeStore, classroomGet, classroomFallbackGet, docs, verifyCopy, speakingApi, log,
-  autoEnroll: config.autoEnroll === true, scanAutomatic, activation, speakingInventory: speakingAdapter,
+  autoEnroll: config.autoEnroll === true, scanAutomatic, cadence, activation, speakingInventory: speakingAdapter,
   onWorkAvailable: workSignal.notify,
   writingConfiguration: writingPool ? {
     readRegistry: createK67WritingRegistry({ pool: writingPool, useReadonlyView: config.writing.useReadonlyView === true,
@@ -342,7 +354,7 @@ if (config.enabled && config.manualPage?.enabled === true) {
 }
 const server = createK67CtaHttp({ runtime: activeRuntime, manualDocuments: config.enabled ? manualDocuments : undefined,
   manualPage, practiceVerifier, token: secret(config.operatorTokenFile), ready, log });
-server.listen(config.listenPort, config.listenHost, () => log({ stage: 'runtime', mode: config.enabled ? 'active' : 'standby', quotaMode }));
+server.listen(config.listenPort, config.listenHost, () => log({ stage: 'runtime', mode: config.enabled ? 'active' : 'standby', quotaMode, cadence:cadence?.mode??'off' }));
 const stop = config.enabled ? startK67CtaLoops({ runtime, workSignal, log }) : async () => {};
 let closing = false;
 async function shutdown() {

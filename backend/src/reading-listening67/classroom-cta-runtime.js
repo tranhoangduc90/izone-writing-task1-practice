@@ -11,8 +11,8 @@ function requireRuntime(condition, code) {
 const codeOf = (error, fallback) => /^[A-Z0-9_]{1,100}$/.test(error?.code || '') ? error.code : fallback;
 
 export function createK67CtaRuntime({ nativeStore, listScope, resolveSpeakingCourse, readSpeakingScopes, produce,
-  reconcileSpeaking, processJob, scanAutomatic, autoEnroll = false, onWorkAvailable = () => {}, log = () => {}, clock = Date.now }) {
-  async function run({ request = {}, runId, trigger }) {
+  reconcileSpeaking, processJob, scanAutomatic, cadence = null, autoEnroll = false, onWorkAvailable = () => {}, log = () => {}, clock = Date.now }) {
+  async function run({ request = {}, runId, trigger, slotTime = clock() }) {
     const main = await listScope({ classCode: request.classCode });
     const scopes = parseK67SpeakingScopes(await readSpeakingScopes())
       .filter(s => !request.classCode || s.classCode === request.classCode
@@ -38,6 +38,7 @@ export function createK67CtaRuntime({ nativeStore, listScope, resolveSpeakingCou
     }
     const results = [];
     for (const course of byCourse.values()) {
+      if (trigger==='schedule' && cadence && !cadence.mainDue(course.courseId,slotTime)) continue;
       let wakeWorker = false;
       try {
         let epoch = await nativeStore.ownership(course);
@@ -104,7 +105,11 @@ export function createK67CtaRuntime({ nativeStore, listScope, resolveSpeakingCou
     });
   });
   return {
-    tick: () => nativeStore.withSlot(slotAt(clock, legacyCtaPeriod), runId => run({ runId, trigger: 'schedule' })),
+    schedulePeriod: cadence?.mainPeriod ?? legacyCtaPeriod,
+    tick: () => {
+      const time=slotAt(clock,cadence?.mainPeriod ?? legacyCtaPeriod);
+      return nativeStore.withSlot(time, runId=>run({runId,trigger:'schedule',slotTime:time.getTime()}));
+    },
     tickAutomatic,
     async manual(request) {
       requireRuntime(request && /^IC[0-9]+$/.test(request.classCode)

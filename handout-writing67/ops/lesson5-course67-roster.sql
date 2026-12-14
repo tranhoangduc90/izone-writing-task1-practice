@@ -14,7 +14,7 @@ WITH classes AS (
     ON member.erp_course_class_id = c.class_id
    AND member.erp_student_contact_id = student.erp_student_contact_id
   WHERE student.classroom_course_id=c.classroom_course_id AND student.status = 'approved' AND student.classroom_user_id IS NOT NULL
-    AND member.source_state = 'active' AND lower(trim(member.registration_status)) NOT IN ('dropped', 'on_hold')
+    AND member.source_state = 'active' AND lower(trim(member.registration_status)) = 'on_going'
 ), teachers AS (
   SELECT account.email, account.display_name, account.google_subject,
          array_agg(DISTINCT c.class_code ORDER BY c.class_code) AS class_refs
@@ -32,6 +32,19 @@ WITH classes AS (
 SELECT json_build_object(
   'course', '67',
   'observedAt', (SELECT min(membership_observed_at) FROM classes),
+  -- A withdrawn student is represented by a state change, not a missing
+  -- source snapshot. Never replace an entire roster from a partial refresh.
+  'membershipComplete', NOT EXISTS (
+    SELECT 1 FROM classes c
+    WHERE NOT EXISTS (
+       SELECT 1 FROM mapping.erp_class_membership_snapshot e
+       WHERE e.erp_course_class_id = c.class_id)
+       OR EXISTS (
+       SELECT 1 FROM mapping.erp_class_membership_snapshot e
+       WHERE e.erp_course_class_id = c.class_id AND e.source_state = 'active'
+         AND (e.last_seen_at IS DISTINCT FROM c.membership_observed_at
+              OR nullif(trim(e.registration_status), '') IS NULL))
+  ),
   'classes', coalesce((SELECT json_agg(json_build_object(
     'classRef', c.class_code, 'className', c.class_code,
     'classroomCourseId', c.classroom_course_id,

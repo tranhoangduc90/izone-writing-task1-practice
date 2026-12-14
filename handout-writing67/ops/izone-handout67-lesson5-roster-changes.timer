@@ -1,0 +1,12 @@
+[Unit]
+Description=Check committed changes for Writing Handout Lesson 5 roster
+ConditionPathExists=/opt/izone-lesson5-k67-20261117/changes.enabled
+
+[Timer]
+OnCalendar=*-*-* *:00/4:15
+RandomizedDelaySec=4
+AccuracySec=1s
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -38,6 +38,9 @@ jobs:
         run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Kiểm hợp đồng lớp dùng chung cho hai lịch và Writing
         run: node --test backend/test/classroom-cta-shared-classes.test.js
+      - name: Kiểm hai bên nhận thay đổi danh sách Writing
+        working-directory: handout-writing67/ops
+        run: python3 -B -m unittest -v test_k67_scope_changes.py
       - name: Kiểm quyền nhận lớp và khóa liên phiên
         working-directory: backend
         env:

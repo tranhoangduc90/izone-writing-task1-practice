@@ -17,7 +17,7 @@ def refresh(root):
     snapshot = json.loads(raw)
     observed = datetime.fromisoformat(snapshot['observedAt'])
     age = datetime.now(timezone.utc) - observed
-    if snapshot['course'] != '67' or not snapshot['classes'] or not timedelta(0) <= age <= timedelta(hours=36):
+    if snapshot['course'] != '67' or not snapshot['classes'] or snapshot.get('membershipComplete', True) is not True or not timedelta(0) <= age <= timedelta(hours=36):
         raise ValueError('LESSON5_ROSTER_INVALID_OR_STALE')
     directory = root / 'data'
     destination = directory / 'roster.json'

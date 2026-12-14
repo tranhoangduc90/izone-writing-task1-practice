@@ -1,0 +1,16 @@
+[Unit]
+Description=Apply changes to Writing Handout Lesson 5 roster
+Requires=docker.service
+After=docker.service
+ConditionPathExists=/opt/izone-lesson5-k67-20261117/changes.enabled
+StartLimitIntervalSec=214
+StartLimitBurst=2
+
+[Service]
+Type=oneshot
+ExecCondition=/bin/sh -c 'test "$(/usr/bin/systemctl show -p ActiveState --value izone-handout67-lesson5-roster.timer)" = inactive && test "$(/usr/bin/systemctl show -p ActiveState --value izone-handout67-lesson5-roster.service)" = inactive'
+ExecStart=/usr/bin/python3 -B /opt/izone-lesson5-k67-20261117/k67_scope_changes.py handout --apply
+TimeoutStartSec=140
+Restart=on-failure
+RestartSec=19
+UMask=0077

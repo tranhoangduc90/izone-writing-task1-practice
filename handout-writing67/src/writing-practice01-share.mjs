@@ -1,3 +1,4 @@
+import {livingIdeas,livingShareEnabled} from './writing-practice02-share.mjs';
 import { lesson6ShareAnalyzer, verifyLesson6Conversation } from './writing-lesson6-share.mjs';
 
 export const PRACTICE01_TOPIC = 'Mathematical skills are more important than communication skills in everyday life. To what extent do you agree or disagree?';
@@ -6,8 +7,8 @@ export const PRACTICE01_IDEAS = 'practice01-ideas';
 export const PRACTICE01_TITLE = 'Writing thực chiến 01 · Chốt ý';
 export const PRACTICE01_SHARE_POLICY = 'writing67-practice01-q51-chat-v1';
 export const PRACTICE01_RECOGNIZER_VERSION = 'practice01-q51-evidence-v2';
-export const isPractice01Ideas = lesson => lesson?.activity === PRACTICE01_IDEAS && lesson.outlineOnly === true;
-export const practice01ShareEnabled = lesson => isPractice01Ideas(lesson) && lesson.sharePolicy === PRACTICE01_SHARE_POLICY;
+export const isPractice01Ideas = lesson => livingIdeas(lesson) || lesson?.activity === PRACTICE01_IDEAS && lesson.outlineOnly === true;
+export const practice01ShareEnabled = lesson => livingShareEnabled(lesson) || lesson?.activity===PRACTICE01_IDEAS && isPractice01Ideas(lesson) && lesson.sharePolicy === PRACTICE01_SHARE_POLICY;
 
 const evidence = {
   policy: PRACTICE01_SHARE_POLICY,

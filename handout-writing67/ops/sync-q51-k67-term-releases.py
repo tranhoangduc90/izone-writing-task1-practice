@@ -31,7 +31,7 @@ def run(command, data=None):
     return subprocess.check_output(command, input=data, encoding="utf-8", timeout=30).strip()
 
 
-def sync(apply, expected_scope=None):
+def sync(apply, expected_scope=None, *, living=False):
     scope = json.loads(run([
         "docker", "exec", "-i", "mapping-postgres", "sh", "-ec",
         'exec psql -XqAt -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d mapping_db',
@@ -52,13 +52,25 @@ def sync(apply, expected_scope=None):
         run(["docker", "exec", container, "sh", "-ec",
              'test "$PORTAL_SCORE_WRITE_ENABLED" = false'])
 
-    sql = Path(__file__).with_name("q51-k67-term-releases.sql").read_text(encoding="utf-8")
-    result = run([
-        "docker", "exec", "-i", "izone-q51-practice-postgres-1",
-        "psql", "-XqAt", "-v", "ON_ERROR_STOP=1", "-v", "scope=" + json.dumps(classes),
-        "-v", "apply=" + str(apply).lower(), "-U", "q51_practice", "-d", "writing_practice_q51",
-    ], sql)
-    readback = json.loads(result.splitlines()[-1])
+    def release(filename, params=()):
+        sql = Path(__file__).with_name(filename).read_text(encoding="utf-8")
+        result = run([
+            "docker", "exec", "-i", "izone-q51-practice-postgres-1",
+            "psql", "-XqAt", "-v", "ON_ERROR_STOP=1", "-v", "scope=" + json.dumps(classes),
+            "-v", "apply=" + str(apply).lower(), *params,
+            "-U", "q51_practice", "-d", "writing_practice_q51",
+        ], sql)
+        return json.loads(result.splitlines()[-1])
+
+    readback = release("q51-k67-term-releases.sql")
+    # Same upstream snapshot and consumer, no second schedule or extra roster query.
+    if living or Path(__file__).with_name("living-alone.enabled").is_file():
+        expected = Path(__file__).with_name("living-alone-content-v1.json").read_text(encoding="utf-8")
+        readback["livingAlone"] = release("living-alone-k67-term-releases.sql", ("-v", "expected=" + expected))
+        second = readback["livingAlone"]
+        names = second["opened"] + second["closed"] + second["missing"]
+        if sorted(names) != [name for name, _ in pairs] or (apply and second["missing"]):
+            raise ValueError("LIVING_ALONE_RELEASE_READBACK_FAILED")
     readback.update(mode="apply" if apply else "preview", activeK67=scope["activeClasses"],
                     pendingMapping=scope["activeClasses"] - len(classes))
     print(json.dumps(readback))
@@ -68,5 +80,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--apply", action="store_true")
     parser.add_argument("--expected-scope")
+    parser.add_argument("--with-living-alone", action="store_true")
     args = parser.parse_args()
-    sync(args.apply, args.expected_scope)
+    sync(args.apply, args.expected_scope, living=args.with_living_alone)

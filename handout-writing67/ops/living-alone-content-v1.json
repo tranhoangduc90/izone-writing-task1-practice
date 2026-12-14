@@ -1,0 +1,44 @@
+{
+  "exam": {
+    "title": "Writing thực chiến 02 · Living Alone",
+    "sections": [
+      {
+        "skill": "writing",
+        "durationMs": 2700000,
+        "sectionParts": [
+          {
+            "label": "Task 2",
+            "sectionPartId": "wf-task-2",
+            "questionGroups": [
+              {
+                "parts": [
+                  {
+                    "partId": "w-outline",
+                    "maxResponses": 1,
+                    "questionNumbers": []
+                  },
+                  {
+                    "partId": "w-essay",
+                    "maxResponses": 1,
+                    "questionNumbers": [
+                      1
+                    ]
+                  }
+                ],
+                "title": "Writing Task 2",
+                "questionType": "essay",
+                "instructionText": "In some countries, an increasing number of young people are choosing to live alone rather than with their families.\n\nWhat are the reasons for this trend?\n\nDo you think this is a positive or negative development?\n\nWrite at least 250 words.",
+                "questionGroupId": "wf-g1",
+                "minimumWordCount": 250,
+                "minimumGradableWordCount": 30
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "contentVersionId": "writing-practice-q25-v1"
+  },
+  "grading": [],
+  "taskAnalysis": "Đề Task 2 có hai yêu cầu. (1) Giải thích vì sao ngày càng nhiều người trẻ CHỌN sống một mình thay cho sống với gia đình. Có thể dùng động cơ hoặc điều kiện giúp lựa chọn này thực hiện được. Rời nhà đi xa hoặc sống ở ghép tự nó chưa trả lời vì sao chọn sống một mình. (2) Nêu và bảo vệ đánh giá chung tích cực hoặc tiêu cực về xu hướng thông qua hệ quả. Chấp nhận lập trường có điều kiện hoặc có nhượng bộ nếu rõ phía trội. Không bắt buộc cân bằng hai mặt. Phân biệt động cơ dự kiến với hệ quả thực tế. Chấp nhận cùng chủ đề nếu quan hệ nhân quả khác nhau. Chỉ ra rõ yêu cầu bị bỏ sót khi bài chỉ bàn lợi và hại, chỉ nêu nguyên nhân, chỉ bàn ở ghép hoặc không chốt đánh giá. Xét toàn bài theo bốn tiêu chí IELTS. Không đòi số thân, số ý, bố cục A X B, hoặc ví dụ ở từng đoạn. Không dùng nội dung luyện ở lượt 2."
+}

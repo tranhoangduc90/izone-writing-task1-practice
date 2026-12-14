@@ -197,3 +197,37 @@ test('Q51 Writing uses the configured CTA code across Classroom courses', async(
   const sample=await f.docs.read(template);
   assert.throws(()=>explicit.findCodes(sample),{code:'WRITING_HOMEWORK_CTA_CODE_AMBIGUOUS'});
 });
+
+test('Living Alone and Skills use the shared Writing registration in new classes and refuse ambiguous copies',async()=>{
+  const living='hw-writing-67-practice-living-alone', skills='hw-writing-67-practice-skills';
+  const {writingHomeworkCatalog}=await import('../src/reading-listening67/classroom-cta-adapters.js');
+  assert.equal(writingHomeworkCatalog[living].namespace,'writing_homework');
+  assert.equal(writingHomeworkCatalog[skills].namespace,'writing_homework');
+  assert.equal(writingHomeworkCatalog['hw-writing-67-fast-food'].namespace,'writing_fast_food');
+  for(const code of [living,skills]){
+    const f=fixture(code);
+    const opts={submit:f.submit,readOnly:false,writeAllScopes:true};
+    assert.equal(createWritingHomeworkCtaAdapter({...opts,assignmentCodes:[lesson4]}).accepts(code),false);
+    const adapter=createWritingHomeworkCtaAdapter({...opts,assignmentCodes:[living,skills]});
+    assert.equal(adapter.accepts(code,{courseId:'908',courseworkId:'618'}),true);
+    const scan=createAutomaticClassroomCtaScan({...f,adapters:[adapter]});
+    assert.equal((await scan({runId:'not-yet-assigned'})).assignments,0);
+    f.publish();
+    f.makeCopy();
+    const result=await scan({runId:'assigned'});
+    assert.equal(result.created,1);
+    assert.equal(result.verified,1);
+    assert.equal(f.calls[0].assignmentCode,code);
+    assert.equal(f.calls.at(-1).assignmentCode,code);
+    assert.equal(f.calls.at(-1).event.doc_id,copy);
+    assert.equal((await scan({runId:'retry'})).created,0);
+    f.setMarker([living,skills]);
+    const mixed=await f.docs.read(template);
+    assert.deepEqual(adapter.findCodes(mixed),[living,skills]);
+    for(const marker of [[code,code],living+' '+skills]){
+      f.setMarker(marker);
+      const ambiguous=await f.docs.read(template);
+      assert.throws(()=>adapter.findCodes(ambiguous),{code:'WRITING_HOMEWORK_CTA_CODE_AMBIGUOUS'});
+    }
+  }
+});

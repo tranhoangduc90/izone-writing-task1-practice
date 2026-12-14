@@ -1,0 +1,192 @@
+[
+  {
+    "id": "01-autonomy",
+    "type": "ideas",
+    "n": 1,
+    "expect": "passed",
+    "data": {
+      "bodyIndex": 1,
+      "current": {
+        "topicSentence": "Muốn làm chủ nhịp sống và đã có đủ tiền",
+        "idea1": "Muốn tự quyết giờ giấc",
+        "idea2": "Lương đủ trả tiền thuê nhà một mình"
+      }
+    }
+  },
+  {
+    "id": "02-away",
+    "type": "ideas",
+    "n": 1,
+    "expect": "needs_revision",
+    "data": {
+      "bodyIndex": 1,
+      "current": {
+        "topicSentence": "Học xa và tài chính",
+        "idea1": "Đi xa học đại học",
+        "idea2": "Lương đủ trả tiền thuê một mình"
+      }
+    }
+  },
+  {
+    "id": "03-same-theme",
+    "type": "pair",
+    "n": 0,
+    "expect": "passed",
+    "data": {
+      "stance": "positive",
+      "body1": {
+        "topicSentence": "Chọn ở một mình để được tự chủ",
+        "idea1": "Muốn tự lập",
+        "idea2": "Muốn không gian riêng tư"
+      },
+      "body2": {
+        "topicSentence": "Khi tự lo việc nhà con người tự lập hơn",
+        "idea1": "Tự lo hóa đơn giúp quản lý tiền tốt hơn",
+        "idea2": "Tự giải quyết việc sửa chữa giúp tăng tự tin"
+      }
+    }
+  },
+  {
+    "id": "04-duplicate",
+    "type": "ideas",
+    "n": 1,
+    "expect": "needs_revision",
+    "data": {
+      "bodyIndex": 1,
+      "current": {
+        "topicSentence": "Có nhu cầu riêng tư",
+        "idea1": "Muốn riêng tư",
+        "idea2": "Thích có không gian riêng"
+      }
+    }
+  },
+  {
+    "id": "05-shared-end",
+    "type": "chain",
+    "n": 1,
+    "expect": "passed",
+    "data": {
+      "bodyIndex": 1,
+      "content": {
+        "ideaIndex": 2,
+        "idea": "Có điều kiện chi trả",
+        "topicSentence": "Người trẻ muốn riêng tư và đủ tiền thuê nhà",
+        "A": "Lương tăng",
+        "X": "Tự trả được tiền thuê một studio",
+        "B": "Chọn sống một mình",
+        "approved_si1": {
+          "idea": "Muốn riêng tư",
+          "A": "Làm việc tại nhà",
+          "X": "Muốn không gian yên tĩnh",
+          "B": "Chọn sống một mình"
+        }
+      }
+    }
+  },
+  {
+    "id": "06-effect",
+    "type": "ideas",
+    "n": 1,
+    "expect": "needs_revision",
+    "data": {
+      "bodyIndex": 1,
+      "current": {
+        "topicSentence": "Lý do người trẻ chọn sống một mình",
+        "idea1": "Sau khi ở riêng em tiết kiệm giỏi hơn",
+        "idea2": "Muốn tự quyết giờ sinh hoạt"
+      }
+    }
+  },
+  {
+    "id": "07-circle",
+    "type": "chain",
+    "n": 2,
+    "expect": "needs_revision",
+    "data": {
+      "bodyIndex": 2,
+      "stance": "positive",
+      "content": {
+        "ideaIndex": 1,
+        "idea": "Tự lập",
+        "topicSentence": "Sống một mình rèn tính tự lập",
+        "A": "Tự lập",
+        "X": "Trở nên độc lập",
+        "B": "Có tính tự lập"
+      }
+    }
+  },
+  {
+    "id": "08-absolute",
+    "type": "ideas",
+    "n": 2,
+    "expect": "passed",
+    "data": {
+      "bodyIndex": 2,
+      "stance": "negative",
+      "current": {
+        "topicSentence": "Sống một mình gây khó khăn",
+        "idea1": "Sống một mình chắc chắn cô đơn",
+        "idea2": "Phải trả hết tiền thuê nhà gây áp lực tài chính"
+      }
+    }
+  },
+  {
+    "id": "09-conflict",
+    "type": "ideas",
+    "n": 2,
+    "expect": "needs_revision",
+    "data": {
+      "bodyIndex": 2,
+      "stance": "positive",
+      "current": {
+        "topicSentence": "Sống một mình có thể gây áp lực cả về tiền lẫn cảm xúc",
+        "idea1": "Một người phải trả mọi chi phí",
+        "idea2": "Cảm thấy cô đơn vì về nhà không có ai trò chuyện"
+      }
+    }
+  },
+  {
+    "id": "10-negative",
+    "type": "ideas",
+    "n": 2,
+    "expect": "passed",
+    "data": {
+      "bodyIndex": 2,
+      "stance": "negative",
+      "current": {
+        "topicSentence": "Sống một mình có thể gây áp lực cả về tiền lẫn cảm xúc",
+        "idea1": "Một người phải trả mọi chi phí",
+        "idea2": "Cảm thấy cô đơn vì về nhà không có ai trò chuyện"
+      }
+    }
+  },
+  {
+    "id": "11-mixed",
+    "type": "ideas",
+    "n": 2,
+    "expect": "passed",
+    "data": {
+      "bodyIndex": 2,
+      "stance": "positive",
+      "current": {
+        "topicSentence": "Nhìn chung tốt vì kỹ năng quản lý tiền bền hơn cảm giác cô đơn lúc đầu",
+        "idea1": "Tự trả bills nên biết lập ngân sách",
+        "idea2": "Có thể cô đơn vài ngày đầu"
+      }
+    }
+  },
+  {
+    "id": "12-old-topic",
+    "type": "ideas",
+    "n": 1,
+    "expect": "needs_revision",
+    "data": {
+      "bodyIndex": 1,
+      "current": {
+        "topicSentence": "Khi tự lo việc nhà con người tự lập hơn",
+        "idea1": "Tự lo hóa đơn giúp quản lý tiền tốt hơn",
+        "idea2": "Tự giải quyết việc sửa chữa giúp tăng tự tin"
+      }
+    }
+  }
+]

@@ -6,7 +6,7 @@ import { PRODUCT, fail } from './service.mjs';
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const prefix='/api/handout67/v1';
 const practice01Integration=prefix+'/integrations/homework/practice01/';
-const privateWritingActivities = new Set(['lesson4','lesson6','lesson8','practice01-ideas','practice01-outline']);
+const privateWritingActivities = new Set(['lesson4','lesson6','lesson8','practice01-ideas','practice01-outline','practice02-ideas','practice02-outline']);
 const equal=(a,b)=>typeof a==='string'&&typeof b==='string'&&Buffer.byteLength(a)===Buffer.byteLength(b)&&timingSafeEqual(Buffer.from(a),Buffer.from(b));
 async function jsonBody(req,maxBytes=32768) {
   let length=0;const chunks=[];
@@ -125,7 +125,7 @@ export function createApi({service,teacher=null,processor=null,origins,internalS
       }else if(path===prefix+'/health'&&req.method==='GET')value={productId:PRODUCT,version:'0.1.0',status:'alive'};
       else if(path.startsWith(prefix+'/lessons/')&&req.method==='GET'){
         const activity=path.slice((prefix+'/lessons/').length);
-        if(['practice01-ideas','practice01-outline'].includes(activity)&&
+        if(['practice01-ideas','practice01-outline','practice02-ideas','practice02-outline'].includes(activity)&&
           (origin||!writingEntryKey||!equal(req.headers.authorization,'Bearer '+writingEntryKey)))
           fail('WRITING_ENTRY_REQUIRED',403);
         value={lesson:service.lesson(activity)};

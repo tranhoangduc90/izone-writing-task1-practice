@@ -224,6 +224,15 @@ export function createLesson4ShareWorker({ store, readShare, analyze, clock = Da
       const practice = current.practice;
       if (practice?.id !== id || practice.leaseToken !== leaseToken || practice.status !== 'processing') return false;
       Object.assign(practice, outcome);
+      // Only a verified Living Alone sheet can supply a seed, once per share lease.
+      if(activity==='practice02-ideas'&&current.activity===activity&&outcome.status==='accepted'&&outcome.seed){
+        const keys=Object.keys(outcome.seed);
+        if(keys.every(key=>!current.responses[key]?.trim())){
+          for(const key of keys)current.responses[key]=outcome.seed[key];
+          current.version++;
+          practice.seedApplied=true;
+        }
+      }
       return true;
     });
     let startedAnalysis = false;

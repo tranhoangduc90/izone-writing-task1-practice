@@ -213,6 +213,12 @@ for (const [product, lesson, mapped] of [
     assert.equal(bound.target.authorityClassId,mapped?'1370':undefined);
     assert.equal(bound.target.authorityStudentRef,mapped?studentRef:undefined);
     assert.equal(await native.entry(ids.doc),null);
+    const checkOnly=(patch={})=>native.bindCopy({...f.first,...patch,check_only:true},()=>assert.fail('Inspection wrote'));
+    f.settings.owner=staffEmail;
+    f.settings.submissionState='TURNED_IN';
+    await assert.rejects(checkOnly(),rejected('DOCUMENT_OWNER_MISMATCH'));
+    f.settings.owner=email;
+    f.settings.submissionState='CREATED';
     const firstBefore=structuredClone(docs.get(ids.doc).chars);
     docs.loseNextAck();
     assert.equal(await homework.once(),true);
@@ -272,6 +278,18 @@ for (const [product, lesson, mapped] of [
     if(mapped) {
       f.settings.owner=staffEmail;
       f.settings.submissionState='TURNED_IN';
+      const beforeCheck=docs.calls.write;
+      const verified=await checkOnly();
+      assert.deepEqual(verified.target,bound.target);
+      assert.deepEqual(verified.scope,bound.scope);
+      for (const patch of [{student_id:ids.other},{submission_id:ids.newSubmission},{coursework_id:ids.next}])
+        await assert.rejects(checkOnly(patch),rejected('DOCUMENT_OWNER_MISMATCH'));
+      f.settings.owner='teacher.other@example.invalid';
+      await assert.rejects(checkOnly(),rejected('DOCUMENT_OWNER_MISMATCH'));
+      f.settings.owner=staffEmail;
+      f.settings.shared=true;
+      await assert.rejects(checkOnly(),rejected('DOCUMENT_OWNER_MISMATCH'));
+      f.settings.shared=false;
       await client.post(picker).send({documentId:ids.doc,choice:selection}).expect(200);
       const afterTurnIn=await native.challenge(ids.doc);
       claims.set('submitted-token',{nonce:afterTurnIn.nonce,sub:ids.subject,email,email_verified:true});
@@ -284,14 +302,24 @@ for (const [product, lesson, mapped] of [
         rejected('DOCUMENT_OWNER_MISMATCH'));
       const oldLink=docs.get(ids.doc).cta.link.url;
       docs.get(ids.doc).cta.link.url='https://example.test/other';
+      await assert.rejects(checkOnly(),rejected('CLASSROOM_HOMEWORK_SUBMITTED_LINK_UNVERIFIED'));
       await assert.rejects(native.verify(bound.target),rejected('CLASSROOM_HOMEWORK_SUBMITTED_LINK_UNVERIFIED'));
       docs.get(ids.doc).cta.link.url=oldLink;
       f.settings.learnerAccess=false;
+      await assert.rejects(checkOnly(),rejected('CLASSROOM_HOMEWORK_SUBMITTED_LEARNER_ACCESS_MISSING'));
       await assert.rejects(native.verify(bound.target),rejected('CLASSROOM_HOMEWORK_SUBMITTED_LEARNER_ACCESS_MISSING'));
       f.settings.learnerAccess=true;
+      f.settings.submissionState='RETURNED';
+      await assert.rejects(checkOnly(),rejected('DOCUMENT_OWNER_MISMATCH'));
+      f.settings.owner=email;
+      assert.equal((await native.verify(bound.target)).documentId,ids.doc);
+      assert.deepEqual((await checkOnly()).target,bound.target);
+      f.settings.submissionState='TURNED_IN';
+      f.settings.owner=staffEmail;
+      assert.deepEqual((await checkOnly()).target,bound.target);
+      assert.equal(docs.calls.write,beforeCheck);
       f.settings.owner=email;
       f.settings.submissionState='RETURNED';
-      assert.equal((await native.verify(bound.target)).documentId,ids.doc);
     }
     const teacherPath='/teacher/work/'+bound.scope.courseId+'/'+bound.scope.ownerId;
     await client.get(teacherPath).expect(403);

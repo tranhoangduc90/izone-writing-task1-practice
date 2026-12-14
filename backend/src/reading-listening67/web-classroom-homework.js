@@ -79,7 +79,23 @@ export function createClassroomHomework({db, source, metadata, verifyGoogle, rea
 
   async function bindCopy(event, register) {
     requireWritePermission(event);
-    const {target, scope} = await source.attest(event);
+    let checked;
+    try { checked = await source.attest(event); }
+    catch (error) {
+      // Classroom transfers a TURNED_IN copy to the course owner. Never use
+      // that exception for a new registration, a writer or even a different
+      // submission attached to the same file. Re-run the actual reopen check.
+      if (event.check_only !== true || error.code !== 'DOCUMENT_OWNER_MISMATCH') throw error;
+      const prior = (await binding(event.doc_id, true))?.target;
+      if (!prior || prior.documentId !== event.doc_id || prior.courseId !== event.classroom_course_id ||
+          prior.courseWorkId !== event.coursework_id || prior.submissionId !== event.submission_id ||
+          prior.googleUserId !== event.student_id || prior.code !== metadata.code ||
+          prior.version !== metadata.version) throw error;
+      await requireRegistration(prior);
+      checked = await source.verify(prior, null, readIssuedLink, {requireIssuedLink:true});
+      log({event:'classroom_homework_issued_copy_checked',assignmentCode:metadata.code,access:'read_only'});
+    }
+    const {target, scope} = checked;
     if (!await registration(target) && !event.check_only) fail('DOC_TARGET_CHANGED');
     const existing = await db.query(
       'SELECT owner_id,course_id,target FROM ' + bindingTable +

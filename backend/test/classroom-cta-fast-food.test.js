@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { createAutomaticClassroomCtaScan } from '../src/reading-listening67/classroom-cta-automatic.js';
+import { createAutomaticClassroomCtaScan } from '../test-support/classroom-inventory-fixture.js';
 import { createSpeakingCtaInventoryAdapter } from '../src/reading-listening67/classroom-cta-speaking-inventory.js';
 import { createNativeHomeworkCtaAdapter } from '../src/reading-listening67/classroom-cta-native-homework.js';
-import { createClassroomFastFoodScan,createFastFoodCtaAdapter } from '../src/reading-listening67/classroom-cta-fast-food.js';
+import { createClassroomFastFoodScan,createFastFoodCtaAdapter } from '../test-support/classroom-inventory-fixture.js';
 
 import { createWritingHomeworkCatalog, writingHomeworkRollout } from '../src/reading-listening67/classroom-cta-writing-homework.js';
 import { activationKey } from '../src/reading-listening67/classroom-cta-activation-store.js';

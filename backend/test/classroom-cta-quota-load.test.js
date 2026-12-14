@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createAutomaticClassroomCtaScan } from '../src/reading-listening67/classroom-cta-automatic.js';
+import { createAutomaticClassroomCtaScan } from '../test-support/classroom-inventory-fixture.js';
 
 const products = ['writing_fast_food', 'reading_homework', 'listening_homework', 'speaking_homework',
   'reading_practice', 'listening_practice'];

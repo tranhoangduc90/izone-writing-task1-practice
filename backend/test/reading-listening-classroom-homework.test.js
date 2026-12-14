@@ -15,7 +15,7 @@ import {WebGradingError} from '../src/reading-listening67/web-grader.js';
 import {createReading67WebRouter} from '../src/reading-listening67/web-routes.js';
 import {createListeningHomeworkApp, DOC_CONTRACT} from '../src/listening-homework67/app.js';
 import {createReading67WebStore} from '../src/reading-listening67/web-store.js';
-import {createAutomaticClassroomCtaScan} from '../src/reading-listening67/classroom-cta-automatic.js';
+import {createAutomaticClassroomCtaScan} from '../test-support/classroom-inventory-fixture.js';
 import {createNativeHomeworkCtaAdapter} from '../src/reading-listening67/classroom-cta-native-homework.js';
 import {memoryDocs} from '../test-support/reading67-memory-docs.js';
 

@@ -10,7 +10,7 @@ import { createPracticeWriter } from '../src/reading-listening67/classroom-pract
 import { locateReading67Homework } from '../src/reading-listening67/web-homework-docs.js';
 import { practiceBoundaryDigest } from '../src/reading-listening67/classroom-practice-boundary.js';
 import { createPracticeVerifier } from '../src/reading-listening67/classroom-practice-verifier.js';
-import { createAutomaticClassroomCtaScan } from '../src/reading-listening67/classroom-cta-automatic.js';
+import { createAutomaticClassroomCtaScan } from '../test-support/classroom-inventory-fixture.js';
 
 const codes={
   reading_practice:'67-practice-reading_c19_t4_p2_deep_sea_mining',

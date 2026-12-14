@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createAutomaticClassroomCtaScan } from '../src/reading-listening67/classroom-cta-automatic.js';
+import { createAutomaticClassroomCtaScan } from '../test-support/classroom-inventory-fixture.js';
 
 const assignmentTime = '2026-12-08T00:00:00.000Z';
 const docsId = courseId => 'fixture_cta_template_' + courseId;

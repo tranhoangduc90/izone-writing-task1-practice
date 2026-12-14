@@ -6,7 +6,8 @@ import { Pool } from 'pg';
 import { createClassroomReadOnlyClient, createGoogleDocsReadOnlyAuth } from '../src/reading-listening67/classroom-cta-google.js';
 import { createCtaGoogleFetch, createCtaGoogleQuotaStore, ctaGoogleIdentity } from '../src/reading-listening67/classroom-cta-google-quota.js';
 import { createK67InternalClient, createK67MappingReader, createK67PortalClient, createK67SpeakingClient, createK67WritingSocketClient } from '../src/reading-listening67/classroom-cta-clients.js';
-import { createK67ClassReader, withK67EnrollmentCheck } from '../src/reading-listening67/classroom-cta-scope.js';
+import { createAutomaticCtaScope } from '../src/reading-listening67/classroom-cta-cohorts.js';
+import { createK56ClassReader, createK67ClassReader, withK67EnrollmentCheck } from '../src/reading-listening67/classroom-cta-scope.js';
 import { createK67CtaStack } from '../src/reading-listening67/classroom-cta-stack.js';
 import { createConfirmationInspector } from '../src/reading-listening67/classroom-cta-confirmation.js';
 import { createCtaCadence } from '../src/reading-listening67/classroom-cta-cadence.js';
@@ -297,6 +298,7 @@ const runAutomatic = autoAdapters.length ? createAutomaticClassroomCtaScan({
   get:classroomGet,fallbackGet:classroomFallbackGet,docs:templateDocs,fallbackDocs:fallbackTemplateDocs,
   adapters:autoAdapters,log,classroomSchedules:practiceReleaseObservation,maxScheduleCourses:config.practiceClassroomScheduleCourses ?? 0,
   ...automaticScan, quotaRetry: quotaStore, activation, cadence, withReason,
+  readScope:createAutomaticCtaScope({read67:readClasses,read56:createK56ClassReader(mappingPool)}),
 }) : undefined;
 const scanAutomatic = runAutomatic && (input => withReason({automatic:true,runId:input.runId,requestReason:'rotation'},()=>runAutomatic(input)));
 const workSignal = createK67CtaWorkSignal();

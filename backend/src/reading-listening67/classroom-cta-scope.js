@@ -90,11 +90,22 @@ export function createK67ClassroomScope({ readClasses, getPortal, getMappings, g
 // Single K67 discovery contract for both clocks and every adapter. This read is
 // not an entitlement. Google and the product must still verify each assignment.
 export function createK67ClassReader(pool) {
-  return async () => {
-    const {rows}=await pool.query(`SELECT class_id::text AS "erpClassId", class_code AS "classCode",
+  return createClassReader(pool,`SELECT class_id::text AS "erpClassId", class_code AS "classCode",
       course_id AS "courseId", membership_observed_at AS "observedAt",
       membership_observed_at BETWEEN now()-interval '36 hours' AND now() AS fresh
       FROM mapping.k67_cta_classes ORDER BY class_id`);
+}
+
+export function createK56ClassReader(pool) {
+  return createClassReader(pool,`SELECT class_id::text AS "erpClassId", class_code AS "classCode",
+      course_id AS "courseId", membership_observed_at AS "observedAt",
+      membership_observed_at BETWEEN now()-interval '26 hours' AND now() AS fresh
+      FROM mapping.k56_cta_classes ORDER BY class_id`);
+}
+
+function createClassReader(pool,sql) {
+  return async () => {
+    const {rows}=await pool.query(sql);
     requireScope(Array.isArray(rows)&&rows.length>0,'CTA_CLASS_SOURCE_EMPTY');
     const classes=[],mappings=[],ids=new Set(),names=new Set(),courses=new Set();
     let oldest=Infinity;
@@ -111,6 +122,14 @@ export function createK67ClassReader(pool) {
     }
     return {classes,mappings,observedAt:new Date(oldest).toISOString()};
   };
+}
+
+// A previously claimed job may outlive the class that produced it. Keep the
+// receipt and hold that job without consulting Classroom or changing old links.
+export function hasActiveClass(snapshot,{classCode,courseId}) {
+  const row=snapshot.classes.find(c=>c.classCode===classCode);
+  return !!row&&snapshot.mappings.some(m=>m.erpClassId===row.erpClassId&&m.courseId===courseId&&
+    m.status==='approved'&&m.approvedCourseReferences===1);
 }
 
 // Enrollment has a stricter ten-minute evidence window than roster reads.

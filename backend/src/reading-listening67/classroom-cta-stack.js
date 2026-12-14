@@ -1,7 +1,7 @@
 import { withActivationWaits } from './classroom-cta-activation-store.js';
 import { pairedHomeworkCtaFragments } from './web-homework-docs.js';
 import { createClassroomCtaDiscovery } from './classroom-cta-discovery.js';
-import { createK67ClassroomScope } from './classroom-cta-scope.js';
+import { createK67ClassroomScope, hasActiveClass } from './classroom-cta-scope.js';
 import { createReadingListening67Store } from './store.js';
 import { createClassroomCtaDocumentLock, createClassroomCtaProcessor, createClassroomCtaProducer, createK67NativeScanLock } from './classroom-cta-pipeline.js';
 import { createK67NativeStore } from './classroom-cta-native-store.js';
@@ -116,8 +116,16 @@ export function createK67CtaStack({ pool, runtimeVersion, readClasses, scopeStor
   writingConfiguration, scanAutomatic, cadence, activation, speakingInventory, autoEnroll = false, onWorkAvailable = () => {}, log = () => {} }) {
   const store = createReadingListening67Store({ pool });
   const nativeStore = scopeStore ?? createK67NativeStore({ pool, runtimeVersion });
+  // A queue lease can predate a closure or a revoked pair. Revalidate at the
+  // existing ownership boundaries, including the separate Writing queue.
+  const ownsCurrentScope=async scope=>{
+    if(await nativeStore.ownsScope(scope)!==true)return false;
+    if(!readClasses||hasActiveClass(await readClasses(),scope))return true;
+    log({stage:'scheduled_scope',reason:'CTA_JOB_OUTSIDE_ACTIVE_SCOPE'});
+    return false;
+  };
   const writing = writingConfiguration
-    ? createK67WritingSourceLane({ ...writingConfiguration, pool, ownsScope: nativeStore.ownsScope, log })
+    ? createK67WritingSourceLane({ ...writingConfiguration, pool, ownsScope: ownsCurrentScope, log })
     : null;
   const lockDocument = createClassroomCtaDocumentLock({ pool });
   const readPrimary = createClassroomCtaDiscovery({ get: classroomGet });
@@ -145,14 +153,14 @@ export function createK67CtaStack({ pool, runtimeVersion, readClasses, scopeStor
     } });
   const listScope=async request=>{
     const result=await readScope(request);
-    if(!activation)return result;
+    if(!activation&&!readClasses)return result;
     const checked=result.courses.filter(c=>c.classroomName.trim().toUpperCase()===c.classCode);
     const missing=[...result.missing,...result.courses.filter(c=>!checked.includes(c))
       .map(c=>({courseId:c.courseId,classCode:c.classCode,reason:'CTA_COURSE_NAME_CONFLICT'}))];
     return {...result,courses:checked,missing,status:missing.length?'partial':'done'};
   };
   const speaking = createK67SpeakingCta({
-    api: speakingApi, docs, lockDocument, ownsScope: nativeStore.ownsScope, nativeInventory: speakingInventory, log,
+    api: speakingApi, docs, lockDocument, ownsScope: ownsCurrentScope, nativeInventory: speakingInventory, log,
     async getSnapshot(scope, { speakingSnapshot } = {}) {
       if (speakingSnapshot?.assignmentCode === scope.assignmentCode) return speakingSnapshot;
       const result = await discover({ ...scope, shared: false, speaking: [scope] });
@@ -188,7 +196,7 @@ export function createK67CtaStack({ pool, runtimeVersion, readClasses, scopeStor
     return { sources: [...reused, ...saved] };
   } };
   const produce = createClassroomCtaProducer({ store: producerStore, discover,
-    publish: nativeStore.publish, ownsScope: nativeStore.ownsScope, withScanLock: createK67NativeScanLock({ pool }),
+    publish: nativeStore.publish, ownsScope: ownsCurrentScope, withScanLock: createK67NativeScanLock({ pool }),
     log,
     recordOtherSources: writing ? async (scope, sources, runId) => {
       try {
@@ -207,7 +215,7 @@ export function createK67CtaStack({ pool, runtimeVersion, readClasses, scopeStor
   ])):adapters;
   const process = createClassroomCtaProcessor({ store:activation?withActivationWaits(store,pool):store,
     adapters:dispatched, verifyProof: verifyK67FinalProof(docs),
-    ownsScope: nativeStore.ownsScope, ownsJob: nativeStore.ownsJob,
+    ownsScope: ownsCurrentScope, ownsJob: nativeStore.ownsJob,
     lockDocument:activation?createClassroomCtaDocumentLock({pool,dispatch:true}):lockDocument,
     // A recovered job rechecks each native link before acknowledging. Registrars avoid repeat writes.
     canReuseProof: () => false, log,
@@ -228,7 +236,7 @@ export function createK67CtaStack({ pool, runtimeVersion, readClasses, scopeStor
   const runtime = createK67CtaRuntime({ nativeStore, listScope, resolveSpeakingCourse, readSpeakingScopes: speakingApi.scopes,
     autoEnroll, scanAutomatic, cadence, onWorkAvailable,
     produce, reconcileSpeaking: speaking.reconcile, processJob: async job => {
-      if (await nativeStore.ownsScope({ ...job.source.classroom, epoch: job.epoch }) !== true) return { state: 'held' };
+      if(!await ownsCurrentScope({ ...job.source.classroom, epoch: job.epoch }))return {state:'held'};
       return process(job);
     }, log });
   const manual = createK67ManualDocuments({ nativeStore, listScope, produce, log,

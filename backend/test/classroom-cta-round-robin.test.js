@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {createAutomaticClassroomCtaScan} from '../src/reading-listening67/classroom-cta-automatic.js';
+import {createAutomaticClassroomCtaScan} from '../test-support/classroom-inventory-fixture.js';
 import {automaticCtaPeriod,createK67CtaRuntime} from '../src/reading-listening67/classroom-cta-runtime.js';
 
 function fixture({count,maxCourses,maxAssignments,pilotCourseId,priorityCourseIds,overrideAdapter,log}){

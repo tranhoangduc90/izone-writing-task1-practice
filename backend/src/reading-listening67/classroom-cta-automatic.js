@@ -102,7 +102,12 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
       (maxScheduleCourses > 0 && !classroomSchedules) ||
       !Array.isArray(adapters) || !adapters.length || new Set(adapters.map(adapter => adapter.name)).size !== adapters.length)
     throw Error('CTA_AUTOMATIC_SCOPE_INVALID');
-  const products = adapters.map(productScope);
+  // Scope and cursor keys belong to each policy, even when one shared
+  // handler owns several codes. Reject an accidentally re-enabled old lane.
+  const policies=adapters.flatMap(adapter=>adapter.policies??[adapter]);
+  if(!policies.length||new Set(policies.map(p=>p.name)).size!==policies.length)
+    throw Error('CTA_AUTOMATIC_SCOPE_INVALID');
+  const products=policies.map(productScope);
   const scopedCourses = new Set(products.flatMap(product => [
     ...(product.scopes ?? []).map(scope => scope.courseId),
     ...(product.priorityCourseIds ?? []),
@@ -491,7 +496,8 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
         for (const product of order) {
           if(visit?.expedited&&clock()-started>47_000){visit.wake(0,'CTA_SCAN_BUDGET');break;}
           if(result.rateLimited)break scan;
-          const productScope = {...scope,product:product.name,accountIndex};
+          const productScope = {...scope,product:product.name,accountIndex,
+            ...(product.family?{productFamily:product.family}:{})};
           const beforeRollout = Number.isFinite(product.writeNotBeforeMs) &&
             !(Date.parse(sourceVersion) >= product.writeNotBeforeMs);
           const readOnly = product.readOnly || beforeRollout;

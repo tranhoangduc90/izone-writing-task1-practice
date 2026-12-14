@@ -14,8 +14,7 @@ import { createCtaActivation } from '../src/reading-listening67/classroom-cta-ac
 import { createCtaActivationStore } from '../src/reading-listening67/classroom-cta-activation-store.js';
 import { createK67NativeStore } from '../src/reading-listening67/classroom-cta-native-store.js';
 import { createAutomaticClassroomCtaScan } from '../src/reading-listening67/classroom-cta-automatic.js';
-import { createFastFoodCtaAdapter } from '../src/reading-listening67/classroom-cta-fast-food.js';
-import { createWritingHomeworkCtaAdapter } from '../src/reading-listening67/classroom-cta-writing-homework.js';
+import { createWritingHomeworkCatalog } from '../src/reading-listening67/classroom-cta-writing-homework.js';
 import { createSpeakingCtaInventoryAdapter } from '../src/reading-listening67/classroom-cta-speaking-inventory.js';
 import { createClassroomMappingAuthority } from '../src/reading-listening67/classroom-mapping-authority.js';
 import { createNativeHomeworkCtaAdapter, createScheduledHomeworkRegistrar } from '../src/reading-listening67/classroom-cta-native-homework.js';
@@ -175,11 +174,6 @@ function createWritingSubmit() {
 }
 const writingSubmit = writingPool && createWritingSubmit();
 const autoFastFood = config.writing?.autoFastFood;
-if (autoFastFood && (!writingSubmit || !Array.isArray(autoFastFood.scopes) ||
-  autoFastFood.readOnly !== true && (autoFastFood.readOnly !== false ||
-    (!autoFastFood.scopes.length && autoFastFood.writeAllScopes !== true)))) {
-  throw Error('CTA_FAST_FOOD_CONFIGURATION_INVALID');
-}
 const autoWritingHomework = config.writing?.autoHomework;
 function confirmationInspector(name) {
   const settings=({reading_homework:config.readingHomework,listening_homework:config.listeningHomework,
@@ -188,8 +182,10 @@ function confirmationInspector(name) {
     onRequest:({path,method})=>log({stage:'native_api',path,method,product:name})});
 }
 const autoAdapters=[];
-if (autoFastFood) autoAdapters.push(createFastFoodCtaAdapter({...autoFastFood,submit:writingSubmit}));
-if (autoWritingHomework) autoAdapters.push(createWritingHomeworkCtaAdapter({...autoWritingHomework,submit:writingSubmit}));
+const writingRollout=process.env.K67_CTA_WRITING_ROLLOUT??'legacy';
+if (autoFastFood||autoWritingHomework) autoAdapters.push(createWritingHomeworkCatalog({
+  homework:autoWritingHomework,fastFood:autoFastFood,submit:writingSubmit,rollout:writingRollout,
+}));
 const speakingInventory = config.speaking.autoClassroom;
 const speakingAdapter = speakingInventory?.enabled === true ? createSpeakingCtaInventoryAdapter({
   ...speakingInventory, request:client(speakingInventory, 'x-speaking-worker-secret'),
@@ -358,7 +354,7 @@ if (config.enabled && config.manualPage?.enabled === true) {
 }
 const server = createK67CtaHttp({ runtime: activeRuntime, manualDocuments: config.enabled ? manualDocuments : undefined,
   manualPage, practiceVerifier, token: secret(config.operatorTokenFile), ready, log });
-server.listen(config.listenPort, config.listenHost, () => log({ stage: 'runtime', mode: config.enabled ? 'active' : 'standby', quotaMode, shedBackground, cadence:cadence?.mode??'off' }));
+server.listen(config.listenPort, config.listenHost, () => log({ stage: 'runtime', mode: config.enabled ? 'active' : 'standby', quotaMode, shedBackground, writingRollout:writingRollout.split(':')[0], cadence:cadence?.mode??'off' }));
 const stop = config.enabled ? startK67CtaLoops({ runtime, workSignal, log }) : async () => {};
 let closing = false;
 async function shutdown() {

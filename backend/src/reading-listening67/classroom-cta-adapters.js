@@ -25,6 +25,12 @@ export const classroomWritingCodes = Object.freeze([...writingIdeasCodes,
   'hw-writing-67-traffic-congestion',
   practiceSkillsCode,
 ]);
+export const fastFoodWritingCode = 'hw-writing-67-fast-food';
+// Namespaces identify existing records, not products exposed to teachers.
+export const writingHomeworkCatalog = Object.freeze(Object.fromEntries(
+  [...classroomWritingCodes,fastFoodWritingCode].map(code=>[code,Object.freeze({
+    namespace:code===fastFoodWritingCode?'writing_fast_food':'writing_homework',
+  })])));
 const listeningAnchor = 'NHẤN VÀO ĐÂY ĐỂ LUYỆN TẬP LISTENING';
 
 function requireAdapter(condition, code) {
@@ -73,7 +79,7 @@ function exclusiveMarker(paragraphs, codes, errorCode) {
 }
 
 export function findFastFoodHomeworkCode(document) {
-  return exclusiveMarker(documentParagraphs(document), ['hw-writing-67-fast-food'], 'WRITING_FAST_FOOD_CTA_CODE_AMBIGUOUS');
+  return exclusiveMarker(documentParagraphs(document), [fastFoodWritingCode], 'WRITING_FAST_FOOD_CTA_CODE_AMBIGUOUS');
 }
 
 export function findWritingHomeworkCode(document) {

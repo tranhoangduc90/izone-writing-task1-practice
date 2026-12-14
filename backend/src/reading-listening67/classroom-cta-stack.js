@@ -111,11 +111,11 @@ export function verifyK67FinalProof(docs) {
   };
 }
 
-export function createK67CtaStack({ pool, runtimeVersion, getPortal, getMappings, classroomGet, classroomFallbackGet, resolveSpeakingCourse,
+export function createK67CtaStack({ pool, runtimeVersion, readClasses, scopeStore, getPortal, getMappings, classroomGet, classroomFallbackGet, resolveSpeakingCourse,
   docs, verifyCopy, speakingApi, readingHomework, listeningHomework, readingPractice, listeningPractice,
   writingConfiguration, scanAutomatic, activation, speakingInventory, autoEnroll = false, onWorkAvailable = () => {}, log = () => {} }) {
   const store = createReadingListening67Store({ pool });
-  const nativeStore = createK67NativeStore({ pool, runtimeVersion });
+  const nativeStore = scopeStore ?? createK67NativeStore({ pool, runtimeVersion });
   const writing = writingConfiguration
     ? createK67WritingSourceLane({ ...writingConfiguration, pool, ownsScope: nativeStore.ownsScope, log })
     : null;
@@ -133,7 +133,7 @@ export function createK67CtaStack({ pool, runtimeVersion, getPortal, getMappings
       return readFallback(scope);
     }
   }
-  const readScope = createK67ClassroomScope({ getPortal, getMappings,
+  const readScope = createK67ClassroomScope({ readClasses, getPortal, getMappings,
     async getClassroomCourse(id) {
       const fields = { fields: 'id,name,courseState' };
       try {

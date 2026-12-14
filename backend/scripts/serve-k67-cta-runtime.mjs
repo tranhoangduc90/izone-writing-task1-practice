@@ -6,6 +6,7 @@ import { Pool } from 'pg';
 import { createClassroomReadOnlyClient, createGoogleDocsReadOnlyAuth } from '../src/reading-listening67/classroom-cta-google.js';
 import { createCtaGoogleFetch, createCtaGoogleQuotaStore, ctaGoogleIdentity } from '../src/reading-listening67/classroom-cta-google-quota.js';
 import { createK67InternalClient, createK67MappingReader, createK67PortalClient, createK67SpeakingClient, createK67WritingSocketClient } from '../src/reading-listening67/classroom-cta-clients.js';
+import { createK67ClassReader, withK67EnrollmentCheck } from '../src/reading-listening67/classroom-cta-scope.js';
 import { createK67CtaStack } from '../src/reading-listening67/classroom-cta-stack.js';
 import { createCtaActivation } from '../src/reading-listening67/classroom-cta-activation.js';
 import { createCtaActivationStore } from '../src/reading-listening67/classroom-cta-activation-store.js';
@@ -78,7 +79,10 @@ SELECT JSON_OBJECT(
 ) AS payload
 FROM course_classes cc JOIN courses c ON c.id=cc.course_id
 WHERE c.id=5 AND c.short_name='67' AND c.deleted_at IS NULL AND cc.deleted_at IS NULL AND cc.status='on_going'`;
-const getPortal = () => metabase('/api/dataset', { database: config.portal.databaseId, type: 'native', native: { query: portalSql } });
+const readClasses=createK67ClassReader(mappingPool);
+const confirmClass=classId=>metabase('/api/dataset',{database:config.portal.databaseId,type:'native',
+  native:{query:portalSql+' AND cc.id='+classId}});
+const scopeStore=withK67EnrollmentCheck(createK67NativeStore({pool,runtimeVersion}),readClasses,confirmClass);
 const quotaMode = process.env.K67_CTA_GOOGLE_QUOTA_MODE ?? 'off';
 if (!['off', 'observe', 'guard'].includes(quotaMode)) throw Error('CTA_GOOGLE_QUOTA_MODE_INVALID');
 const quotaContext = new AsyncLocalStorage();
@@ -237,10 +241,10 @@ if(activationStore){
   await activationStore.policy();
   await activationStore.load();
 }
-const activation=activationStore?createCtaActivation({store:activationStore,getPortal,getMappings,log,
+const activation=activationStore?createCtaActivation({store:activationStore,readClasses,log,
   dispatchDocument:createClassroomCtaDocumentLock({pool,dispatch:true}),
   docs,verifyCopy,lockDocument:lockPracticeDoc,autoEnroll:config.autoEnroll===true,
-  nativeStore:createK67NativeStore({pool,runtimeVersion})}):null;
+  nativeStore:scopeStore}):null;
 let practiceWriter;
 if(config.practiceClassroomWriter!==undefined){
   const {primaryCredentialsFile,fallbackCredentialsFile}=config.practiceClassroomWriter??{};
@@ -279,7 +283,7 @@ const scanAutomatic = runAutomatic && (input => quotaContext.run(true, () => run
 const workSignal = createK67CtaWorkSignal();
 
 const { runtime, manualDocuments, ready } = createK67CtaStack({
-  pool, runtimeVersion, getPortal, getMappings, classroomGet, classroomFallbackGet, docs, verifyCopy, speakingApi, log,
+  pool, runtimeVersion, readClasses, scopeStore, classroomGet, classroomFallbackGet, docs, verifyCopy, speakingApi, log,
   autoEnroll: config.autoEnroll === true, scanAutomatic, activation, speakingInventory: speakingAdapter,
   onWorkAvailable: workSignal.notify,
   writingConfiguration: writingPool ? {

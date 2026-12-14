@@ -168,7 +168,7 @@ export function updateActivationAlerts(state,rows,now,trace){
   state.alerts=[...alerts];
 }
 
-export function createCtaActivation({store,getPortal,getMappings,docs,lockDocument,dispatchDocument,nativeStore,verifyCopy,autoEnroll=false,log=()=>{},clock=Date.now}) {
+export function createCtaActivation({store,readClasses,getPortal,getMappings,docs,lockDocument,dispatchDocument,nativeStore,verifyCopy,autoEnroll=false,log=()=>{},clock=Date.now}) {
   async function execute({row,source,product,receipt,event,details,task,document,locked=false}) {
     const key=activationKey(row,source);
     const action=async()=>{
@@ -284,8 +284,8 @@ export function createCtaActivation({store,getPortal,getMappings,docs,lockDocume
       const newlyApproved=new Set(state.approvalQueue??[]);
       if(complete) {
         try {
-          const snapshot=readK67PortalSnapshot(await getPortal(),clock());
-          const rows=await getMappings(snapshot.classes);
+          const snapshot=readClasses?await readClasses():readK67PortalSnapshot(await getPortal(),clock());
+          const rows=readClasses?snapshot.mappings:await getMappings(snapshot.classes);
           const empty=await emptyDuplicates(snapshot,rows,managed,trace);
           const mapped=activationCourses(snapshot,rows,managed,empty);
           for(const id of mapped.blocked)blocked.add(id);

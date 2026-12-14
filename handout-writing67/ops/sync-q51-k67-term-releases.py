@@ -11,17 +11,8 @@ BEGIN READ ONLY;
 SET LOCAL ROLE mapping_app;
 SET LOCAL statement_timeout = '10s';
 WITH verified AS (
-    SELECT scope.class_id, scope.class_code, scope.membership_observed_at
-    FROM mapping.course67_matching_scope scope
-    JOIN mapping.classroom_course_mapping class_map
-      ON class_map.erp_course_class_id = scope.class_id AND class_map.status = 'approved'
-    WHERE scope.active AND scope.course_key='67' AND scope.source_key='erp:course:5'
-      AND class_map.classroom_course_id ~ '^[1-9][0-9]{0,17}$'
-      AND upper(btrim(class_map.erp_class_name_snapshot))=upper(btrim(scope.class_code))
-      AND (SELECT count(*) FROM mapping.classroom_course_mapping other
-           WHERE other.erp_course_class_id = scope.class_id AND other.status = 'approved') = 1
-      AND (SELECT count(*) FROM mapping.classroom_course_mapping other
-           WHERE other.classroom_course_id = class_map.classroom_course_id AND other.status = 'approved') = 1
+    SELECT class_id, class_code, membership_observed_at
+    FROM mapping.k67_cta_classes
 )
 SELECT json_build_object(
     'classes', coalesce(json_agg(json_build_object('class_id', class_id, 'class_code', class_code)

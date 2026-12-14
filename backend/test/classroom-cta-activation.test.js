@@ -8,7 +8,7 @@ import {createClassroomSessionLock} from '../src/reading-listening67/classroom-c
 import {createConfirmationInspector} from '../src/reading-listening67/classroom-cta-confirmation.js';
 import {writingReadback,updateActivationCases,activationCourses,createCtaActivation,emptyDuplicates,updateActivationAlerts} from '../src/reading-listening67/classroom-cta-activation.js';
 import {createCtaActivationStore,activationOutcome,withActivationWaits} from '../src/reading-listening67/classroom-cta-activation-store.js';
-import {createAutomaticClassroomCtaScan} from '../src/reading-listening67/classroom-cta-automatic.js';
+import {createAutomaticClassroomCtaScan} from '../test-support/classroom-inventory-fixture.js';
 import {createNativeHomeworkCtaAdapter,createScheduledHomeworkRegistrar} from '../src/reading-listening67/classroom-cta-native-homework.js';
 
 const code='67-listening-paper-on-public-libraries';

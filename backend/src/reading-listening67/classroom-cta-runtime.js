@@ -21,6 +21,12 @@ export function createK67CtaRuntime({ nativeStore, listScope, resolveSpeakingCou
     const missing = [...main.missing];
     for (const scope of scopes) {
       let course = byCourse.get(scope.courseId);
+      if (!course && trigger==='schedule') {
+        // An old Speaking registration cannot put a closed or unmapped class
+        // back into the current schedule. The manual resolver stays separate.
+        log({stage:'scheduled_scope',runId,reason:'CTA_SPEAKING_OUTSIDE_ACTIVE_SCOPE'});
+        continue;
+      }
       if (!course) {
         try {
           const verified = await resolveSpeakingCourse(scope);

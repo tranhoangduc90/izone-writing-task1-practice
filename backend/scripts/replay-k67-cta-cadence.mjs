@@ -1,11 +1,14 @@
 // Offline matched workload. No credentials, classroom identifiers or network.
 // Simulated time measures scheduling only. Database and provider latency belong
-// in the separate before/after report. Replay the two policies on identical inputs.
+// in the separate before/after report. Only the historical baseline reads all
+// synthetic classrooms. Compare the filter alone before trying a slower clock.
 import assert from 'node:assert/strict';
 import {createCtaCadence} from '../src/reading-listening67/classroom-cta-cadence.js';
 import {createCtaActivation} from '../src/reading-listening67/classroom-cta-activation.js';
 import {activationKey} from '../src/reading-listening67/classroom-cta-activation-store.js';
 import {createAutomaticClassroomCtaScan} from '../src/reading-listening67/classroom-cta-automatic.js';
+import {createAutomaticCtaScope} from '../src/reading-listening67/classroom-cta-cohorts.js';
+import {readFixtureScope} from '../test-support/classroom-inventory-fixture.js';
 import {createClassroomCtaDiscovery} from '../src/reading-listening67/classroom-cta-discovery.js';
 import {createK67CtaRuntime} from '../src/reading-listening67/classroom-cta-runtime.js';
 
@@ -48,7 +51,8 @@ const submissions=new Map(relevant.flatMap(x=>x.copies.map(c=>[c.doc,{...c,work:
 const byClass=new Map(classes.map(c=>[c.courseId,all.filter(x=>x.courseId===c.courseId).reverse()]));
 const expected=[...submissions.keys()].sort();
 
-async function replay(rollout){
+async function replay(rollout,filtered=true){
+  let outsideReads=0,oldestDue=0,repeated=0,prior=new Set();
   const cadence=createCtaCadence(rollout);
   let now=0,checkpoint={},scan,phase,peak=0,mainBusyUntil=-1,interrupted=false;
   const clock=()=>epoch+now*minute;
@@ -63,6 +67,7 @@ async function replay(rollout){
       return {courses:listing.slice(start,start+100),...(start+100<listing.length?{nextPageToken:String(start+100)}:{})};
     }
     const [,courseId,,id,kind]=path.split('/');
+    if(!byClass.has(courseId))outsideReads++;
     if(kind==='studentSubmissions'){
       count(reads,phase==='main'?'mainSubmissions':'signalsAndSubmissions');
       const task=tasks.get(id);assert.equal(courseId,task.courseId);
@@ -146,9 +151,10 @@ async function replay(rollout){
     if(e.errorCode)count(errors,e.errorCode);
   };
   const start=()=>{
-    const activation=createCtaActivation({cadence,store,clock,docs,log,lockDocument:(_id,fn)=>fn(),
-      readClasses:async()=>({classes,mappings:classes.map(c=>({...c,status:'approved',approvedCourseReferences:1}))})});
-    return createAutomaticClassroomCtaScan({get,docs,cadence,activation,adapters:[adapter],clock,maxCourses:6,
+    const readClasses=async()=>({classes,mappings:classes.map(c=>({...c,status:'approved',approvedCourseReferences:1}))});
+    const activation=createCtaActivation({cadence,store,clock,docs,log,lockDocument:(_id,fn)=>fn(),readClasses});
+    const readScope=filtered?createAutomaticCtaScope({read67:readClasses}):readFixtureScope;
+    return createAutomaticClassroomCtaScan({get,docs,cadence,activation,readScope,adapters:[adapter],clock,maxCourses:6,
       maxAssignments:1,maxCopies:1,classroomSchedules:schedules,maxScheduleCourses:180,log});
   };
   const discover=createClassroomCtaDiscovery({get});
@@ -175,6 +181,11 @@ async function replay(rollout){
     if(now%30===29){
       const due=[...submissions].filter(([doc,x])=>x.readyAt<=now&&!verified.has(doc));
       peakQueue=Math.max(peakQueue,due.length);
+      for(const [doc,x] of due){
+        oldestDue=Math.max(oldestDue,now-x.readyAt);
+        if(prior.has(doc))repeated++;
+      }
+      prior=new Set(due.map(([doc])=>doc));
       depth.push(due.length);
       if(now%60===59)misses.push(...due.filter(([,x])=>x.readyAt<=now-60));
     }
@@ -182,7 +193,7 @@ async function replay(rollout){
   const duration=late=>[...submissions].filter(([,s])=>s.at>=0&&s.late===late).map(([id,s])=>verified.get(id)-s.readyAt);
   const durationAll=[...submissions].filter(([,s])=>s.at>=0).map(([id,s])=>verified.get(id)-s.at);
   const seen=relevant.filter(t=>t.at>=0).map(t=>detected.get(t.id)-t.at);
-  const result={rollout,requests:Object.values(reads).reduce((a,b)=>a+b,0),reads,continuations:pages,
+  const result={rollout,filtered,outsideReads,oldestDue,repeated,requests:Object.values(reads).reduce((a,b)=>a+b,0),reads,continuations:pages,
     writes:writes.size,verified:verified.size,assignments:registrations.size,expected:expected.length,
     drafts:saved.size,planned:seen.length,interrupted,errors,peakQueue,queueEnd:depth.at(-1),
     hourMisses:misses.length,wrong,doubleWrite,docReads:extra,peakSlotVolume:peak,
@@ -191,15 +202,28 @@ async function replay(rollout){
   console.log(JSON.stringify(result));
   assert.ok(interrupted);
   assert.equal(wrong+doubleWrite+misses.length,0);
+  if(filtered)assert.equal(outsideReads,0);
+  assert.equal(repeated,0);
   assert.deepEqual([...verified.keys()].sort(),expected);
   assert.equal(registrations.size,relevant.length);
   assert.ok(seen.every(Number.isFinite));
   assert.equal(saved.size,seen.length);
   return result;
 }
-const before=await replay('off');
-const after=await replay('all');
-const reduction=1-after.requests/before.requests;
-console.log(JSON.stringify({reduction,unit:'simulated_minutes',network:false}));
-assert.ok(reduction>=0.5);
-for(const key of ['newReady','lateReady'])assert.ok(after[key].p95<=before[key].p95+2,key);
+const mode=process.argv[2]??'compare';
+if(mode==='compare'){
+  const before=await replay('off',false);
+  const scoped=await replay('off');
+  const after=await replay('all');
+  for(const result of [scoped,after]){
+    const reduction=1-result.requests/before.requests;
+    console.log(JSON.stringify({rollout:result.rollout,reduction,unit:'simulated_minutes',network:false}));
+    assert.ok(reduction>=0.5);
+    for(const key of ['newReady','lateReady'])assert.ok(result[key].p95<=before[key].p95+2,key);
+  }
+}else{
+  const policy={before:'off',current:'off',pilot:'pilot:'+classes[0].courseId,all:'all',
+    pilotBefore:'pilot:'+classes[0].courseId,quarter:'group:25',half:'group:50'};
+  assert.ok(Object.hasOwn(policy,mode));
+  await replay(policy[mode],!['before','pilotBefore'].includes(mode));
+}

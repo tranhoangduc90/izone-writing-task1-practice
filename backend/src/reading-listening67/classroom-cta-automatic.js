@@ -84,8 +84,8 @@ function productScope(adapter) {
     wanted.get(scope.courseId).add(scope.courseWorkId);
   }
   return {...adapter, readOnly, writeNotBeforeMs,
-    includes(courseId, workId) {
-      if (excluded.has(courseId)) return false;
+    includes(audience,courseId,workId) {
+      if (!audience.allows(name,courseId)||excluded.has(courseId)) return false;
       return !wanted.size || (wanted.has(courseId) && (!workId || wanted.get(courseId).has(workId)));
     },
   };
@@ -93,7 +93,7 @@ function productScope(adapter) {
 
 export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallbackDocs, adapters,
   maxCourses = 12, maxAssignments = 12, maxCopies = 4, maxScheduleCourses = 0,
-  log = () => {}, clock = Date.now, classroomSchedules, quotaRetry, activation, cadence,
+  log = () => {}, clock = Date.now, classroomSchedules, quotaRetry, activation, cadence, readScope,
   withReason=(_details,action)=>action() }) {
   if ((fallbackGet !== undefined && typeof fallbackGet !== 'function') ||
       (fallbackDocs !== undefined && (typeof fallbackGet !== 'function' || typeof fallbackDocs?.read !== 'function')) ||
@@ -108,6 +108,7 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
   if(!policies.length||new Set(policies.map(p=>p.name)).size!==policies.length)
     throw Error('CTA_AUTOMATIC_SCOPE_INVALID');
   const products=policies.map(productScope);
+  if(typeof readScope!=='function')throw Error('CTA_AUTOMATIC_SCOPE_REQUIRED');
   const scopedCourses = new Set(products.flatMap(product => [
     ...(product.scopes ?? []).map(scope => scope.courseId),
     ...(product.priorityCourseIds ?? []),
@@ -126,7 +127,7 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
   const newCourses = new Set(), interruptedCourses = new Map();
   const emit = (stage, runId, details) => log({ stage, runId, ...details });
 
-  async function templateMatches(ids, product, context, reader, maxAge = publishedTemplateCacheMs) {
+  async function templateMatches(audience,ids, product, context, reader, maxAge = publishedTemplateCacheMs) {
     const matches = [];
     for (const id of ids) {
       const cacheKey = reader.accountIndex + ':' + id;
@@ -161,6 +162,8 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
       const marker = memo.markers.get(product.name);
       if (marker?.errorCode) throw Object.assign(Error(marker.errorCode), {code:marker.errorCode});
       for (const code of marker?.codes ?? []) {
+        // A cached template can appear in courses belonging to different cohorts.
+        if(!audience.allows(product.name,context.courseId,code))continue;
         if (!product.accepts || product.accepts(code, context, marker.codes))
           matches.push({code,id,templateAccountIndex:memo.templateAccountIndex});
       }
@@ -183,23 +186,24 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
     });
   }
 
-  async function observeDrafts(course, reader, runId, result) {
+  async function observeDrafts(audience,course,reader,runId,result) {
     let complete=true;
-    const permitted = scheduleObservers.filter(product => product.includes(course.courseId));
+    const permitted = scheduleObservers.filter(product => product.includes(audience,course.courseId));
     if (!permitted.length) return;
     for await (const observed of reader.inventory.draftSchedules(course.courseId)) {
-      const candidates = permitted.filter(product => product.includes(course.courseId, observed.courseWorkId));
+      const candidates = permitted.filter(product => product.includes(audience,course.courseId, observed.courseWorkId));
       if (!candidates.length) continue;
       try {
         let supported = false;
         if (observed.scheduledAt !== null) {
           for (const product of candidates) {
-            if ((await templateMatches(observed.templateIds, product, observed, reader, draftTemplateCacheMs)).some(match => !match.errorCode)) {
+            if ((await templateMatches(audience,observed.templateIds, product, observed, reader, draftTemplateCacheMs)).some(match => !match.errorCode)) {
               supported = true;
               break;
             }
           }
         }
+        await audience.revalidate(course.courseId);
         if (supported) await classroomSchedules.capture(observed);
         else await classroomSchedules.clearIfObserved(observed);
       } catch (error) {
@@ -211,10 +215,10 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
     return complete;
   }
 
-  async function observeCourseSchedules(course, runId, result,timing) {
+  async function observeCourseSchedules(audience,course, runId, result,timing) {
     for (const [index, reader] of course.readers.entries()) {
       try {
-        const observed=await observeDrafts(course, reader, runId, result);
+        const observed=await observeDrafts(audience,course,reader,runId,result);
         if(observed)timing?.sawDraft(course.courseId);
         return null;
       } catch (error) {
@@ -227,8 +231,9 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
     return null;
   }
 
-  async function sweepDrafts(courses, runId, result, recordRateLimit, lane) {
-    const eligible = courses.filter(course => scheduleObservers.some(product => product.includes(course.courseId)));
+  async function sweepDrafts(audience,courses, runId, result, recordRateLimit, lane) {
+    const eligible = courses.filter(course => !lane?.blocked.has(course.courseId)&&
+      scheduleObservers.some(product => product.includes(audience,course.courseId)));
     const anchor = eligible.findIndex(course => course.courseId === lastScheduleCourseId) + 1;
     const rotation=eligible.slice(anchor).concat(eligible.slice(0,anchor));
     const selected=lane?.timing?lane.timing.drafts(rotation,maxScheduleCourses,lane.tracked):rotation.slice(0,maxScheduleCourses);
@@ -237,7 +242,7 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
     for (let start = 0; start < selected.length && clock() - began < draftPassBudgetMs; start += draftConcurrentCourses) {
       const batch = selected.slice(start, start + draftConcurrentCourses);
       const outcomes=await Promise.all(batch.map(course=>withReason({requestReason:'draft',priority:false},
-        ()=>observeCourseSchedules(course,runId,result,lane?.timing))));
+        ()=>observeCourseSchedules(audience,course,runId,result,lane?.timing))));
       visited += batch.length;
       // Let the next slot visit the rest of the inventory even if one course is repeatedly limited.
       lastScheduleCourseId = batch.at(-1).courseId;
@@ -257,7 +262,18 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
     const readers=createReaders();
     const result = { status: 'done', courses: 0, assignments: 0, created: 0, verified: 0, pending: 0, deferred: 0, readOnly };
     const failures = [];
-    const lane=await activation?.begin({runId});
+    // Decide the routing per invocation, before any Classroom reads, retries
+    // or checkpoint changes. Never fall back to a stale or teacher-wide list.
+    let audience;
+    try {
+      audience=await readScope(products.map(p=>p.name));
+    } catch(error) {
+      emit('automatic_classroom_scope',runId,{status:'unavailable',errorCode:automaticCtaErrorCode(error)});
+      throw error;
+    }
+    for(const failure of audience.unavailable)
+      emit('automatic_classroom_scope',runId,{...failure,status:'unavailable'});
+    const lane=audience.snapshot67===null?null:await activation?.begin({runId});
     if(lane) {
       const s=lane.state;
       lastCourseId=s.lastCourseId; lastScheduleCourseId=s.lastScheduleCourseId;
@@ -275,7 +291,7 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
       const receipt = automaticCtaFailureDetail({stage, ...details});
       if (receipt) failures.push(receipt);
     };
-    const managed = new Map();
+    const managed = new Map(),catalog=new Set(),duplicates=new Set(),conflicts=new Set();
     const recordRateLimit = error => {
       if (scopedQuota(error)) {
         result.quotaDeferred = (result.quotaDeferred ?? 0) + 1;
@@ -288,7 +304,9 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
     };
     const stored = new Map(), postponed = new Map();
     if (quotaRetry) {
-      for (const item of await quotaRetry.due()) {
+      const retryIds=audience.courseIds?.filter(id=>products.some(p=>p.includes(audience,id)));
+      for (const item of await quotaRetry.due(retryIds)) {
+        if(!products.some(p=>p.includes(audience,item.courseId,item.courseWorkId)))continue;
         if (!stored.has(item.courseId)) stored.set(item.courseId, item);
       }
     }
@@ -313,10 +331,16 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
       try {
         const observed = [];
         for await (const course of reader.inventory.managedCourses()) {
-          if (products.some(product => product.includes(course.courseId))) observed.push(course);
+          observed.push(course);
         }
         // Commit an account's inventory only after completing all of its pages.
         for (const course of observed) {
+          const id=course.courseId;
+          catalog.add(id);
+          const classification=audience.classify(course);
+          if(classification==='unapproved_duplicate')duplicates.add(id);
+          if(classification==='conflict')conflicts.add(id);
+          if(classification!=='approved'||!products.some(p=>p.includes(audience,id)))continue;
           const entry = managed.get(course.courseId);
           if (entry) entry.readers.push(reader);
           else managed.set(course.courseId, { ...course, readers: [reader] });
@@ -328,6 +352,14 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
         if (throttled(error) && recordRateLimit(error)) break;
       }
     }
+    // An ID reported with different names by the two teachers is not safe.
+    for(const id of conflicts)managed.delete(id);
+    const missing=audience.courseIds?.filter(id=>!managed.has(id)&&products.some(p=>p.includes(audience,id)))??[];
+    const inventoryComplete=result.status==='done'&&!conflicts.size&&!missing.length;
+    if(!inventoryComplete||audience.unavailable.length)result.status='partial';
+    emit('automatic_classroom_scope',runId,{status:result.status,
+      catalogCourses:catalog.size,eligibleCourses:managed.size,cohort67:audience.count67,cohort56:audience.count56,
+      missingCourses:missing.length,conflictingCourses:conflicts.size,unapprovedDuplicates:duplicates.size});
     if (result.status === 'done') {
       if (knownCourses) {
         for (const courseId of managed.keys()) {
@@ -344,17 +376,15 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
         if (!managed.has(courseId)) latestCoursework.delete(courseId);
       }
       knownCourses = new Set(managed.keys());
-      for (const { courseId, courseWorkId } of stored.values()) {
-        if (!managed.has(courseId)) await settle(courseId, courseWorkId);
-      }
+      // A missing course is not evidence that an old retry was completed.
     }
     const courses = [...(result.rateLimited ? [] : managed.values())].sort((a, b) => a.courseId.localeCompare(b.courseId));
     if(lane&&!result.rateLimited)await withReason({requestReason:'discovery',priority:true},
-      ()=>lane.prepare(managed,result.status==='done',recordRateLimit));
+      ()=>lane.prepare(managed,inventoryComplete,recordRateLimit,audience.snapshot67));
     // A due assignment can use the existing draft observation window. Always join both
     // operations before releasing the scheduler lock, even after a dependency failure.
     const sweep=maxScheduleCourses&&courses.length&&scheduleObservers.length&&!result.rateLimited?
-      sweepDrafts(courses,runId,result,recordRateLimit,lane).catch(error=>{
+      sweepDrafts(audience,courses,runId,result,recordRateLimit,lane).catch(error=>{
         result.status='partial';
         emit('automatic_classroom_schedule_pass',runId,{errorCode:automaticCtaErrorCode(error)});
         if(throttled(error))recordRateLimit(error);
@@ -379,7 +409,7 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
         typeof classroomSchedules.recentlyReleasedCourses === 'function') {
       try {
         const due = (await classroomSchedules.recentlyReleasedCourses(clock()))
-          .filter(courseId => managed.has(courseId) && scheduleObservers.some(product => product.includes(courseId)));
+          .filter(courseId => managed.has(courseId) && scheduleObservers.some(product => product.includes(audience,courseId)));
         const previous = due.indexOf(lastPriorityScheduleCourseId);
         const next = due[(previous + 1) % due.length];
         dueCourse = managed.get(next);
@@ -398,7 +428,7 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
       ? rotation.find(course => course !== retry)
       : undefined;
     const resume = retry ? (ordinary ? [ordinary, retry] : [retry]) : [];
-    const urgent=lane?.priority.slice(0,Math.max(1,priorityLimit))??[];
+    const urgent=lane?.priority.filter(c=>c&&managed.get(c.courseId)===c).slice(0,Math.max(1,priorityLimit))??[];
     const selectedCourses = [...new Set([...resume, ...urgent, ...priority, ...rotation])].slice(0, maxCourses);
     // Preserve the regular cursor and visit a regular course even after a burst.
     if(urgent.length&&maxCourses>1){
@@ -406,6 +436,7 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
       if(normal)selectedCourses.unshift(...selectedCourses.splice(selectedCourses.indexOf(normal),1));
     }
     scan: for (const course of result.rateLimited ? [] : selectedCourses) {
+      if(managed.get(course.courseId)!==course)continue;
       if(lane?.timing?.includes(course.courseId)&&lane.tracked.has(course.courseId)&&!lane.cache.has(course.courseId))continue;
       if(lane?.blocked.has(course.courseId)){
         result.status='partial';
@@ -429,7 +460,7 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
           if(cached&&lane?.timing?.includes(course.courseId)&&cached.reader!==reader)continue;
           const inventory=cached?.reader===reader?cached.items:reader.inventory.copyAssignments(course.courseId);
           for await (const item of inventory) {
-            if (products.some(product => product.includes(course.courseId,item.courseworkId))) all.push(item);
+            if (products.some(product => product.includes(audience,course.courseId,item.courseworkId))) all.push(item);
           }
           const resumeIndex = all.findIndex(item => item.courseworkId === interruptedAssignment);
           if (storedAssignment === null || (storedAssignment && resumeIndex < 0)) {
@@ -465,7 +496,7 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
           selectedReader = reader;
           if (!maxScheduleCourses && classroomSchedules) {
             try {
-              await observeDrafts(course, reader, runId, result);
+              await observeDrafts(audience,course,reader,runId,result);
             } catch (error) {
               reportScheduleError(course, reader, runId, result, error);
               if (throttled(error) && await postpone(error, course.courseId, interruptedAssignment)) break scan;
@@ -491,7 +522,7 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
         const scope = { courseId, courseWorkId: courseworkId };
         let native,unavailable;
         const visit=lane?.visit(item);
-        const included=products.filter(adapter=>adapter.includes(courseId,courseworkId));
+        const included=products.filter(adapter=>adapter.includes(audience,courseId,courseworkId));
         const order=visit?.expedited?visit.order(included):included;
         for (const product of order) {
           if(visit?.expedited&&clock()-started>47_000){visit.wake(0,'CTA_SCAN_BUDGET');break;}
@@ -504,7 +535,7 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
           let matches;
           try {
             if(unavailable)break;
-            matches = await templateMatches(templateIds,product,item,selectedReader);
+            matches = await templateMatches(audience,templateIds,product,item,selectedReader);
           } catch (error) {
             result.status = 'partial';
             const step = /^CTA_TEMPLATE_HTTP_[45]\d\d$/.test(automaticCtaErrorCode(error)) ? 'read_template' : 'match_source';
@@ -523,8 +554,12 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
               if (match.errorCode) throw Object.assign(Error(match.errorCode), {code:match.errorCode});
               result.assignments++;
               const target=visit?.enabled&&!readOnly?visit.row(product.name,match.code):null;
-              const register=()=>product.registerAssignment({...scope,sourceVersion,readOnly,
-                assignmentCode:match.code,templateDocumentId:match.id,course,readClassroom,accountIndex});
+              const checkScope=()=>audience.revalidate(courseId);
+              const register=async()=>{
+                await checkScope();
+                return product.registerAssignment({...scope,sourceVersion,readOnly,
+                  assignmentCode:match.code,templateDocumentId:match.id,course,readClassroom,accountIndex});
+              };
               const receipt = target?await activation.register(target,register):await register();
               if (receipt?.ok !== true || !['registered', 'eligible'].includes(receipt.status)
                 || typeof receipt.className !== 'string' || !receipt.className || (readOnly && receipt.created)) {
@@ -532,6 +567,7 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
               }
               if (receipt.created) result.created++;
               assignmentStep = 'discover_copies';
+              if(!native)await checkScope();
               const age=clock()-Date.parse(sourceVersion);
               const urgentCopy=visit?.expedited&&(!lane.work.get(courseId+'/'+courseworkId)?.attempted||
                 !!lane.work.get(courseId+'/'+courseworkId)?.changedAt||age<60*60_000);
@@ -565,10 +601,13 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
                   const event={doc_id:documentId,classroom_course_id:courseId,coursework_id:courseworkId,
                     submission_id:classroom.submissionId,student_id:classroom.studentId,class_name:receipt.className};
                   const details={readClassroom,accountIndex,templateDocumentId:match.id};
-                  const task=()=>copyAction.call(product,event,match.code,receipt,details);
+                  const task=async()=>{
+                    if(!target)await checkScope();
+                    return copyAction.call(product,event,match.code,receipt,details);
+                  };
                   const observation=target&&visit?.observed?.(target,source);
                   const proof=await withReason({...info,requestReason:'proof',priority:true},()=>
-                    target?activation.execute({row:target,source,product,receipt,event,details,task}):task());
+                    target?activation.execute({row:target,source,product,receipt,event,details,task,checkScope}):task());
                   const permitted = readOnly ? ['eligible', 'review'] : ['pending', 'verified'];
                   if (proof?.documentId !== documentId || !permitted.includes(proof.status)) {
                     throw Object.assign(Error('CTA_DOC_RECEIPT_UNVERIFIED'), { code: 'CTA_DOC_RECEIPT_UNVERIFIED' });

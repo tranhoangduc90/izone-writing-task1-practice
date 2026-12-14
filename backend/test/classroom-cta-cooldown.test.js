@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { PGlite } from '@electric-sql/pglite';
-import { createAutomaticClassroomCtaScan } from '../src/reading-listening67/classroom-cta-automatic.js';
+import { createAutomaticClassroomCtaScan } from '../test-support/classroom-inventory-fixture.js';
 import { createClassroomReadOnlyClient } from '../src/reading-listening67/classroom-cta-google.js';
 import { createK67NativeStore } from '../src/reading-listening67/classroom-cta-native-store.js';
 import { createK67CtaRuntime } from '../src/reading-listening67/classroom-cta-runtime.js';

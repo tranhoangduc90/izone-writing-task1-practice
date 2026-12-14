@@ -224,9 +224,12 @@ export function createCtaGoogleQuotaStore({ pool }) {
         ON CONFLICT(course_id,coursework_id) DO UPDATE SET next_at=greatest(deferred.next_at,EXCLUDED.next_at)`,
       [courseId, courseWorkId ?? '', new Date(until)]);
     },
-    async due() {
+    async due(courseIds=null) {
+      // Never let old/out-of-scope work exhaust the page of eligible retries.
+      if(courseIds!==null&&(!Array.isArray(courseIds)||!courseIds.every(id)))throw Error('CTA_GOOGLE_RETRY_TARGET_INVALID');
       const { rows } = await pool.query(`SELECT course_id,coursework_id FROM ${retry}
-        WHERE next_at<=clock_timestamp() ORDER BY next_at,course_id,coursework_id LIMIT 128`);
+        WHERE next_at<=clock_timestamp() AND ($1::text[] IS NULL OR course_id=ANY($1::text[]))
+        ORDER BY next_at,course_id,coursework_id LIMIT 128`,[courseIds]);
       return rows.map(row => ({ courseId: row.course_id, courseWorkId: row.coursework_id || null }));
     },
     async settle(courseId, courseWorkId) {

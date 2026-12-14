@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {createAutomaticClassroomCtaScan} from '../src/reading-listening67/classroom-cta-automatic.js';
+import {createAutomaticClassroomCtaScan} from '../test-support/classroom-inventory-fixture.js';
 
 const releaseAt = '2026-12-06T10:03:29.613Z';
 const sourceVersion = '2026-12-06T10:00:00.000Z';

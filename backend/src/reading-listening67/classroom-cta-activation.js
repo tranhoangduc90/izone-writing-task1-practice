@@ -228,9 +228,10 @@ export function updateActivationAlerts(state,rows,now,trace){
 }
 
 export function createCtaActivation({store,cadence,readClasses,getPortal,getMappings,docs,lockDocument,dispatchDocument,nativeStore,verifyCopy,autoEnroll=false,log=()=>{},clock=Date.now}) {
-  async function execute({row,source,product,receipt,event,details,task,document,locked=false}) {
+  async function execute({row,source,product,receipt,event,details,task,checkScope,document,locked=false}) {
     const key=activationKey(row,source);
     const action=async()=>{
+      await checkScope?.();
       // Refresh under the same document lock as the legacy worker. A prior process may have
       // finished after the inventory read, including when its HTTP acknowledgement was lost.
       const prior=(await store.sync(row,receipt,[source],false)).get(key);
@@ -238,7 +239,7 @@ export function createCtaActivation({store,cadence,readClasses,getPortal,getMapp
       if(!prior||(prior.status==='review'&&!recheck)||prior.status==='gone')failure(prior?.reason??'DOC_TARGET_CHANGED');
       if(prior.status==='running'&&prior.next>clock())failure('CTA_DOCUMENT_BUSY');
       if(['pending','waiting','unknown'].includes(prior.status)&&prior.next>clock())failure('CTA_PENDING');
-      let writing=false;
+      let writing=false,checkingScope=false;
       try {
         if(source.classroom.sourceVersion!==row.sourceVersion)failure('CTA_SOURCE_CHANGED');
         const current=dispatchDocument||!document?await docs.read(source.documentId):document;
@@ -266,6 +267,11 @@ export function createCtaActivation({store,cadence,readClasses,getPortal,getMapp
             proof=await product.readVerifiedCopy(event,row.assignmentCode,receipt,details);
           if(!proof)failure('CTA_UNKNOWN_REVIEW_REQUIRED');
         } else {
+          // Recheck after lock and Docs reads, before claiming a possible write.
+          // Loss of class scope is not an unknown write or a student conflict.
+          checkingScope=true;
+          await checkScope?.();
+          checkingScope=false;
           await store.claim(key,row,anchor.id);
           writing=true;
           proof=await task();
@@ -291,6 +297,7 @@ export function createCtaActivation({store,cadence,readClasses,getPortal,getMapp
           ...(proof.confirmationState?{confirmationState:proof.confirmationState}:{})});
         return proof;
       } catch(error) {
+        if(checkingScope)throw error;
         const outcome=activationOutcome(codeOf(error),{attempts:prior.attempts,writing,now:clock(),
           retryAt:error.retryAt??googleRetryAfterAt(error.retryAfter,clock())});
         if(['running','unknown','verified'].includes(prior.status)&&outcome.status!=='review'){
@@ -357,14 +364,16 @@ export function createCtaActivation({store,cadence,readClasses,getPortal,getMapp
         last:compact(delivered,1024),work:entries});
     };
     const trace=(stage,details)=>log({stage,runId,...details});
-    async function prepare(managed,complete,limited) {
+    async function prepare(managed,complete,limited,activeSnapshot) {
       const intended=new Set();
       const newlyApproved=new Set(state.approvalQueue??[]);
       let scopeVerified=false;
-      if(complete) {
+      // A complete ERP snapshot can still authorize the intersection with a
+      // fully paged teacher account when the second account is unavailable.
+      if(complete||activeSnapshot) {
         try {
-          const snapshot=readClasses?await readClasses():readK67PortalSnapshot(await getPortal(),clock());
-          const rows=readClasses?snapshot.mappings:await getMappings(snapshot.classes);
+          const snapshot=activeSnapshot??(readClasses?await readClasses():readK67PortalSnapshot(await getPortal(),clock()));
+          const rows=activeSnapshot||readClasses?snapshot.mappings:await getMappings(snapshot.classes);
           const empty=await emptyDuplicates(snapshot,rows,managed,trace);
           const mapped=activationCourses(snapshot,rows,managed,empty);
           for(const id of mapped.blocked)blocked.add(id);
@@ -387,18 +396,20 @@ export function createCtaActivation({store,cadence,readClasses,getPortal,getMapp
             }catch(error){blocked.add(item.courseId);trace('activation_scope',{...item,status:'waiting',reason:codeOf(error)});}
           }
           scopeVerified=true;
-          state.approvedCourses=[...intended];
-          state.waitingClasses=[...new Set([...mapped.missing.map(r=>r.erpClassId),
-            ...mapped.courses.filter(c=>blocked.has(c.courseId)).map(c=>c.erpClassId)])].slice(-256);
+          if(complete){
+            state.approvedCourses=[...intended];
+            state.waitingClasses=[...new Set([...mapped.missing.map(r=>r.erpClassId),
+              ...mapped.courses.filter(c=>blocked.has(c.courseId)).map(c=>c.erpClassId)])].slice(-256);
+          }
         }catch(error){
           trace('activation_scope',{status:'unavailable',reason:codeOf(error),next:clock()+minute});
         }
-        // A new managed course by itself cannot enter the expedited ERP lane.
-        // Classroom-only registration keeps its original, independent discovery path.
+        // Historical checkpoints must not enlarge the current ERP scope.
         delete state.added;
         delete state.courses;
       }
-      if(policy.mode==='pilot'&&managed.has(policy.pilot))intended.add(policy.pilot);
+      if(activeSnapshot&&!scopeVerified)for(const id of managed.keys())blocked.add(id);
+      if(!activeSnapshot&&policy.mode==='pilot'&&managed.has(policy.pilot))intended.add(policy.pilot);
       // The pilot only changes priority. Existing adapters, cutoffs and per-copy proof remain mandatory.
       const selected=[...intended].filter(id=>!blocked.has(id)&&(ok(policy,id)||policy.mode==='observe'));
       for(const id of selected)tracked.add(id);
@@ -407,7 +418,7 @@ export function createCtaActivation({store,cadence,readClasses,getPortal,getMapp
           // Losing scope must never bypass ownership checks via the ordinary lane.
           if(want(id)&&!scopeVerified)blocked.add(id);
         }
-        if(scopeVerified)for(const id of Object.keys(state.scanHeads))if(!intended.has(id))delete state.scanHeads[id];
+        if(complete&&scopeVerified)for(const id of Object.keys(state.scanHeads))if(!intended.has(id))delete state.scanHeads[id];
       }
       const start=selected.indexOf(state.headAnchor)+1;
       const mustInspect=new Set(newlyApproved);

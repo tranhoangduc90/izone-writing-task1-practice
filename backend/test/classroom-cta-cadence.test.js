@@ -4,6 +4,9 @@ import {createK67CtaRuntime} from '../src/reading-listening67/classroom-cta-runt
 import {createCtaCadence,createScheduleLedger,createInventoryMemo,classroomRequestInfo} from '../src/reading-listening67/classroom-cta-cadence.js';
 import {createCtaGoogleFetch} from '../src/reading-listening67/classroom-cta-google-quota.js';
 
+import {createCtaActivation} from '../src/reading-listening67/classroom-cta-activation.js';
+import {activationKey} from '../src/reading-listening67/classroom-cta-activation-store.js';
+
 const minute=60_000;
 test('rollout is a temporary scheduling filter, never an allow list and never authorizes a class',()=>{
   assert.equal(createCtaCadence('off'),null);
@@ -135,4 +138,94 @@ test('incremental Classroom guard uses exponential jitter and retains longer pro
     now+=delays[i]+100;
   }
   assert.ok(delays[0]>2000&&delays[1]>delays[0]&&delays[2]>=3_600_000);
+});
+
+async function targetFixture(){
+  const courseId='10001',courseworkId='112212',classCode='IC50001',erpClassId='1024';
+  let now=Date.UTC(2026,10,9),checkpoint={},reads=0;
+  const clock=()=>now;
+  const item={courseId,courseworkId,sourceVersion:new Date(now).toISOString()};
+  const record=[],log=[];
+  const store={
+    policy:()=>({mode:'live',limit:1}),load:()=>structuredClone(checkpoint),save:v=>{checkpoint=structuredClone(v);},
+    sync:(target,_receipt,sources)=>new Map(sources.map(x=>[activationKey(target,x),
+      {status:'verified',reason:null,next:clock()+360*minute}])),
+    record:(_target,result)=>record.push(result)
+  };
+  const room={courseId,classCode,erpClassId};
+  const managed=new Map([[courseId,{courseId,classroomName:classCode,readers:[{inventory:{
+    copyAssignments:async function*(){reads++;yield item;},copySignal:async()=>({digest:'1'.repeat(64),count:3})}}]}]]);
+  const activation=createCtaActivation({cadence:createCtaCadence('all'),store,clock,log:l=>log.push(l),
+    readClasses:async()=>({classes:[room],mappings:[{...room,status:'approved',approvedCourseReferences:1}]})});
+  const begin=async(minutes=0)=>{
+    now+=minutes*minute;
+    const lane=await activation.begin({runId:'test'});
+    await lane.prepare(managed,true,()=>{throw Error('quota');});
+    return lane;
+  };
+  const copies=[0,1,2].map(i=>({documentId:'document_for_test_'+i,submissionState:'CREATED',
+    classroom:{submissionId:'submission_for_test_'+i,studentId:'recipient_for_test_'+i}}));
+  async function visit(lane,adapter='reading_practice'){
+    const v=lane.visit(item);
+    const target=v.row(adapter,'practice');
+    const selected=await v.choose(target,{version:'1'},{copyInventory:{submissions:3,
+      waitingForDocs:0,attachedTemplateOnly:0},sources:copies,copySignal:'1'.repeat(64)},copies,1);
+    return {v,target,selected};
+  }
+  return {visit,begin,copies,record,item,now,key:courseId+'/'+courseworkId,log,checkpoint:()=>checkpoint,reads:()=>reads};
+}
+
+test('a submission change selects the exact link, across restart and partial batches, before a rotating probe',async()=>{
+  const f=await targetFixture();
+  const start=await f.begin();
+  const initial=await f.visit(start);
+  assert.deepEqual(initial.selected,[]);
+  await initial.v.end();
+  const [a,b,c]=f.copies;
+  b.submissionState='TURNED_IN';c.submissionState='RETURNED';
+  const lane=await f.begin(5);
+  lane.work.get(f.key).changedAt=f.now+5*minute;
+  const next=await f.visit(lane);
+  assert.deepEqual(next.selected,[b]);
+  // Interrupted before reading b. Do not consume the unfinished work.
+  await next.v.end();
+  const restart=await f.begin(1);
+  const resumed=await f.visit(restart);
+  assert.deepEqual(resumed.selected,[b]);
+  delete resumed.v.observed(resumed.target,b).check;
+  await resumed.v.end();
+  const final=await f.visit(await f.begin(1));
+  assert.deepEqual(final.selected,[c]);
+  assert.ok(!final.selected.includes(a));
+  delete final.v.observed(final.target,c).check;
+  await final.v.end();
+  const quiet=await f.visit(await f.begin(6));
+  assert.deepEqual(quiet.selected,[]);
+  assert.doesNotMatch(JSON.stringify(f.checkpoint()),/_for_test_/);
+  const changes=f.log.filter(l=>l.stage==='activation_observed'&&l.reason==='state');
+  assert.equal(changes.length,2);
+  assert.ok(changes.every(l=>l.workKey===classroomRequestInfo(new URL('https://classroom.googleapis.com/v1/courses/10001/courseWork/112212')).workKey));
+});
+
+test('existing Practice source stays visible and a stale safety timer cannot undo its retry',async()=>{
+  const f=await targetFixture();
+  const lane=await f.begin();
+  const visit=lane.visit(f.item);
+  lane.work.get(f.key).safetyAt=f.now;
+  await visit.error('reading_practice','practice',{code:'CLASSROOM_PRACTICE_EXISTING_SOURCE'});
+  await visit.end();
+  assert.equal(f.record.at(-1).reason,'CLASSROOM_PRACTICE_EXISTING_SOURCE');
+  assert.equal(f.record.at(-1).next,f.now+30*minute);
+  const early=await f.begin(4);
+  assert.equal(early.pending.get(f.key),f.now+30*minute);
+  assert.equal(early.priority.length,0);
+  assert.equal((await f.begin(26)).priority.length,1);
+});
+
+test('request attempts are reported separately without leaking retry metadata',async()=>{
+  const logs=[];
+  const get=createCtaGoogleFetch({identity:{account:'a',project:'p'},log:r=>logs.push(r),
+    quota:{admit:async()=>({})},fetcher:async()=>new Response('{}')});
+  for(const attempt of [0,1,2])await get('https://classroom.googleapis.com/v1/courses',{},attempt);
+  assert.deepEqual(logs.map(x=>x.retry),[0,1,2]);
 });

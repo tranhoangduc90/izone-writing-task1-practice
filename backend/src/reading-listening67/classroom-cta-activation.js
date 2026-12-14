@@ -1,6 +1,6 @@
 import {createHash} from 'node:crypto';
 import {readK67PortalSnapshot,selectK67ClassroomMappings} from './classroom-cta-scope.js';
-import {createScheduleLedger} from './classroom-cta-cadence.js';
+import {createScheduleLedger,workKeyTag} from './classroom-cta-cadence.js';
 import {activationKey,activationOutcome} from './classroom-cta-activation-store.js';
 import {pairedHomeworkCtaFragments} from './web-homework-docs.js';
 import {googleRetryAfterAt} from './classroom-cta-google.js';
@@ -286,6 +286,8 @@ export function createCtaActivation({store,cadence,readClasses,getPortal,getMapp
         }else await store.finish(key,row,{status:proof.status,position:anchor.id,reason,
           next:clock()+(proof.status==='pending'?2:awaiting?30:360)*minute});
         log({stage:'activation_copy',...row,targetHash:key,status:proof.status,reason,readbackOnly:!writing||proof.readbackOnly===true,
+          workKey:workKeyTag(row.courseId+'/'+row.courseWorkId),
+          ...(proof.status==='verified'?{verifiedAt:clock()}:{}),
           ...(proof.confirmationState?{confirmationState:proof.confirmationState}:{})});
         return proof;
       } catch(error) {
@@ -412,6 +414,7 @@ export function createCtaActivation({store,cadence,readClasses,getPortal,getMapp
       // Independent deadlines. A late submission does not change Coursework.updateTime.
       for(const [key,at] of pending){
         const memo=work.get(key),course=key.split('/')[0];
+        if(want(course)&&memo?.holdUntil>clock())continue;
         if(at<=clock()||memo?.copyPollAt<=clock()||memo?.safetyAt<=clock())mustInspect.add(course);
       }
       const head=loop(selected,start).filter(id=>!timing||mustInspect.has(id)||timing.headDue(id)).slice(0,18);
@@ -437,7 +440,7 @@ export function createCtaActivation({store,cadence,readClasses,getPortal,getMapp
               if(previous||seen.has(id)||recent||approved) {
                 next(key,clock());
                 trace('activation_detected',{courseId:id,courseWorkId:item.courseworkId,sourceVersion:item.sourceVersion,
-                  workKey:tag(key).slice(0,16),reason:approved?'approved':previous?'updated':'published',
+                  workKey:workKeyTag(key),reason:approved?'approved':previous?'updated':'published',
                   detectedAt:clock(),sourceAgeMs:Math.max(0,clock()-Date.parse(item.sourceVersion))});
               }
               work.set(key,{v:item.sourceVersion,at:clock()});
@@ -475,6 +478,7 @@ export function createCtaActivation({store,cadence,readClasses,getPortal,getMapp
         for(const [key,deadline] of pending) {
           const [courseId,courseWorkId]=key.split('/');
           const memo=work.get(key),current=cache.get(courseId);
+          if(want(courseId)&&memo?.holdUntil>clock())continue;
           if(want(courseId)&&current&&memo?.safetyAt<=clock()){
             next(key,clock());
             continue;
@@ -498,7 +502,7 @@ export function createCtaActivation({store,cadence,readClasses,getPortal,getMapp
               next(key,clock());
               memo.changedAt=clock();
               trace('activation_copy_set_changed',{courseId,courseWorkId,sourceVersion:memo.v,
-                workKey:tag(key).slice(0,16),reason:transition?'state':'membership_or_file',previousPoll:memo.polledAt});
+                workKey:workKeyTag(key),reason:transition?'state':'membership_or_file',previousPoll:memo.polledAt});
             }
             memo.copySignal=signature;
             memo.polledAt=clock();
@@ -538,7 +542,7 @@ export function createCtaActivation({store,cadence,readClasses,getPortal,getMapp
               // infer new historic assignments from the lesson number or class.
               if(!pending.has(key)){
                 memo.attempted=true;
-                next(key,clock());
+                next(key,Math.max(clock(),memo.holdUntil||0));
               }
               if(!Number.isFinite(memo.safetyAt)){
                 const phase=Number.parseInt(tag(key).slice(0,4),16)%29+1;
@@ -582,7 +586,8 @@ export function createCtaActivation({store,cadence,readClasses,getPortal,getMapp
       const incremental=want(item.courseId)&&tracked.has(item.courseId);
       const history=work.get(key);
       const safety=!!(incremental&&history?.safetyAt<=clock());
-      let delay=Infinity,matched=false,reason;
+      let delay=Infinity,matched=false,reason,failed=false;
+      const observations=new Map();
       const wake=(minutes,why)=>{if(minutes<delay){delay=minutes;reason=why;}};
       const row=(product,assignmentCode)=>({runId,courseId:item.courseId,courseWorkId:item.courseworkId,
         sourceVersion:item.sourceVersion,product,assignmentCode});
@@ -591,6 +596,9 @@ export function createCtaActivation({store,cadence,readClasses,getPortal,getMapp
         if(!enabled)return;
         const result=activationOutcome(codeOf(problem),{writing:false,now:clock(),
           retryAt:problem.retryAt??googleRetryAfterAt(problem.retryAfter,clock())});
+        failed=true;
+        if(incremental&&result.reason==='CLASSROOM_PRACTICE_EXISTING_SOURCE')
+          result.next=Math.max(result.next||0,clock()+30*minute);
         if(result.next)wake((result.next-clock())/minute,result.reason);
         else if(/_404$/.test(result.reason))wake(360,result.reason);
         await store.record(row(product,code??'template'),{reason:result.reason,next:result.next});
@@ -599,6 +607,34 @@ export function createCtaActivation({store,cadence,readClasses,getPortal,getMapp
         matched=true;
         const {submissions,waitingForDocs,attachedTemplateOnly}=native.copyInventory;
         const states=await store.sync(target,receipt,native.sources);
+        // The digest wakes the assignment. Use the exact document/recipient and
+        // code for the follow-up read. A timestamp here means first observation,
+        // never permission to write or proof the link is usable.
+        const changed=[];
+        if(incremental&&history){
+          const snapshots=history.copyStates??={};
+          const group=tag([target.product,target.assignmentCode]).slice(0,24);
+          const previous=snapshots[group]??{};
+          const current={};
+          for(const source of ordered){
+            const id=activationKey(target,source),status=states.get(id);
+            const signature=tag([id,source.submissionState??'']).slice(0,24);
+            const observed=previous[id];
+            const first=observed?.at??clock();
+            const transition=!!observed&&observed.sig!==signature;
+            const readNow=transition||observed?.check===true;
+            const entry=current[id]={sig:signature,at:first};
+            observations.set(id,entry);
+            if(!observed||transition)trace('activation_observed',{...target,targetHash:id,
+              workKey:workKeyTag(key),observedAt:clock(),previousPoll:history.polledAt,
+              reason:transition?'state':status.status==='verified'?'baseline':'inventory'});
+            if(readNow&&status.status==='verified'){
+              entry.check=true;
+              if(status.next>clock())changed.push(source);
+            }
+          }
+          snapshots[group]=current;
+        }
         for(const source of native.sources){
           const student=source.classroom?.studentId;
           if(!student)continue;
@@ -622,7 +658,8 @@ export function createCtaActivation({store,cadence,readClasses,getPortal,getMapp
         });
         // Sample existing proof read-only on a rotating basis. Unfinished and
         // newly created copies always go first. A failed read never triggers a rewrite.
-        if(safety||incremental&&history?.changedAt){
+        due.push(...changed);
+        if(safety&&!changed.length){
           const room=Math.max(0,policy.limit-due.length);
           const probes=ordered.filter(source=>{
             const t=states.get(activationKey(target,source));
@@ -649,6 +686,12 @@ export function createCtaActivation({store,cadence,readClasses,getPortal,getMapp
         delivered.set(item.courseId,clock());
         if(work.has(key))work.get(key).attempted=true;
         if(incremental&&history){
+          if(!matched&&failed){
+            // Do not let a past-due safety check bypass an assignment retry,
+            // a manual review or a provider Retry-After.
+            if(!Number.isFinite(delay))wake(30,'CTA_ASSIGNMENT_REVIEW');
+            history.holdUntil=clock()+delay*minute;
+          }else delete history.holdUntil;
           if(matched){
             if(!history.safetyAt||safety)history.safetyAt=(Math.floor(clock()/minute)+30)*minute;
             delete history.changedAt;
@@ -676,7 +719,10 @@ export function createCtaActivation({store,cadence,readClasses,getPortal,getMapp
           count:hashes.length,codeHashes:hashes,responsible:'product',next:clock()+5*minute});
         if(hashes.length)wake(5,'CTA_UNSUPPORTED_CODE');
       }
-      return {row,choose,end,wake,error,enabled,expedited,order,advance,markers};
+      function observed(target,source){
+        return observations.get(activationKey(target,source));
+      }
+      return {row,choose,end,wake,error,enabled,expedited,order,advance,markers,observed};
     }
     return {prepare,priority,cache,blocked,select,visit,state,persist,started:elapsed,mode:policy.mode,
       timing,tracked,work,pending};

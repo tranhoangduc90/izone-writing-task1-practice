@@ -59,7 +59,7 @@ export function createCtaGoogleFetch({ identity, quota, limits = {}, priority = 
   log = () => {}, fetcher = fetch, clock = Date.now, random = Math.random, fallbackWaitMs = 180_000,
   enforce = true, product, accountLabel, flow = () => 'unclassified', softPercent = 100, context = () => ({}) }) {
   const backoff = new Map();
-  return async (address, options = {}) => {
+  return async (address, options = {}, attempt = 0) => {
     const url = new URL(address);
     const method = (options.method ?? 'GET').toUpperCase();
     const { api, operation } = dimensions(url, method);
@@ -68,7 +68,7 @@ export function createCtaGoogleFetch({ identity, quota, limits = {}, priority = 
     const metadata = { stage: 'google', product: api === 'classroom' ? product ?? url.hostname : url.hostname, method, api, operation,
       ...(accountLabel ? { account: accountLabel } : {}), quotaProject: identity.project, quotaAccount: identity.account, flow: flow() };
     const classroom = api==='classroom';
-    if(classroom)Object.assign(metadata,classroomRequestInfo(url),context());
+    if(classroom)Object.assign(metadata,classroomRequestInfo(url),context(),{retry:Number.isSafeInteger(attempt)?attempt:0});
     const bucketLimits = limits[api]?.[operation] ?? {};
     const buckets = [
       { ...bucketLimits.project, key: projectScope },

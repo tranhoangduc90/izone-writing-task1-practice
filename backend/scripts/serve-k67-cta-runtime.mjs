@@ -89,7 +89,11 @@ const quotaMode = process.env.K67_CTA_GOOGLE_QUOTA_MODE ?? 'off';
 if (!['off', 'observe', 'guard'].includes(quotaMode)) throw Error('CTA_GOOGLE_QUOTA_MODE_INVALID');
 const quotaContext = new AsyncLocalStorage();
 const cadence=createCtaCadence(process.env.K67_CTA_CADENCE);
-if(cadence&&(!activationEnabled||quotaMode!=='guard'))throw Error('CTA_CADENCE_GUARD_REQUIRED');
+// Keep load shedding enabled during a schedule-only rollback.
+const guardMode=process.env.K67_CTA_CLASSROOM_GUARD??'auto';
+if(!['auto','on'].includes(guardMode))throw Error('CTA_CADENCE_GUARD_INVALID');
+const shedBackground=!!cadence||guardMode==='on';
+if(cadence&&!activationEnabled||shedBackground&&quotaMode!=='guard')throw Error('CTA_CADENCE_GUARD_REQUIRED');
 const withReason=(details,action)=>quotaContext.run({...quotaContext.getStore(),...details},action);
 const quotaStore = quotaMode === 'guard' ? createCtaGoogleQuotaStore({ pool }) : undefined;
 if (quotaStore) await quotaStore.ready();
@@ -108,10 +112,10 @@ const quotaTransport = (file, account, labels = {}) => quotaMode === 'off' ? tra
     docs:{read:{project:{limit:200},account:{limit:48}},write:{project:{limit:100},account:{limit:30}}},
     drive:{read:{project:{limit:240},account:{limit:120}}},
   }:undefined),
-  enforce: api=>!!quotaStore&&(quotaContext.getStore()?.automatic===true||!!cadence&&api==='classroom'),
+  enforce: api=>!!quotaStore&&(quotaContext.getStore()?.automatic===true||shedBackground&&api==='classroom'),
   flow: ()=>quotaContext.getStore()?.automatic===true?'automatic_cta':'other',
-  softPercent:cadence?70:100,
-  priority:({api,requestType})=>api==='classroom'&&!!cadence&&(
+  softPercent:shedBackground?70:100,
+  priority:({api,requestType})=>api==='classroom'&&shedBackground&&(
     ['classes','membership','permission'].includes(requestType)||quotaContext.getStore()?.priority===true||
     !quotaContext.getStore()?.automatic&&requestType!=='copies'),
   context:()=>{
@@ -354,7 +358,7 @@ if (config.enabled && config.manualPage?.enabled === true) {
 }
 const server = createK67CtaHttp({ runtime: activeRuntime, manualDocuments: config.enabled ? manualDocuments : undefined,
   manualPage, practiceVerifier, token: secret(config.operatorTokenFile), ready, log });
-server.listen(config.listenPort, config.listenHost, () => log({ stage: 'runtime', mode: config.enabled ? 'active' : 'standby', quotaMode, cadence:cadence?.mode??'off' }));
+server.listen(config.listenPort, config.listenHost, () => log({ stage: 'runtime', mode: config.enabled ? 'active' : 'standby', quotaMode, shedBackground, cadence:cadence?.mode??'off' }));
 const stop = config.enabled ? startK67CtaLoops({ runtime, workSignal, log }) : async () => {};
 let closing = false;
 async function shutdown() {

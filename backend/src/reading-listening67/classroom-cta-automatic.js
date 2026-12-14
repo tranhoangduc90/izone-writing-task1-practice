@@ -560,12 +560,14 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
                     submission_id:classroom.submissionId,student_id:classroom.studentId,class_name:receipt.className};
                   const details={readClassroom,accountIndex,templateDocumentId:match.id};
                   const task=()=>copyAction.call(product,event,match.code,receipt,details);
+                  const observation=target&&visit?.observed?.(target,source);
                   const proof=await withReason({...info,requestReason:'proof',priority:true},()=>
                     target?activation.execute({row:target,source,product,receipt,event,details,task}):task());
                   const permitted = readOnly ? ['eligible', 'review'] : ['pending', 'verified'];
                   if (proof?.documentId !== documentId || !permitted.includes(proof.status)) {
                     throw Object.assign(Error('CTA_DOC_RECEIPT_UNVERIFIED'), { code: 'CTA_DOC_RECEIPT_UNVERIFIED' });
                   }
+                  if(observation&&proof.status==='verified')delete observation.check;
                   result[proof.status] = (result[proof.status] ?? 0) + 1;
                   if (proof.status === 'review') result.status = 'partial';
                   const linkStatus = readOnly && proof.linkStatus;

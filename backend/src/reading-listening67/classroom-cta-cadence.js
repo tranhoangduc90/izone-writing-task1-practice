@@ -35,6 +35,7 @@ export function createInventoryMemo(reader){
   return {get,reset:()=>seen.clear()};
 }
 
+export const workKeyTag=key=>hash(key).slice(0,16);
 export function classroomRequestInfo(url){
   const parts=url.pathname.split('/').filter(Boolean);
   const index=parts.indexOf('courses');
@@ -46,7 +47,7 @@ export function classroomRequestInfo(url){
     parts.includes('teachers')||parts.includes('students')?'membership':'course';
   return {requestType,page:url.searchParams.has('pageToken')?'continuation':'first',
     ...(index>=0&&id?{classKey:hash(id).slice(0,16)}:{}),
-    ...(index>=0&&work&&parts[index+2]==='courseWork'?{workKey:hash(id+'/'+work).slice(0,16)}:{})};
+    ...(index>=0&&work&&parts[index+2]==='courseWork'?{workKey:workKeyTag(id+'/'+work)}:{})};
 }
 
 // Persist only completed reads. A missed slot remains due after a restart.

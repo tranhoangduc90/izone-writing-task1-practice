@@ -1,0 +1,12 @@
+[Unit]
+Description=Check committed changes for Writing timed practice releases
+ConditionPathExists=/opt/izone-q51-k67-release-sync/changes.enabled
+
+[Timer]
+OnCalendar=*-*-* *:00/4:44
+RandomizedDelaySec=4
+AccuracySec=1s
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -1,6 +1,7 @@
 """Open missing releases in the isolated Q51 database for verified active K67 classes."""
 
 import argparse
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -30,7 +31,7 @@ def run(command, data=None):
     return subprocess.check_output(command, input=data, encoding="utf-8", timeout=30).strip()
 
 
-def sync(apply):
+def sync(apply, expected_scope=None):
     scope = json.loads(run([
         "docker", "exec", "-i", "mapping-postgres", "sh", "-ec",
         'exec psql -XqAt -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d mapping_db',
@@ -41,6 +42,11 @@ def sync(apply):
         or not re.fullmatch(r"IC[0-9]+", row["class_code"]) for row in classes
     ):
         raise ValueError("Q51_K67_ROSTER_INVALID_OR_STALE")
+
+    pairs = sorted((row['class_code'], row['class_id']) for row in classes)
+    encoded = json.dumps(pairs, separators=(',', ':')).encode()
+    if expected_scope is not None and hashlib.sha256(encoded).hexdigest() != expected_scope:
+        raise ValueError('Q51_SCOPE_CHANGED')
 
     for container in ("izone-q51-practice-api-1", "izone-q51-practice-grader-1"):
         run(["docker", "exec", container, "sh", "-ec",
@@ -61,4 +67,6 @@ def sync(apply):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--apply", action="store_true")
-    sync(parser.parse_args().apply)
+    parser.add_argument("--expected-scope")
+    args = parser.parse_args()
+    sync(args.apply, args.expected_scope)

@@ -1,0 +1,16 @@
+[Unit]
+Description=Apply changes to Writing timed practice releases
+Requires=docker.service
+After=docker.service
+ConditionPathExists=/opt/izone-q51-k67-release-sync/changes.enabled
+StartLimitIntervalSec=214
+StartLimitBurst=2
+
+[Service]
+Type=oneshot
+ExecCondition=/bin/sh -c 'test "$(/usr/bin/systemctl show -p ActiveState --value izone-q51-k67-term-releases.timer)" = inactive && test "$(/usr/bin/systemctl show -p ActiveState --value izone-q51-k67-term-releases.service)" = inactive'
+ExecStart=/usr/bin/python3 -B /opt/izone-q51-k67-release-sync/k67_scope_changes.py q51 --apply
+TimeoutStartSec=140
+Restart=on-failure
+RestartSec=19
+UMask=0077

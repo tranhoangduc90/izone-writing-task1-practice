@@ -5,6 +5,10 @@ import { createSpeakingCtaInventoryAdapter } from '../src/reading-listening67/cl
 import { createNativeHomeworkCtaAdapter } from '../src/reading-listening67/classroom-cta-native-homework.js';
 import { createClassroomFastFoodScan,createFastFoodCtaAdapter } from '../src/reading-listening67/classroom-cta-fast-food.js';
 
+import { createWritingHomeworkCatalog, writingHomeworkRollout } from '../src/reading-listening67/classroom-cta-writing-homework.js';
+import { activationKey } from '../src/reading-listening67/classroom-cta-activation-store.js';
+import { writingHomeworkCatalog } from '../src/reading-listening67/classroom-cta-adapters.js';
+
 const courseId = '100', courseWorkId = '200';
 const template = 'fixture_fast_food_template_long';
 const copy = 'fixture_fast_food_personal_copy';
@@ -582,4 +586,97 @@ test('registered Homework CTA codes accept a different Classroom template ID', a
     });
     assert.equal(result.code,lesson.code);
   }
+});
+
+const ordinary='hw-writing-67-handout-lesson-9';
+const writingRules={readOnly:false,scopes:[],writeAllScopes:true,assignmentCodes:[ordinary]};
+const fastRules={readOnly:false,scopes:[],writeAllScopes:true};
+const catalog=(submit,rollout='all',options={})=>createWritingHomeworkCatalog({
+  submit,homework:writingRules,fastFood:fastRules,rollout,...options,
+});
+
+test('one Writing catalog, one lock namespace per target, no ambiguity at the rollout boundary',async()=>{
+  const f=fixture();
+  const v=catalog(f.submit);
+  assert.equal(v.name,'writing_homework');
+  const old=createFastFoodCtaAdapter({submit:f.submit,readOnly:false});
+  const current=v.policies.filter(p=>p.accepts(code));
+  assert.equal(current.length,1);
+  assert.equal(v.policies.filter(p=>p.accepts(ordinary)).length,1);
+  const source={documentId:copy,classroom:{studentId:'300',submissionId:'301'}};
+  const lock=product=>activationKey({courseId,courseWorkId,product,assignmentCode:code},source);
+  assert.equal(lock(current[0].name),lock(old.name));
+  assert.equal(writingHomeworkCatalog[code].namespace,old.name);
+  assert.throws(()=>createAutomaticClassroomCtaScan({...f,adapters:[v,old]}),/SCOPE_INVALID/);
+  assert.throws(()=>catalog(f.submit,'all',{homework:{...writingRules,assignmentCodes:[code]}}),/CONFIGURATION_INVALID/);
+  assert.throws(()=>catalog(f.submit,'all',{fastFood:{readOnly:false,scopes:[]}}),/CONFIGURATION_INVALID/);
+  for(const invalid of ['','group:100','pilot:0','off','once'])assert.throws(()=>catalog(f.submit,invalid),/ROLLOUT_INVALID/);
+  for(let i=100;i<=600;i++)if(writingHomeworkRollout('group:25')(String(i)))
+    assert.ok(writingHomeworkRollout('group:50')(String(i)));
+  assert.equal(current[0].findCode({body:{content:[{paragraph:{elements:[{textRun:{content:'Lesson 3'}}]}}]}}),null);
+  const ambiguous={body:{content:[{paragraph:{elements:[{textRun:{content:'prefix '+code}}]}}]}};
+  assert.throws(()=>current[0].findCode(ambiguous),/AMBIGUOUS/);
+  await assert.rejects(current[0].registerAssignment({courseId,courseWorkId,assignmentCode:ordinary}),/CODE_OUT_OF_SCOPE/);
+  assert.equal(f.calls.length,0);
+});
+
+test('selected Fast Food registers and confirms only through the pinned Writing contract',async()=>{
+  const f=fixture(),calls=[],logs=[];
+  const submit=async input=>{
+    calls.push(input);
+    if(input.operation==='register_writing'){
+      assert.deepEqual(input,{operation:'register_writing',courseId,courseWorkId,sourceVersion,
+        readOnly:false,assignmentCode:code,templateDocumentId:template});
+      return {ok:true,assignmentId:'fast',status:'registered',className,contentVersion:4,created:calls.length===1};
+    }
+    assert.equal(input.operation,'register_writing_copy');
+    assert.equal(input.assignmentId,'fast');
+    assert.equal(input.assignmentCode,code);
+    assert.equal(input.contentVersion,4);
+    assert.equal(input.event.doc_id,copy);
+    return {ok:true,status:'verified',documentId:copy,registrations:[{assignmentCode:code,status:'verified'}]};
+  };
+  const grouped=catalog(submit,'pilot:'+courseId,{homework:{...writingRules,excludedCourseIds:[courseId]}});
+  const scan=createAutomaticClassroomCtaScan({...f,log:e=>logs.push(e),adapters:[grouped]});
+  assert.equal((await scan({runId:'first'})).created,1);
+  f.makeCopy();
+  assert.equal((await scan({runId:'later'})).verified,1);
+  assert.deepEqual(calls.map(x=>x.operation),['register_writing','register_writing','register_writing_copy']);
+  assert.equal(logs.filter(e=>e.stage==='automatic_classroom_copy'&&e.productFamily==='writing_homework'&&
+    e.assignmentCode===code&&e.status==='verified').length,1);
+  const prior=await createAutomaticClassroomCtaScan({...f,adapters:[catalog(f.submit,'pilot:101')]})({runId:'legacy'});
+  assert.equal(prior.verified,1);
+  assert.equal(f.calls[0].operation,'register_fast_food');
+  assert.equal(f.calls[1].operation,undefined);
+});
+
+test('no old write after a lost acknowledgement, separate fences and read-only checks on both protocols',async()=>{
+  for(const rollout of ['legacy','all']){
+    const f=fixture(),calls=[];
+    f.makeCopy();
+    const submit=async input=>{
+      calls.push(input);
+      if(input.operation==='register_writing'){
+        assert.ok(input.readOnly);
+        return {ok:true,assignmentId:'assignment',status:'registered',contentVersion:1,className,created:false};
+      }
+      return f.submit(input);
+    };
+    const before=catalog(submit,rollout,{fastFood:{...fastRules,writeNotBefore:'2026-12-06T00:00:00.000Z'}});
+    assert.equal((await createAutomaticClassroomCtaScan({...f,adapters:[before]})({runId:'older'})).eligible,1);
+    assert.deepEqual(calls.map(x=>x.operation),[rollout==='legacy'?'register_fast_food':'register_writing','inspect_writing_copy']);
+    const excluded=catalog(submit,rollout,{fastFood:{...fastRules,excludedCourseIds:[courseId]}});
+    await createAutomaticClassroomCtaScan({...f,adapters:[excluded]})({runId:'excluded'});
+    assert.equal(calls.length,2);
+  }
+  const f=fixture(),calls=[];
+  f.makeCopy();
+  const input=catalog(async request=>{
+    calls.push(request.operation);
+    if(request.operation==='register_writing')return {ok:true,assignmentId:'assignment',status:'registered',contentVersion:1,className};
+    throw Object.assign(Error('transport'),{code:'GOOGLE_NETWORK_UNCERTAIN'});
+  });
+  const result=await createAutomaticClassroomCtaScan({...f,adapters:[input]})({runId:'interrupted'});
+  assert.equal(result.status,'partial');
+  assert.deepEqual(calls,['register_writing','register_writing_copy']);
 });

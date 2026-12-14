@@ -96,7 +96,7 @@ export function createClassroomReadOnlyClient({ file, account, verifyFallbackSco
       onRequest();
       const response = await fetcher('https://classroom.googleapis.com/v1/' + path + '?' + new URLSearchParams(params), {
         method: 'GET', headers: grant.headers, signal: AbortSignal.timeout(15_000),
-      });
+      }, attempt);
       if (response.ok) return response.json();
       const now = Date.now();
       const retryDelay = (googleRetryAfterAt(response.headers.get('Retry-After'), now) ?? now) - now;

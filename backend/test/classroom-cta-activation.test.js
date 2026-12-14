@@ -1,4 +1,5 @@
 import {test} from 'node:test';
+import {createCtaCadence} from '../src/reading-listening67/classroom-cta-cadence.js';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
@@ -55,7 +56,8 @@ function doc(id,links={}) {
   return {documentId:id,revisionId:'fixture-rev',tabs:['LISTENING','READING','SPEAKING'].map(s=>lesson(id,s,links[s]))};
 }
 
-test('PostgreSQL journal, two clocks, lost ACK, delayed copies and three simultaneous 20-learner classes',async t=>{
+for(const rollout of ['off','all'])test('PostgreSQL journal, two clocks, lost ACK, delayed copies and three simultaneous 20-learner classes '+rollout,async t=>{
+  const cadence=createCtaCadence(rollout);
   const db=new PGlite();
   t.after(()=>db.close());
   await db.exec('CREATE ROLE reading_listening67_api; CREATE SCHEMA reading_listening67;');
@@ -120,6 +122,13 @@ test('PostgreSQL journal, two clocks, lost ACK, delayed copies and three simulta
         throw Object.assign(Error('lost ack'),{code:'CTA_NATIVE_HTTP_UNAVAILABLE'});
       return {ok:true,status:'verified',documentId:id,assignmentCode:marker,entryUrl:link};
     },
+    async verifyCopy(event,key,version){
+      assert.equal(skill,'SPEAKING');
+      assert.equal(version,'v1');
+      assert.equal(key,marker);
+      assert.equal(links.get(event.doc_id)?.[skill],entrance(event.doc_id,skill,marker));
+      return {ok:true,status:'verified',documentId:event.doc_id,assignmentCode:key,version};
+    },
     async readVerified(event,key,receipt,url){
       assert.equal(url,entrance(event.doc_id,skill,marker));
       return {ok:true,status:'verified',documentId:event.doc_id,assignmentCode:key,entryUrl:url};
@@ -127,13 +136,13 @@ test('PostgreSQL journal, two clocks, lost ACK, delayed copies and three simulta
   });
   const adapters=[adapter('reading_homework','READING',reading),adapter('listening_homework','LISTENING',code),
     adapter('speaking_homework','SPEAKING',spoken)];
-  const services={getPortal:async()=>portal(started?rooms:[],now),getMappings:async()=>mapped?rooms.map(approved):[],
+  const services={cadence,getPortal:async()=>portal(started?rooms:[],now),getMappings:async()=>mapped?rooms.map(approved):[],
     autoEnroll:true,nativeStore:{ownership:async row=>enrolled.has(row.courseId)?1:null,
       enrollScope:async row=>{enrolled.add(row.courseId);return {status:'enrolled',epoch:1};}},
     store,clock,docs,lockDocument:acquire(writerLocks),dispatchDocument:acquire(coordinators),log:q=>logs.push(q)};
   const restart=()=>{
     generation++;
-    return createAutomaticClassroomCtaScan({get,docs,adapters,clock,activation:createCtaActivation(services),
+    return createAutomaticClassroomCtaScan({get,docs,adapters,clock,cadence,activation:createCtaActivation(services),
       maxCourses:6,maxAssignments:1,maxCopies:1,log:q=>logs.push(q)});
   };
   let scan=restart();
@@ -183,7 +192,8 @@ test('PostgreSQL journal, two clocks, lost ACK, delayed copies and three simulta
   assert.equal(links.size,61);
   scan=restart();
   for(let i=0;i<4;i++)await tick();
-  assert.deepEqual(await counts(),[{status:'verified',n:183}]);
+  assert.deepEqual(await counts(),[{status:'verified',n:183}],
+    JSON.stringify((await db.query('SELECT product,reason,count(*)::int n FROM reading_listening67.cta_activation_target WHERE reason IS NOT NULL GROUP BY 1,2')).rows));
   assert.equal([...writes.values()].reduce((v,n)=>v+n,0),183);
   assert.equal(registrations.size,9);
   assert.doesNotMatch(JSON.stringify(await store.load()),/doc_fixture|studentId|entryUrl/);

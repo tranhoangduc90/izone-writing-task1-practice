@@ -105,4 +105,32 @@ test('project and account windows, foreground reserve, and pending coursework pe
   assert.deepEqual(await two.due(), [{ courseId: '1001', courseWorkId: '51001' }]);
   await two.settle('1001', '51001');
   assert.deepEqual(await one.due(), []);
+  const reg=async (identity,foreground=false)=>{
+    const {apiScope,projectScope,accountScope}=ctaGoogleScopes({...identity,api:'classroom',operation:'read'});
+    return two.admit({scopes:[apiScope,projectScope,accountScope],foreground,softPercent:70,buckets:[
+      {key:projectScope,limit:450},{key:accountScope,limit:330}]});
+  };
+  async function fill(scope,n){
+    await db.query(`UPDATE reading_listening67.cta_google_quota_state
+      SET requests_ms=array_fill(floor(extract(epoch FROM clock_timestamp())*1000)::bigint,ARRAY[$2::int]),
+          background_ms='{}' WHERE scope_key=$1`,[scope,n]);
+  }
+  const keys=ctaGoogleScopes({...primary,api:'classroom',operation:'read'});
+  await reg(primary);
+  await fill(keys.accountScope,230);
+  assert.equal((await reg(primary)).outcome,undefined);
+  const byUser=await reg(primary);
+  assert.equal(byUser.scope,'account');
+  assert.equal(byUser.outcome,'background_limit');
+  assert.equal((await reg(primary,true)).outcome,undefined);
+  assert.equal((await reg(secondary)).outcome,undefined);
+  await fill(keys.projectScope,314);
+  assert.equal((await reg(secondary)).outcome,undefined);
+  const byProject=await reg(secondary);
+  assert.equal(byProject.scope,'project');
+  assert.equal(byProject.budgetPct,70);
+  assert.equal((await reg(secondary,true)).outcome,undefined);
+  await fill(keys.projectScope,450);
+  assert.equal((await reg(secondary,true)).outcome,'internal_limit');
+
 });

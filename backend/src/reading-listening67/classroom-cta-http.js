@@ -138,7 +138,7 @@ export function startK67CtaLoops({ runtime, workSignal = createK67CtaWorkSignal(
       else if (worked === 'unknown' || worked === 'busy') await sleep(1_000);
     }
   }
-  const tasks = [ticker(() => runtime.tick(), legacyCtaPeriod, 'schedule'), writer()];
+  const tasks = [ticker(() => runtime.tick(), runtime.schedulePeriod ?? legacyCtaPeriod, 'schedule'), writer()];
   if (runtime.tickAutomatic)
     tasks.push(ticker(() => runtime.tickAutomatic(), automaticCtaPeriod, 'automatic_classroom_schedule'));
   return async () => {

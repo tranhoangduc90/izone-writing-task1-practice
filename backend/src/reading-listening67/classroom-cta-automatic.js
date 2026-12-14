@@ -1,3 +1,4 @@
+import { createInventoryMemo } from './classroom-cta-cadence.js';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 
@@ -92,7 +93,8 @@ function productScope(adapter) {
 
 export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallbackDocs, adapters,
   maxCourses = 12, maxAssignments = 12, maxCopies = 4, maxScheduleCourses = 0,
-  log = () => {}, clock = Date.now, classroomSchedules, quotaRetry, activation }) {
+  log = () => {}, clock = Date.now, classroomSchedules, quotaRetry, activation, cadence,
+  withReason=(_details,action)=>action() }) {
   if ((fallbackGet !== undefined && typeof fallbackGet !== 'function') ||
       (fallbackDocs !== undefined && (typeof fallbackGet !== 'function' || typeof fallbackDocs?.read !== 'function')) ||
       ![maxCourses, maxAssignments, maxCopies].every(limit => Number.isSafeInteger(limit) && limit > 0) ||
@@ -107,11 +109,11 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
   ]));
   const readOnly = products.every(product => product.readOnly);
   const scheduleObservers = products.filter(product => product.observesSchedules);
-  const readers = [get, fallbackGet].filter(Boolean).map((accountGet, accountIndex) => ({
-    accountIndex,readClassroom:accountGet,docs:accountIndex === 1 && fallbackDocs ? fallbackDocs : docs,
-    inventory: createClassroomCtaInventory({ get: accountGet }),
-    discover: createClassroomCtaDiscovery({ get: accountGet }),
-  }));
+  const createReaders=()=>[get,fallbackGet].filter(Boolean).map((accountGet,accountIndex)=>{
+    const read=cadence?createInventoryMemo(accountGet).get:accountGet;
+    return {accountIndex,readClassroom:accountGet,docs:accountIndex===1&&fallbackDocs?fallbackDocs:docs,
+      inventory:createClassroomCtaInventory({get:read}),discover:createClassroomCtaDiscovery({get:read})};
+  });
   const offset = new Map(), latestCoursework = new Map(), templates = new Map(), copyOffsets = new Map();
   let lastCourseId, lastScheduleCourseId, lastPriorityScheduleCourseId;
   let knownCourses;
@@ -177,6 +179,7 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
   }
 
   async function observeDrafts(course, reader, runId, result) {
+    let complete=true;
     const permitted = scheduleObservers.filter(product => product.includes(course.courseId));
     if (!permitted.length) return;
     for await (const observed of reader.inventory.draftSchedules(course.courseId)) {
@@ -196,15 +199,18 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
         else await classroomSchedules.clearIfObserved(observed);
       } catch (error) {
         if (throttled(error)) throw error;
+        complete=false;
         reportScheduleError(course, reader, runId, result, error, observed.courseWorkId);
       }
     }
+    return complete;
   }
 
-  async function observeCourseSchedules(course, runId, result) {
+  async function observeCourseSchedules(course, runId, result,timing) {
     for (const [index, reader] of course.readers.entries()) {
       try {
-        await observeDrafts(course, reader, runId, result);
+        const observed=await observeDrafts(course, reader, runId, result);
+        if(observed)timing?.sawDraft(course.courseId);
         return null;
       } catch (error) {
         if (['CTA_CLASSROOM_GET_403', 'CTA_CLASSROOM_GET_404'].includes(automaticCtaErrorCode(error)) &&
@@ -216,20 +222,22 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
     return null;
   }
 
-  async function sweepDrafts(courses, runId, result, recordRateLimit) {
+  async function sweepDrafts(courses, runId, result, recordRateLimit, lane) {
     const eligible = courses.filter(course => scheduleObservers.some(product => product.includes(course.courseId)));
     const anchor = eligible.findIndex(course => course.courseId === lastScheduleCourseId) + 1;
-    const selected = eligible.slice(anchor).concat(eligible.slice(0, anchor)).slice(0, maxScheduleCourses);
+    const rotation=eligible.slice(anchor).concat(eligible.slice(0,anchor));
+    const selected=lane?.timing?lane.timing.drafts(rotation,maxScheduleCourses,lane.tracked):rotation.slice(0,maxScheduleCourses);
     const began = clock();
     let visited = 0;
     for (let start = 0; start < selected.length && clock() - began < draftPassBudgetMs; start += draftConcurrentCourses) {
       const batch = selected.slice(start, start + draftConcurrentCourses);
-      const outcomes = await Promise.all(batch.map(course => observeCourseSchedules(course, runId, result)));
+      const outcomes=await Promise.all(batch.map(course=>withReason({requestReason:'draft',priority:false},
+        ()=>observeCourseSchedules(course,runId,result,lane?.timing))));
       visited += batch.length;
       // Let the next slot visit the rest of the inventory even if one course is repeatedly limited.
       lastScheduleCourseId = batch.at(-1).courseId;
       const limited = outcomes.filter(Boolean);
-      const stop = limited.map(recordRateLimit).some(Boolean);
+      const stop = limited.map(recordRateLimit).some(Boolean)||!!(lane?.timing&&limited.length);
       if (stop) break;
     }
     emit('automatic_classroom_schedule_pass', runId, {
@@ -240,6 +248,8 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
 
   return async ({ runId }) => {
     const started = clock();
+    // Per call, never share mutable inventory across two clocks or two users.
+    const readers=createReaders();
     const result = { status: 'done', courses: 0, assignments: 0, created: 0, verified: 0, pending: 0, deferred: 0, readOnly };
     const failures = [];
     const lane=await activation?.begin({runId});
@@ -334,11 +344,12 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
       }
     }
     const courses = [...(result.rateLimited ? [] : managed.values())].sort((a, b) => a.courseId.localeCompare(b.courseId));
-    if(lane&&!result.rateLimited)await lane.prepare(managed,result.status==='done',recordRateLimit);
+    if(lane&&!result.rateLimited)await withReason({requestReason:'discovery',priority:true},
+      ()=>lane.prepare(managed,result.status==='done',recordRateLimit));
     // A due assignment can use the existing draft observation window. Always join both
     // operations before releasing the scheduler lock, even after a dependency failure.
     const sweep=maxScheduleCourses&&courses.length&&scheduleObservers.length&&!result.rateLimited?
-      sweepDrafts(courses,runId,result,recordRateLimit).catch(error=>{
+      sweepDrafts(courses,runId,result,recordRateLimit,lane).catch(error=>{
         result.status='partial';
         emit('automatic_classroom_schedule_pass',runId,{errorCode:automaticCtaErrorCode(error)});
         if(throttled(error))recordRateLimit(error);
@@ -346,7 +357,13 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
     if(!lane?.priority.length)await sweep;
     try {
     const anchor = courses.findIndex(course => course.courseId === lastCourseId) + 1;
-    const rotation = courses.slice(anchor).concat(courses.slice(0, anchor));
+    const rotation = courses.slice(anchor).concat(courses.slice(0, anchor)).filter(course=>{
+      const id=course.courseId;
+      if(!lane?.timing?.includes(id)||!lane.tracked.has(id))return true;
+      // A tracked class is only processed from a completely enumerated head.
+      // Due assignments also appear in lane.priority, independent of rotation.
+      return lane.cache.has(id);
+    });
     // Give scoped pilots a bounded share and keep capacity for ordinary discovery.
     const priorityLimit = Math.floor(maxCourses / 2);
     const scoped = rotation.filter(course => scopedCourses.has(course.courseId))
@@ -384,12 +401,13 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
       if(normal)selectedCourses.unshift(...selectedCourses.splice(selectedCourses.indexOf(normal),1));
     }
     scan: for (const course of result.rateLimited ? [] : selectedCourses) {
+      if(lane?.timing?.includes(course.courseId)&&lane.tracked.has(course.courseId)&&!lane.cache.has(course.courseId))continue;
       if(lane?.blocked.has(course.courseId)){
         result.status='partial';
         emit('activation_scope',runId,{courseId:course.courseId,status:'review',reason:'CTA_SCOPE_CONFLICT'});
         continue;
       }
-      if(lane&&clock()-started>51_000)break;
+      if(lane&&clock()-started>51_000){result.partialReason='time_budget';break;}
       if (course === dueCourse) lastPriorityScheduleCourseId = course.courseId;
       lastVisitWasRetry = course === retry;
       const storedAssignment = stored.get(course.courseId)?.courseWorkId;
@@ -403,6 +421,7 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
         try {
           const all = [];
           const cached=lane?.cache.get(course.courseId);
+          if(cached&&lane?.timing?.includes(course.courseId)&&cached.reader!==reader)continue;
           const inventory=cached?.reader===reader?cached.items:reader.inventory.copyAssignments(course.courseId);
           for await (const item of inventory) {
             if (products.some(product => product.includes(course.courseId,item.courseworkId))) all.push(item);
@@ -429,6 +448,15 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
             promoted=accelerated;
             work=[accelerated,...work.filter(w=>w!==accelerated).slice(0,maxAssignments-1)];
           }
+          if(lane?.timing?.includes(course.courseId)&&lane.tracked.has(course.courseId)&&resumeIndex<0){
+            // Only new/changed, due or unvisited work can trigger deep reads.
+            // A quiet assignment uses its own lightweight copy and hourly checks.
+            work=work.filter(item=>{
+              const key=course.courseId+'/'+item.courseworkId;
+              const memo=lane.work.get(key),at=lane.pending.get(key);
+              return item===accelerated||at<=clock()||(!at&&(!memo?.visitedAt||clock()-memo.visitedAt>=60*60_000));
+            });
+          }
           selectedReader = reader;
           if (!maxScheduleCourses && classroomSchedules) {
             try {
@@ -451,6 +479,7 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
         }
       }
       if (!work) continue;
+      if(!work.length&&Number.isSafeInteger(assignmentCursor))offset.set(course.courseId,assignmentCursor+1);
       const { discover, readClassroom, accountIndex } = selectedReader;
       for (const item of work) {
         const { courseId, courseworkId, sourceVersion, templateIds } = item;
@@ -497,8 +526,13 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
               }
               if (receipt.created) result.created++;
               assignmentStep = 'discover_copies';
-              native ||= await discover({ ...scope, shared: true, trackCopies:visit?.enabled===true, classroomName: course.classroomName,
-                classCode: course.classroomName, templateIds });
+              const age=clock()-Date.parse(sourceVersion);
+              const urgentCopy=visit?.expedited&&(!lane.work.get(courseId+'/'+courseworkId)?.attempted||
+                !!lane.work.get(courseId+'/'+courseworkId)?.changedAt||age<60*60_000);
+              const info={requestReason:urgentCopy?'new_or_changed':'recheck',priority:!!urgentCopy,
+                ageGroup:age<60*60_000?'hour':age<24*60*60_000?'day':'old'};
+              native ||= await withReason(info,()=>discover({ ...scope, shared: true, trackCopies:visit?.enabled===true,
+                trackState:lane?.timing?.includes(courseId),classroomName:course.classroomName,classCode:course.classroomName,templateIds }));
               const { submissions, waitingForDocs, attachedTemplateOnly } = native.copyInventory;
               if (!countedInventory) {
                 result.waitingForDocs = (result.waitingForDocs ?? 0) + waitingForDocs;
@@ -526,11 +560,14 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
                     submission_id:classroom.submissionId,student_id:classroom.studentId,class_name:receipt.className};
                   const details={readClassroom,accountIndex,templateDocumentId:match.id};
                   const task=()=>copyAction.call(product,event,match.code,receipt,details);
-                  const proof=target?await activation.execute({row:target,source,product,receipt,event,details,task}):await task();
+                  const observation=target&&visit?.observed?.(target,source);
+                  const proof=await withReason({...info,requestReason:'proof',priority:true},()=>
+                    target?activation.execute({row:target,source,product,receipt,event,details,task}):task());
                   const permitted = readOnly ? ['eligible', 'review'] : ['pending', 'verified'];
                   if (proof?.documentId !== documentId || !permitted.includes(proof.status)) {
                     throw Object.assign(Error('CTA_DOC_RECEIPT_UNVERIFIED'), { code: 'CTA_DOC_RECEIPT_UNVERIFIED' });
                   }
+                  if(observation&&proof.status==='verified')delete observation.check;
                   result[proof.status] = (result[proof.status] ?? 0) + 1;
                   if (proof.status === 'review') result.status = 'partial';
                   const linkStatus = readOnly && proof.linkStatus;
@@ -595,6 +632,13 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
       if(sweep)await sweep;
     }
     if(lane) {
+      if(lane.timing){
+        const queued=[...lane.pending].filter(([key,at])=>lane.tracked.has(key.split('/')[0])&&at<=clock());
+        result.cadence=lane.timing.mode;
+        result.backlog=queued.length;
+        result.dueOldestMs=queued.length?Math.max(...queued.map(([,at])=>clock()-at)):0;
+        result.partialReason??=result.quotaDeferred?'quota':failures[0]?.errorCode??(result.status==='partial'?'inventory':'');
+      }
       Object.assign(lane.state,{lastCourseId,lastScheduleCourseId,lastPriorityScheduleCourseId,
         offset:[...offset].slice(-1024),latest:[...latestCoursework].slice(-1024),copies:[...copyOffsets].slice(-2048)});
       await lane.persist();

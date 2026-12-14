@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { classroomRequestInfo } from './classroom-cta-cadence.js';
 import { googleRetryAfterAt } from './classroom-cta-google.js';
 
 const windowMs = 60_000;
@@ -56,8 +57,9 @@ function waitError(code, retryAt, providerStatus) {
 // With no limits supplied, only a previously recorded Google cooldown can defer a request.
 export function createCtaGoogleFetch({ identity, quota, limits = {}, priority = () => false,
   log = () => {}, fetcher = fetch, clock = Date.now, random = Math.random, fallbackWaitMs = 180_000,
-  enforce = true, product, accountLabel, flow = () => 'unclassified' }) {
-  return async (address, options = {}) => {
+  enforce = true, product, accountLabel, flow = () => 'unclassified', softPercent = 100, context = () => ({}) }) {
+  const backoff = new Map();
+  return async (address, options = {}, attempt = 0) => {
     const url = new URL(address);
     const method = (options.method ?? 'GET').toUpperCase();
     const { api, operation } = dimensions(url, method);
@@ -65,18 +67,23 @@ export function createCtaGoogleFetch({ identity, quota, limits = {}, priority = 
     const { apiScope, projectScope, accountScope } = ctaGoogleScopes(group);
     const metadata = { stage: 'google', product: api === 'classroom' ? product ?? url.hostname : url.hostname, method, api, operation,
       ...(accountLabel ? { account: accountLabel } : {}), quotaProject: identity.project, quotaAccount: identity.account, flow: flow() };
+    const classroom = api==='classroom';
+    if(classroom)Object.assign(metadata,classroomRequestInfo(url),context(),{retry:Number.isSafeInteger(attempt)?attempt:0});
     const bucketLimits = limits[api]?.[operation] ?? {};
     const buckets = [
       { ...bucketLimits.project, key: projectScope },
       { ...(bucketLimits.accounts?.[identity.account] ?? bucketLimits.account), key: accountScope },
     ].filter(item => item.limit !== undefined);
-    const guarded = typeof enforce === 'function' ? enforce() : enforce;
+    const guarded = typeof enforce === 'function' ? enforce(api) : enforce;
     const admitted = guarded
-      ? await quota.admit({ scopes: [apiScope, projectScope, accountScope], buckets, foreground: priority() })
+      ? await quota.admit({ scopes: [apiScope, projectScope, accountScope], buckets, foreground: priority(metadata),
+        ...(classroom && softPercent<100 ? {softPercent} : {}) })
       : {};
+    if(admitted.budgetPct!==undefined)metadata.budgetPct=admitted.budgetPct;
     if (admitted.retryAt) {
-      log({ ...metadata, quotaOutcome: admitted.outcome });
-      throw waitError('CTA_GOOGLE_QUOTA_DEFERRED', admitted.retryAt);
+      log({ ...metadata, quotaOutcome: admitted.outcome, ...(admitted.scope?{quotaScope:admitted.scope}:{}) });
+      const jitter=admitted.outcome==='background_limit'?Math.ceil(5000*random()):0;
+      throw waitError('CTA_GOOGLE_QUOTA_DEFERRED', admitted.retryAt+jitter);
     }
     const startedAt = clock();
     const elapsed = () => Math.max(0, clock() - startedAt);
@@ -95,8 +102,18 @@ export function createCtaGoogleFetch({ identity, quota, limits = {}, priority = 
     if (response.status === 429 || provider.explicit) {
       const key = provider.byAccount ? accountScope : provider.byOperation ? projectScope : apiScope;
       const now = clock();
-      const until = googleRetryAfterAt(response.headers.get('Retry-After'), now)
-        ?? (now + fallbackWaitMs + Math.floor(random() * 5_000));
+      const retry = googleRetryAfterAt(response.headers.get('Retry-After'), now);
+      let until;
+      if(classroom && softPercent<100){
+        // Parallel replies in one burst share a step. The database retains the
+        // longest pause on restart. Never shorten a provider Retry-After.
+        const previous=backoff.get(key);
+        const step=!previous || now-previous.until>30*windowMs?0:
+          now<previous.until?previous.step:Math.min(previous.step+1,5);
+        const delay=Math.min(15*windowMs,fallbackWaitMs*2**step);
+        until=Math.max(retry||0,now+delay+Math.floor(random()*Math.min(delay/5,30_000)));
+        backoff.set(key,{step,until});
+      }else until=retry??(now + fallbackWaitMs + Math.floor(random() * 5_000));
       const code = api === 'docs' ? 'DOC_HTTP_429'
         : api === 'classroom' ? 'CTA_CLASSROOM_GET_429' : 'CTA_TEMPLATE_HTTP_429';
       log({ ...metadata, quotaOutcome: 'google_quota', providerStatus: response.status, elapsedMs,
@@ -125,7 +142,8 @@ export function createCtaGoogleQuotaStore({ pool }) {
     return retryAt ? { retryAt, outcome: 'cooling_down' } : {};
   }
 
-  async function admit({ scopes, buckets = [], foreground = false }) {
+  async function admit({ scopes, buckets = [], foreground = false, softPercent=100 }) {
+    if(!Number.isInteger(softPercent)||softPercent<1||softPercent>100)throw Error('CTA_GOOGLE_QUOTA_POLICY_INVALID');
     if (!buckets.length) return cooldown(pool.query.bind(pool), scopes);
     if (buckets.some(({ limit, reserved = 0 }) =>
       !Number.isSafeInteger(limit) || limit < 1 || limit > 10_000 ||
@@ -159,12 +177,19 @@ export function createCtaGoogleQuotaStore({ pool }) {
         const backgroundLimit = limit - reserved;
         const backgroundWait = foreground || background.length < backgroundLimit
           ? 0 : background[background.length - backgroundLimit] + windowMs;
-        return { key, requests, background, waitUntil: Math.max(limitWait, backgroundWait) };
+        // Both foreground and background count towards the soft threshold.
+        const softLimit=Math.ceil(limit*softPercent/100);
+        const shed=foreground||requests.length<softLimit?0:requests[requests.length-softLimit]+windowMs;
+        return {key,requests,background,limit,shed,waitUntil:Math.max(limitWait,backgroundWait,shed)};
       });
       const waitUntil = Math.max(...prepared.map(item => item.waitUntil));
+      const peak=Math.max(...prepared.map(item=>item.requests.length*100/item.limit));
+      const usage=softPercent<100?{budgetPct:Math.floor(peak)}:{};
       if (waitUntil > now) {
         await client.query('ROLLBACK');
-        return { retryAt: waitUntil, outcome: 'internal_limit' };
+        const limited=prepared.findIndex(item=>item.waitUntil===waitUntil);
+        return {retryAt:waitUntil,outcome:softPercent<100&&prepared[limited].shed===waitUntil?'background_limit':'internal_limit',
+          ...usage,...(softPercent<100?{scope:limited===0?'project':'account'}:{})};
       }
       for (const { key, requests, background } of prepared) {
         requests.push(now);
@@ -173,7 +198,7 @@ export function createCtaGoogleQuotaStore({ pool }) {
           [key, requests, background]);
       }
       await client.query('COMMIT');
-      return {};
+      return usage;
     } catch (error) {
       await client.query('ROLLBACK');
       throw error;

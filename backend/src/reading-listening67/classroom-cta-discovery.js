@@ -124,17 +124,18 @@ export function createClassroomCtaInventory({ get, maxPages = 100 }) {
     }
   }
 
-  async function copySignal(courseId,courseWorkId) {
+  async function copySignal(courseId,courseWorkId,withStatus=false) {
     requireSource(numericId(courseId)&&numericId(courseWorkId),'CLASSROOM_SCOPE_INVALID');
     const path='courses/'+courseId+'/courseWork/'+courseWorkId+'/studentSubmissions';
-    const members=[],seen=new Set();
+    const members=[],states=[],seen=new Set();
     for await(const row of pages(get,maxPages,path,'studentSubmissions',{fields:submissionFields})){
       requireSource(row?.courseId===courseId&&row.courseWorkId===courseWorkId&&
         typeof row.id==='string'&&row.id&&typeof row.userId==='string'&&row.userId,'CLASSROOM_SUBMISSION_IDENTITY');
       requireSource(!seen.has(row.id),'CLASSROOM_SUBMISSION_DUPLICATE');
       seen.add(row.id);members.push(copyMember(row));
+      if(withStatus)states.push(JSON.stringify([row.id,row.state??'']));
     }
-    return {digest:copyDigest(members),count:members.length};
+    return {digest:copyDigest(members),count:members.length,...(withStatus?{statusDigest:copyDigest(states)}:{})};
   }
   return { managedCourses, copyAssignments, draftSchedules, copySignal };
 }
@@ -145,7 +146,7 @@ export function createClassroomCtaDiscovery({ get, maxPages = 100 }) {
   requireSource(typeof get === 'function' && Number.isSafeInteger(maxPages) && maxPages > 0,
     'CLASSROOM_READER_CONFIGURATION_INVALID');
 
-  return async ({ courseId, classCode, classroomName, shared, speaking = [], courseWorkId, templateIds, trackCopies=false }) => {
+  return async ({ courseId, classCode, classroomName, shared, speaking = [], courseWorkId, templateIds, trackCopies=false, trackState=false }) => {
     requireSource(numericId(courseId) && typeof shared === 'boolean'
       && typeof classCode === 'string' && classCode.length > 0
       && (!courseWorkId || numericId(courseWorkId)), 'CLASSROOM_SCOPE_INVALID');
@@ -161,6 +162,7 @@ export function createClassroomCtaDiscovery({ get, maxPages = 100 }) {
     const templates = new Set(templateIds);
     const seenSubmissions = new Set();
     const members=trackCopies&&templateIds?[]:null;
+    const states=members&&trackState?[]:null;
     const counts = { courseworkPages: 0, courseworkReads: 0, submissionPages: 0 };
 
     for (const scope of speaking) {
@@ -243,6 +245,7 @@ export function createClassroomCtaDiscovery({ get, maxPages = 100 }) {
             requireSource(!seenSubmissions.has(row.id), 'CLASSROOM_SUBMISSION_DUPLICATE');
             seenSubmissions.add(row.id);
             if(members)members.push(copyMember(row));
+            if(states)states.push(JSON.stringify([row.id,row.state??'']));
             copyInventory.submissions++;
             if (!personalDocs) {
               if (attachedTemplate) copyInventory.attachedTemplateOnly++;
@@ -270,6 +273,6 @@ export function createClassroomCtaDiscovery({ get, maxPages = 100 }) {
       }
     }
     return { courseId, sources: [...sources.values()], speaking: speakingResults, counts, ...(copyInventory ? { copyInventory } : {}),
-      ...(members?{copySignal:copyDigest(members)}:{}) };
+      ...(members?{copySignal:copyDigest(members)}:{}),...(states?{statusDigest:copyDigest(states)}:{}) };
   };
 }

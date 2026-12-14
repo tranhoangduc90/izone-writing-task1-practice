@@ -692,7 +692,10 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
         result.cadence=lane.timing.mode;
         result.backlog=queued.length;
         result.dueOldestMs=queued.length?Math.max(...queued.map(([,at])=>clock()-at)):0;
-        result.partialReason??=result.quotaDeferred?'quota':failures[0]?.errorCode??(result.status==='partial'?'inventory':'');
+        // The persisted failure detail stores a sanitized code, not the raw error field.
+        const copyReason=result.writingLinks?.conflict?'link_conflict':result.review?'copy_review':undefined;
+        result.partialReason??=result.quotaDeferred?'quota':
+          failures[0]?.code??copyReason??(result.status==='partial'?'inventory':'');
       }
       Object.assign(lane.state,{lastCourseId,lastScheduleCourseId,lastPriorityScheduleCourseId,
         offset:[...offset].slice(-1024),latest:[...latestCoursework].slice(-1024),copies:[...copyOffsets].slice(-2048)});

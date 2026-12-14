@@ -134,6 +134,42 @@ function fixture({readScope=provider(),names=['reading_practice'],codes=[marker]
   return {calls,logs,assignments,copies,drafts,run:()=>run({runId:'fixture'})};
 }
 
+function diagnosticLane(){
+  return {begin:async()=>({state:{},priority:[],tracked:new Set(),pending:new Map(),cache:new Map(),
+    blocked:new Set(),timing:{includes:()=>false,drafts:()=>[]},prepare(){},visit(){},select(){},persist(){}})};
+}
+
+test('scan summary agrees with the sanitized per-copy failure and never logs raw messages',async()=>{
+  for(const [code,expected] of [['DOC_CODE_MISMATCH','DOC_CODE_MISMATCH'],['bad input','CTA_AUTOMATIC_UNKNOWN']]){
+    const f=fixture({activation:diagnosticLane(),settings:{async registerCopy(){
+      throw Object.assign(Error('private-message'),{code});
+    }}});
+    const result=await f.run();
+    assert.equal(result.status,'partial');
+    assert.equal(result.failureDetails[0].code,expected);
+    assert.equal(result.partialReason,expected);
+    assert.equal(f.logs.find(x=>x.stage==='automatic_classroom_scan').partialReason,expected);
+    assert.equal(JSON.stringify(f.logs).includes('private-message'),false);
+  }
+});
+
+test('timed scan separates assignment failure, copy review, quota deferral and clean completion',async()=>{
+  const fail=(extra={})=>{throw Object.assign(Error('hidden'),{code:'CTA_SOURCE_CHANGED',...extra});};
+  for(const [expected,settings] of [
+    ['CTA_SOURCE_CHANGED',{registerAssignment:async()=>fail()}],
+    ['copy_review',{readOnly:true,inspectCopy:async e=>({documentId:e.doc_id,status:'review'})}],
+    ['link_conflict',{readOnly:true,inspectCopy:async e=>({documentId:e.doc_id,status:'eligible',linkStatus:'conflict'})}],
+    ['quota',{registerCopy:async()=>fail({scopedGoogleQuota:true})}],
+    ['',{}],
+  ]){
+    const f=fixture({activation:diagnosticLane(),settings});
+    const result=await f.run();
+    assert.equal(result.status,expected?'partial':'done');
+    assert.equal(result.partialReason,expected);
+    assert.equal(f.logs.find(x=>x.stage==='automatic_classroom_scan').partialReason,expected);
+  }
+});
+
 test('no source means no Google call, checkpoint mutation or retry consumption',async()=>{
   let touches=0;
   const touch=()=>{touches++;};

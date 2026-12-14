@@ -403,7 +403,7 @@ test('Speaking and native homework inspect personal Docs of historical Coursewor
     const version='a'.repeat(64);
     f.makeCopy();
     const boundary={readOnly:false,writeAllScopes:true,writeNotBefore:'2026-12-05T06:00:00.001Z'};
-    const request=async(path,input)=>{
+    const request=async(path,input,query,options)=>{
       calls.push({path,input});
       if(name==='speaking_homework') {
         assert.equal(input.checkOnly,true);
@@ -412,6 +412,12 @@ test('Speaking and native homework inspect personal Docs of historical Coursewor
             sourceVersion,version,className,created:false,status:'eligible'}};
         assert.ok(path.endsWith('/copy/check'));
         return {ok:true,result:{documentId:copy,assignmentCode,version,tabId:'t.0',revisionId:'copy-revision',status:'eligible'}};
+      }
+      if(path.endsWith('/entry')){
+        assert.equal(input,undefined);
+        assert.equal(query.documentId,copy);
+        assert.equal(options.sendCredential,false);
+        return {ok:true,entry:{documentId:copy,assignmentCode,version,classroomHomework:true}};
       }
       assert.equal(input.check_only,true);
       if(path.endsWith('/classroom-assignment'))
@@ -423,6 +429,17 @@ test('Speaking and native homework inspect personal Docs of historical Coursewor
     const adapter=name==='speaking_homework'?createSpeakingCtaInventoryAdapter({...boundary,request}):
       createNativeHomeworkCtaAdapter({name,request,settings:{...boundary,lessons:[lesson]}});
     const docs={async read(id) {
+      if(id===copy){
+        assert.notEqual(name,'speaking_homework');
+        const reading=name==='reading_homework';
+        const page=reading?'reading-skills67/butterflies-britain-tfng/':'listening-homework/horton-castle.html';
+        const url='https://tranhoangduc90.github.io/izone-ai-team-pages/'+page+'?server=1&mode=student&assignmentCode='+
+          assignmentCode+'&documentId='+copy+'&contentVersion='+version+'&classroomHomework=1';
+        const label='NHẤN VÀO ĐÂY ĐỂ LUYỆN TẬP '+(reading?'READING':'LISTENING')+'\n';
+        const p=(startIndex,content,textStyle)=>({startIndex,paragraph:{elements:[{startIndex,textRun:{content,textStyle}}]}});
+        return {documentId:id,revisionId:'copy-revision',tabs:[{tabProperties:{tabId:'t.0'},documentTab:{body:{
+          content:[p(1,label,{link:{url}}),p(1+label.length,assignmentCode+'\n',{})]}}}]};
+      }
       const doc=await f.docs.read(id);
       doc.body.content[0].paragraph.elements[0].textRun.content=assignmentCode+'\n';
       if(name==='listening_homework')doc.body.content.push({
@@ -435,7 +452,11 @@ test('Speaking and native homework inspect personal Docs of historical Coursewor
     assert.equal(result.status,'done',name+': '+JSON.stringify(calls));
     assert.equal(result.eligible,1,name+" "+JSON.stringify(events));
     assert.equal(result.created,0);
-    assert.equal(calls.length,2);
+    assert.equal(calls.length,name==='speaking_homework'?2:3);
+    if(name!=='speaking_homework'){
+      assert.ok(calls[1].path.endsWith('/classroom-copy')&&calls[1].input.check_only);
+      assert.ok(events.some(e=>e.stage==='automatic_classroom_copy'&&e.issuedLinkVerified===true));
+    }
     assert.ok(events.some(row=>row.product===name&&row.readOnly&&row.writeDeferred==='before_rollout'));
   }
 });

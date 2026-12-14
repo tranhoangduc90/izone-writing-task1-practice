@@ -4,7 +4,8 @@ import {randomUUID} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
 import {PGlite} from '@electric-sql/pglite';
 import {createClassroomSessionLock} from '../src/reading-listening67/classroom-cta-pipeline.js';
-import {activationCourses,createCtaActivation,emptyDuplicates,updateActivationAlerts} from '../src/reading-listening67/classroom-cta-activation.js';
+import {createConfirmationInspector} from '../src/reading-listening67/classroom-cta-confirmation.js';
+import {writingReadback,updateActivationCases,activationCourses,createCtaActivation,emptyDuplicates,updateActivationAlerts} from '../src/reading-listening67/classroom-cta-activation.js';
 import {createCtaActivationStore,activationOutcome,withActivationWaits} from '../src/reading-listening67/classroom-cta-activation-store.js';
 import {createAutomaticClassroomCtaScan} from '../src/reading-listening67/classroom-cta-automatic.js';
 import {createNativeHomeworkCtaAdapter,createScheduledHomeworkRegistrar} from '../src/reading-listening67/classroom-cta-native-homework.js';
@@ -217,11 +218,16 @@ test('PostgreSQL journal, two clocks, lost ACK, delayed copies and three simulta
   const rp=createCtaActivation({...services,docs:{read:async()=>practiceDoc}});
   const loaded={row:rpRow,source:context.source,receipt:rpReceipt,event,product:{readVerifiedCopy:async()=>{
     ++checks;
-    return {documentId:id,status:'verified',assignmentCode:practiceCode,version:'v1'};
+    return {documentId:id,status:'verified',assignmentCode:practiceCode,version:'v1',confirmationState:'awaiting_student'};
   }},task:async()=>{++tasks;throw Object.assign(Error('conflict'),{code:'CLASSROOM_PRACTICE_COPY_CONFLICT'});}};
   const run=()=>rp.execute(loaded);
   await assert.rejects(run(),/conflict/);
   assert.equal((await run()).status,'verified');
+  const waiting=(await store.overview([c.courseId])).find(r=>r.assignmentCode===practiceCode);
+  assert.equal(waiting.verified,1);
+  assert.equal(waiting.awaiting,1);
+  assert.equal(waiting.review,0);
+  assert.equal(waiting.targets[0].reason,'CTA_AWAITING_SELF_CONFIRMATION');
   const reset=async(reason='CLASSROOM_PRACTICE_COPY_CONFLICT')=>{
     await db.query("UPDATE reading_listening67.cta_activation_target SET status='review',reason=$1,next_check=NULL WHERE product='reading_practice'",[reason]);
   };
@@ -365,6 +371,71 @@ test('unrecognized markers report opaque keys, do not retain prose or flag the k
   const markers=new Map([['reading',{codes:['67-reading-known']}],['writing',{codes:['hw-writing-67-practice-skills']}]]);
   const next=unregisteredK67Codes({tabs:[{childTabs:[{documentTab:{body:{content:items}}}]}]},markers);
   assert.equal(next.length,1);assert.match(next[0],/^[a-f0-9]{64}$/);
+});
+
+test('Group unresolved buttons by account, course and cause. Missing evidence never resolves them',()=>{
+  let s={},seq=[];
+  const entries=new Map([['k1','p'],['k2','p'],['k3','q'],['k4','p']]);
+  const row=(key,reason,status='review')=>({courseId:'100',courseWorkId:'101',product:key==='k1'?'reading_practice':'listening_practice',
+    assignmentCode:'test',targets:[{key,status,reason}]});
+  const poll=items=>updateActivationCases(s,items,entries,0,(event,x)=>seq.push([event,x]));
+  const wait='CTA_AWAITING_SELF_CONFIRMATION',bad='CTA_CONFIRMATION_NO_ELIGIBLE_PROFILE_REVIEW_REQUIRED';
+  const gap=[row('k1',bad),row('k2',bad),row('k3',bad),row('k4',wait,'verified')];
+  poll(gap);assert.equal(s.cases.length,3);
+  assert.equal(s.cases[0][1].buttons.length,2);
+  assert.equal(s.cases[0][1].responsible,'mapping');
+  assert.equal(s.cases[2][1].responsible,'student');
+  s=JSON.parse(JSON.stringify(s));
+  poll([]);poll(gap);assert.equal(seq.length,3);
+  poll([row('k1',null,'verified')]);assert.equal(s.cases.length,3);
+  poll([row('k2',null,'verified')]);assert.equal(s.cases.length,2);
+  assert.equal(seq.at(-1)[0],'activation_case_closed');
+});
+
+test('Writing read-only evidence is conditional on exact delivery and actual turn-in',()=>{
+  const source={documentId:'abc',submissionState:'TURNED_IN'},row={assignmentCode:'writing'};
+  const receipt={assignmentId:'issued',contentVersion:1};
+  const check=(change={},state=source)=>writingReadback({ok:true,...row,...receipt,documentId:'abc',
+    status:'review',linkStatus:'current',readOnlyVerified:true,...change},row,receipt,state);
+  assert.equal(check().status,'verified');
+  for(const bad of [{ok:false},{assignmentCode:'different'},{contentVersion:2},{assignmentId:'other'},
+    {documentId:'wrong'},{status:'eligible'},{readOnlyVerified:false},{linkStatus:'conflict'},{linkStatus:'missing'}])
+    assert.throws(()=>check(bad),/CTA_WRITING_/);
+  for(const state of ['RETURNED','CREATED','RECLAIMED_BY_STUDENT',undefined])
+    assert.throws(()=>check({},{...source,submissionState:state}),/SUBMISSION_MISMATCH/);
+  assert.equal(check({status:'eligible',readOnlyVerified:undefined},{...source,submissionState:'RETURNED'}).status,'verified');
+});
+
+test('Personal Homework cards keep ordinary links separate from the one-time Classroom choice',async()=>{
+  const event={doc_id:'example_private_doc_0001',classroom_course_id:'101',coursework_id:'102',submission_id:'103',
+    student_id:'104',class_name:'IC99991'};
+  const id='00000000-0000-4000-8000-000000000001';
+  const link='https://tranhoangduc90.github.io/izone-ai-team-pages/classroom-confirmation/#'+id;
+  for(const [name,marker,route] of [['reading_homework',reading,'/the-desolenator'],['listening_homework',code,undefined]]){
+    let value={ok:true,state:'awaiting_student'},calls=0;
+    const inspectConfirmation=createConfirmationInspector({name,token:'z'.repeat(48),fetcher:async(url,opts)=>{
+      assert.equal(url,'http://izone-rl67-cta-confirmation:4341/internal/inspect');
+      assert.equal(opts.redirect,'error');assert.notEqual(opts.headers.authorization,'Bearer '+'z'.repeat(48));
+      assert.deepEqual(JSON.parse(opts.body),{id,product:name.replace('_','-'),assignmentCode:marker,
+        documentId:event.doc_id,courseId:'101',courseWorkId:'102',submissionId:'103',googleUserId:'104',classCode:'IC99991'});
+      calls++;
+      return Response.json(value);
+    }});
+    const a=createNativeHomeworkCtaAdapter({name,request:async()=>assert.fail('no registration'),inspectConfirmation,
+      settings:{lessons:[{code:marker,route}]}});
+    const read=(url=link,more={})=>a.readVerified(event,marker,{className:event.class_name,code:marker,version:'v1',courseId:'101',courseWorkId:'102',...more},url);
+    assert.equal((await read()).confirmationState,'awaiting_student');
+    await assert.rejects(read(link+'?extra'),/SOURCE_MISMATCH/);
+    await assert.rejects(read(link,{courseWorkId:'different'}),/SOURCE_MISMATCH/);
+    assert.equal(calls,1);
+    for(const reason of ['NO_ELIGIBLE_PROFILE','TOO_MANY_PROFILES','OWNER_UNRESOLVED','MAPPING_CONFLICT','CLASS_MISMATCH']){
+      value={ok:true,state:'blocked',reason};await assert.rejects(read(),{code:'CTA_CONFIRMATION_'+reason+'_REVIEW_REQUIRED'});
+    }
+    value={ok:true,state:'ready',token:'unexpected'};
+    await assert.rejects(read(),/RECEIPT_MISMATCH/);
+    value={ok:true,state:'ready'};
+    assert.equal((await read()).confirmationState,'ready');
+  }
 });
 
 test('Legacy Homework must match the canonical page, original owner, actual document and current entitlement',async()=>{

@@ -8,6 +8,7 @@ import { createCtaGoogleFetch, createCtaGoogleQuotaStore, ctaGoogleIdentity } fr
 import { createK67InternalClient, createK67MappingReader, createK67PortalClient, createK67SpeakingClient, createK67WritingSocketClient } from '../src/reading-listening67/classroom-cta-clients.js';
 import { createK67ClassReader, withK67EnrollmentCheck } from '../src/reading-listening67/classroom-cta-scope.js';
 import { createK67CtaStack } from '../src/reading-listening67/classroom-cta-stack.js';
+import { createConfirmationInspector } from '../src/reading-listening67/classroom-cta-confirmation.js';
 import { createCtaActivation } from '../src/reading-listening67/classroom-cta-activation.js';
 import { createCtaActivationStore } from '../src/reading-listening67/classroom-cta-activation-store.js';
 import { createK67NativeStore } from '../src/reading-listening67/classroom-cta-native-store.js';
@@ -164,6 +165,12 @@ if (autoFastFood && (!writingSubmit || !Array.isArray(autoFastFood.scopes) ||
   throw Error('CTA_FAST_FOOD_CONFIGURATION_INVALID');
 }
 const autoWritingHomework = config.writing?.autoHomework;
+function confirmationInspector(name) {
+  const settings=({reading_homework:config.readingHomework,listening_homework:config.listeningHomework,
+    reading_practice:config.readingPractice,listening_practice:config.listeningPractice})[name];
+  return createConfirmationInspector({name,token:secret(settings.keyFile),
+    onRequest:({path,method})=>log({stage:'native_api',path,method,product:name})});
+}
 const autoAdapters=[];
 if (autoFastFood) autoAdapters.push(createFastFoodCtaAdapter({...autoFastFood,submit:writingSubmit}));
 if (autoWritingHomework) autoAdapters.push(createWritingHomeworkCtaAdapter({...autoWritingHomework,submit:writingSubmit}));
@@ -176,7 +183,7 @@ for (const [name,settings,request] of [
   ['reading_homework',config.readingHomework.autoClassroom,readingHomework],
   ['listening_homework',config.listeningHomework.autoClassroom,listeningHomework],
 ]) {
-  if (settings?.enabled===true) autoAdapters.push(createNativeHomeworkCtaAdapter({name,request,settings,resolveLegacyOwner}));
+  if (settings?.enabled===true) autoAdapters.push(createNativeHomeworkCtaAdapter({name,request,settings,resolveLegacyOwner,inspectConfirmation:confirmationInspector(name)}));
 }
 
 function createTemplateReader(authorization, documentClient, fetcher) {
@@ -267,7 +274,7 @@ for(const [name,settings,request] of [
   if(settings?.enabled!==true&&!canVerify)continue;
   if(settings?.enabled===true&&settings.readOnly===false&&!canVerify)throw Error('CTA_PRACTICE_VERIFY_CONFIG_INVALID');
   const adapter=createPracticeCtaInventoryAdapter({...settings,name,request,docs:templateDocs,fallbackDocs:fallbackTemplateDocs,sharedWriter:practiceWriter,
-    authorizeSource:canVerify?authorizePracticeSource:undefined,lockDocument:lockPracticeDoc,releaseObservations:practiceReleaseObservation,
+    inspectConfirmation:confirmationInspector(name),authorizeSource:canVerify?authorizePracticeSource:undefined,lockDocument:lockPracticeDoc,releaseObservations:practiceReleaseObservation,
     submittedOwnerEmails:Object.values(docsAccountEmails)});
   if(settings.enabled===true)autoAdapters.push(adapter);
   if(canVerify)practiceProducts[name]={key:secret(settings.verifyKeyFile),adapter};

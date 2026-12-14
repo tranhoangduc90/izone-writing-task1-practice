@@ -8,7 +8,9 @@ export function createWritingCopyInspector(submit) {
       contentVersion,templateDocumentId});
     if(receipt?.ok!==true || !['eligible','review'].includes(receipt.status) || receipt.documentId!==event.doc_id ||
       receipt.assignmentId!==assignmentId || receipt.assignmentCode!==assignmentCode ||
-      receipt.contentVersion!==contentVersion || !['current','missing','conflict'].includes(receipt.linkStatus)) {
+      receipt.contentVersion!==contentVersion ||
+      (receipt.readOnlyVerified!==undefined&&(receipt.readOnlyVerified!==true||receipt.status!=='review'||receipt.linkStatus!=='current')) ||
+      !['current','missing','conflict'].includes(receipt.linkStatus)) {
       invalid('CTA_WRITING_COPY_RECEIPT_MISMATCH');
     }
     return receipt;

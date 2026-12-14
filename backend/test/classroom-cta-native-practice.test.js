@@ -223,6 +223,22 @@ test('Existing practice link is inspected without reserving a new copy',async()=
     const event={doc_id:docId,classroom_course_id:courseId,coursework_id:courseWorkId,
       submission_id:submissionId,student_id:googleUserId};
     const register=()=>adapter.registerCopy(event,code,{templateDocumentId:templateId,version:'v1'},{readClassroom:f.get});
+    const confirmation=existing.replace('https://example.test/','https://tranhoangduc90.github.io/izone-ai-team-pages/');
+    putLink(confirmation);
+    let checks=0;
+    const personal=createPracticeCtaInventoryAdapter({name,readOnly:false,writeAllScopes:true,pageBase,
+      lockDocument:async(_,fn)=>fn(),authorizeSource:async()=>({state:'unmapped'}),
+      docs:{...f.docs,write:async()=>assert.fail('No write')},request:async()=>assert.fail('No reservation'),
+      async inspectConfirmation(evt,marker,assignment,url){
+        assert.equal(evt,event);assert.equal(marker,code);assert.equal(url,confirmation);
+        checks++;return {status:'verified',documentId:docId,assignmentCode:code,version:assignment.version,
+          confirmationState:'awaiting_student',readbackOnly:true};
+      }});
+    for(const route of ['readVerifiedCopy','registerCopy']){
+      const proof=await personal[route](event,code,{templateDocumentId:templateId,version:'v1'},{readClassroom:f.get});
+      assert.equal(proof.confirmationState,'awaiting_student');
+    }
+    assert.equal(checks,2);
     putLink(existing);
     await assert.rejects(register);
     assert.equal(reserved,0,'A foreign link must not create a reservation');

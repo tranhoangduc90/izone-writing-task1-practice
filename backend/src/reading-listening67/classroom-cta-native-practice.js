@@ -1,3 +1,4 @@
+import {isConfirmationUrl} from './classroom-cta-confirmation.js';
 import { locateReading67Homework,planReading67HomeworkWrite } from './web-homework-docs.js';
 import { practiceBoundaryDigest,practiceSourceHash } from './classroom-practice-boundary.js';
 
@@ -87,7 +88,7 @@ async function coursework(get,courseId,courseWorkId) {
 
 export function createPracticeCtaInventoryAdapter({name,request,docs,fallbackDocs,readOnly=true,scopes=[],excludedCourseIds=[],releaseObservations,
   writeAllScopes=false,writeNotBefore,lockDocument,authorizeSource,pageBase,sharedWriter,
-  allowSubmittedReopen=false,submittedReopenCourseIds=[],submittedOwnerEmails=[]}) {
+  inspectConfirmation,allowSubmittedReopen=false,submittedReopenCourseIds=[],submittedOwnerEmails=[]}) {
   const contract=contracts[name];
   if(!contract||typeof request!=='function'||!docs?.read||!docs?.file||
     (fallbackDocs&&(!fallbackDocs.read||!fallbackDocs.file)))
@@ -231,7 +232,7 @@ export function createPracticeCtaInventoryAdapter({name,request,docs,fallbackDoc
     return true;
   }
 
-  async function verifySubmittedLink(input,document,target,authority){
+  async function verifySubmittedLink(input,document,target,authority,inspection){
     if(target.tabId!==input.tabId||typeof input.version!=='string'||!input.version)
       fail('CTA_PRACTICE_SUBMITTED_LINK_UNVERIFIED');
     const {documentId,tabId,code,courseId,courseWorkId,version,templateDocumentId,googleUserId,submissionId}=input;
@@ -241,6 +242,10 @@ export function createPracticeCtaInventoryAdapter({name,request,docs,fallbackDoc
     const [observedUrl]=links;
     if(typeof observedUrl!=='string'||!observedUrl.startsWith('https://')||links.some(url=>url!==observedUrl)||
       (input.entryUrl!==undefined&&input.entryUrl!==observedUrl))fail('CTA_PRACTICE_SUBMITTED_LINK_UNVERIFIED');
+    if(inspection&&isConfirmationUrl(observedUrl)){
+      if(!inspectConfirmation)fail('CTA_CONFIRMATION_UNAVAILABLE');
+      return inspectConfirmation(inspection.event,code,inspection.assignment,observedUrl);
+    }
     const receipt=await request('/api/admin/classroom-practice/copy',{
       documentId,tabId,code,courseId,courseWorkId,version,templateDocumentId,googleUserId,submissionId,
       observedUrl,checkOnly:true,
@@ -290,6 +295,12 @@ export function createPracticeCtaInventoryAdapter({name,request,docs,fallbackDoc
     if(existingLinks.length>1)fail('CTA_PRACTICE_EXISTING_LINK_REVIEW');
     const [observedUrl]=existingLinks;
     // An occupied CTA may only reuse a binding. Do not reserve a second entry.
+    if(isConfirmationUrl(observedUrl)){
+      if(previous||cta.fragments.some(f=>f.chars.some(c=>c.style.link?.url!==observedUrl)))
+        fail('CTA_PRACTICE_EXISTING_LINK_REVIEW');
+      if(!inspectConfirmation)fail('CTA_CONFIRMATION_UNAVAILABLE');
+      return inspectConfirmation(event,code,assignment,observedUrl);
+    }
     const response=await request(route,observedUrl?{...input,observedUrl,checkOnly:true}:input);
     if(await verifyExistingReceipt(response,authority,input,observedUrl)){
       if(previous||cta.fragments.some(fragment=>fragment.chars.some(ch=>ch.style.link?.url!==observedUrl)))
@@ -370,10 +381,11 @@ export function createPracticeCtaInventoryAdapter({name,request,docs,fallbackDoc
     },
     async readVerifiedCopy(event,code,assignment,{readClassroom,accountIndex}) {
       const proof=await attest(event,code,assignment,readClassroom,{accountIndex,readback:true});
-      await verifySubmittedLink({documentId:event.doc_id,tabId:proof.tabId,code,
+      const confirmation=await verifySubmittedLink({documentId:event.doc_id,tabId:proof.tabId,code,
         courseId:event.classroom_course_id,courseWorkId:event.coursework_id,version:assignment.version,
         templateDocumentId:assignment.templateDocumentId,googleUserId:event.student_id,submissionId:event.submission_id},
-      proof.document,{tabId:proof.tabId,status:proof.heading},proof.authority);
+      proof.document,{tabId:proof.tabId,status:proof.heading},proof.authority,{event,assignment});
+      if(confirmation)return confirmation;
       return {documentId:event.doc_id,status:'verified',assignmentCode:code,version:assignment.version};
     },
     async inspectCopy(event,code,assignment,{readClassroom,accountIndex}) {

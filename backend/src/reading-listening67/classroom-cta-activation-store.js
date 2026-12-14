@@ -105,18 +105,18 @@ export function createCtaActivationStore({pool, clock=Date.now}) {
         RETURNING target_hash`,[key,row.runId,status,reason,next==null?null:new Date(next),position]);
     if(!rows.length)fail('CTA_ACTIVATION_LEASE_LOST');
   }
-  async function reconcilePractice(key,row,receipt,prior,{verified=false,retry=null}={}) {
+  async function reconcilePractice(key,row,receipt,prior,{verified=false,retry=null,awaiting=false}={}) {
     const pin=hash([row.assignmentCode,version(receipt)]);
     // An old review can only be cleared by a positive product read, never by a writer retry.
     const {rows}=await query(`UPDATE ${prefix}target SET last_seen=now(),run_id=$2,
         status=CASE WHEN $3 THEN 'verified' ELSE 'review' END,
         verified_at=CASE WHEN $3 THEN coalesce(verified_at,now()) ELSE verified_at END,
-        reason=CASE WHEN $3 THEN NULL WHEN $4::timestamptz IS NULL THEN 'CTA_PRACTICE_UNRESOLVED_REVIEW_REQUIRED' ELSE reason END,
-        next_check=CASE WHEN $3 THEN now()+interval '6 hours' ELSE $4 END
+        reason=CASE WHEN $3 AND $8 THEN 'CTA_AWAITING_SELF_CONFIRMATION' WHEN $3 THEN NULL WHEN $4::timestamptz IS NULL THEN 'CTA_PRACTICE_UNRESOLVED_REVIEW_REQUIRED' ELSE reason END,
+        next_check=CASE WHEN $3 AND $8 THEN now()+interval '30 minutes' WHEN $3 THEN now()+interval '6 hours' ELSE $4 END
       WHERE target_hash=$1 AND pin=$5 AND position_hash=$6 AND source_version=$7
         AND product IN ('reading_practice','listening_practice') AND status='review'
         AND reason='CLASSROOM_PRACTICE_COPY_CONFLICT' RETURNING target_hash`,
-      [key,row.runId,verified,retry==null?null:new Date(retry),pin,prior.position_hash,row.sourceVersion]);
+      [key,row.runId,verified,retry==null?null:new Date(retry),pin,prior.position_hash,row.sourceVersion,awaiting]);
     if(!rows.length)fail('CTA_ACTIVATION_LEASE_LOST');
   }
   async function overview(courseIds){
@@ -125,6 +125,9 @@ export function createCtaActivationStore({pool, clock=Date.now}) {
         w.product,w.code AS "assignmentCode",w.source_version AS "sourceVersion",w.reason,
         w.first_seen AS "firstSeen",w.next_check AS "nextCheck",w.expected,w.copies,
         count(*) FILTER (WHERE t.status='verified')::int AS verified,
+        count(*) FILTER (WHERE t.status='verified' AND t.reason='CTA_AWAITING_SELF_CONFIRMATION')::int AS awaiting,
+        jsonb_agg(jsonb_build_object('key',t.target_hash,'status',t.status,'reason',t.reason)
+          ORDER BY t.target_hash) FILTER (WHERE t.status<>'gone') AS targets,
         count(*) FILTER (WHERE t.status<>'gone')::int AS observed,
         count(*) FILTER (WHERE t.status='review')::int AS review,
         count(*) FILTER (WHERE t.status='unknown' OR (t.status='running' AND t.next_check<=now()))::int AS unknown,

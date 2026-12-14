@@ -2,10 +2,12 @@
 
 import json
 import os
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 import subprocess
 import tempfile
+
+from k67_scope_changes import restrict_incomplete, roster
 
 
 def refresh(root):
@@ -15,12 +17,14 @@ def refresh(root):
         'exec psql -XqAt -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d mapping_db',
     ], input=sql, timeout=25)
     snapshot = json.loads(raw)
-    observed = datetime.fromisoformat(snapshot['observedAt'])
-    age = datetime.now(timezone.utc) - observed
-    if snapshot['course'] != '67' or not snapshot['classes'] or snapshot.get('membershipComplete', True) is not True or not timedelta(0) <= age <= timedelta(hours=36):
-        raise ValueError('LESSON5_ROSTER_INVALID_OR_STALE')
     directory = root / 'data'
     destination = directory / 'roster.json'
+    restrict_incomplete(snapshot, destination, True)
+    observed, _ = roster(snapshot, datetime.now(timezone.utc).timestamp())
+    if destination.exists():
+        previous = json.loads(destination.read_bytes())
+        if datetime.fromisoformat(previous['observedAt']).timestamp() > observed:
+            raise ValueError('LESSON5_SOURCE_REGRESSED')
     if not destination.exists() or destination.read_bytes() != raw:
         with tempfile.NamedTemporaryFile(dir=directory, delete=False) as draft:
             temporary = Path(draft.name)

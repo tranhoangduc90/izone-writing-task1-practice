@@ -15,6 +15,16 @@ WITH classes AS (
    AND member.erp_student_contact_id = student.erp_student_contact_id
   WHERE student.classroom_course_id=c.classroom_course_id AND student.status = 'approved' AND student.classroom_user_id IS NOT NULL
     AND member.source_state = 'active' AND lower(trim(member.registration_status)) = 'on_going'
+), incomplete AS (
+    SELECT 1 FROM classes c
+    WHERE NOT EXISTS (
+       SELECT 1 FROM mapping.erp_class_membership_snapshot e
+       WHERE e.erp_course_class_id = c.class_id)
+       OR EXISTS (
+       SELECT 1 FROM mapping.erp_class_membership_snapshot e
+       WHERE e.erp_course_class_id = c.class_id AND e.source_state = 'active'
+         AND (e.last_seen_at IS DISTINCT FROM c.membership_observed_at
+              OR nullif(trim(e.registration_status), '') IS NULL))
 ), teachers AS (
   SELECT account.email, account.display_name, account.google_subject,
          array_agg(DISTINCT c.class_code ORDER BY c.class_code) AS class_refs
@@ -34,17 +44,21 @@ SELECT json_build_object(
   'observedAt', (SELECT min(membership_observed_at) FROM classes),
   -- A withdrawn student is represented by a state change, not a missing
   -- source snapshot. Never replace an entire roster from a partial refresh.
-  'membershipComplete', NOT EXISTS (
-    SELECT 1 FROM classes c
-    WHERE NOT EXISTS (
-       SELECT 1 FROM mapping.erp_class_membership_snapshot e
-       WHERE e.erp_course_class_id = c.class_id)
-       OR EXISTS (
-       SELECT 1 FROM mapping.erp_class_membership_snapshot e
-       WHERE e.erp_course_class_id = c.class_id AND e.source_state = 'active'
-         AND (e.last_seen_at IS DISTINCT FROM c.membership_observed_at
-              OR nullif(trim(e.registration_status), '') IS NULL))
-  ),
+  'membershipComplete', NOT EXISTS (SELECT FROM incomplete),
+  -- On an incomplete source, only positive evidence of a withdrawal can
+  -- remove a previously granted student. Do not treat missing rows as proof.
+  'withdrawn', CASE WHEN EXISTS (SELECT FROM incomplete) THEN (
+    SELECT coalesce(json_agg(DISTINCT p.public_id::text), '[]'::json)
+    FROM classes c
+    JOIN mapping.student_mapping_review p ON p.erp_course_class_id = c.class_id
+    LEFT JOIN mapping.erp_class_membership_snapshot m
+      ON m.erp_course_class_id = c.class_id AND m.erp_student_contact_id = p.erp_student_contact_id
+    WHERE p.public_id IS NOT NULL AND (
+      p.status <> 'approved' OR p.classroom_course_id IS DISTINCT FROM c.classroom_course_id
+      OR p.classroom_user_id IS NULL OR m.source_state = 'missing'
+      OR (m.last_seen_at = c.membership_observed_at AND lower(trim(m.registration_status))
+           IN ('dropped','on_hold','cancelled','transferred')))
+  ) END,
   'classes', coalesce((SELECT json_agg(json_build_object(
     'classRef', c.class_code, 'className', c.class_code,
     'classroomCourseId', c.classroom_course_id,

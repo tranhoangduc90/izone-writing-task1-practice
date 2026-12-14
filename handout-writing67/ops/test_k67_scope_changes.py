@@ -193,5 +193,42 @@ class ChangeTests(unittest.TestCase):
         self.assertEqual(self.run1(when=4811)['reason'],'start')
         self.assertEqual(self.run1(when=4811)['reason'],'idle')
 
+    def test_missing_membership_never_renews_or_grants_and_still_revokes(self):
+        from datetime import datetime, timedelta, timezone
+        stamp = datetime.now(timezone.utc)
+        student = lambda ref:dict(studentRef=ref, displayName=ref)
+        def grant(ident):
+            return dict(email=ident+'@example.org',subject=ident,classes=['IC1299'])
+        def snapshot(time, names, teachers):
+            return dict(course='67', observedAt=time.isoformat(), membershipComplete=True,
+                        classes=[dict(classRef='IC1299',className='IC1299',classroomCourseId='91',
+                                      students=[student(ref) for ref in names])],
+                        teachers=[grant(person) for person in teachers])
+        valid = snapshot(stamp-timedelta(hours=6), ['keep','old'], ['alice','bob'])
+        partial = snapshot(stamp, ['unexpected'], ['bob','extra'])
+        partial.update(membershipComplete=False, withdrawn=['old'])
+        path=self.path/'data'/'roster.json'
+        path.parent.mkdir()
+        path.write_text(json.dumps(valid))
+        (self.path/'lesson5-course67-roster.sql').write_text('SELECT 1')
+        with patch.object(scope,'mapping',return_value=json.dumps(partial).encode()):
+            for live in (False,True):
+                with self.assertRaisesRegex(ValueError,'INCOMPLETE'):
+                    scope.handout(self.path,live)
+                saved=json.loads(path.read_text())
+                self.assertEqual(saved['observedAt'],valid['observedAt'])
+                self.assertNotIn('withdrawn',saved)
+                self.assertEqual(saved['classes'][0]['students'],[student('keep')] if live else valid['classes'][0]['students'])
+                self.assertEqual(saved['teachers'],[grant('bob')] if live else valid['teachers'])
+            inode=path.stat().st_ino
+            with self.assertRaisesRegex(ValueError,'INCOMPLETE'):
+                scope.handout(self.path,True)
+            self.assertEqual(path.stat().st_ino,inode)
+        # Confirmed changes at the next complete observation can now be applied.
+        full = snapshot(stamp,['keep','new'],['bob','extra'])
+        with patch.object(scope,'mapping',return_value=json.dumps(full).encode()):
+            self.assertTrue(scope.handout(self.path,True)['wouldUpdate'])
+            self.assertEqual(json.loads(path.read_bytes()),full)
+
 if __name__=='__main__':
     unittest.main()

@@ -164,12 +164,60 @@ def roster(data, now):
 
 
 def content_key(data):
-    return digest({k: v for k, v in data.items() if k not in ('observedAt', 'membershipComplete')})
+    return digest({k: v for k, v in data.items() if k not in ('observedAt', 'membershipComplete', 'withdrawn')})
+
+
+def restrict_incomplete(data, path, live, fence=None):
+    """Keep the previous expiry and grants, less proven revocations.
+
+    A failed refresh never advances the cursor. A class with no source rows
+    is not evidence that every student has left. Withdrawal evidence and
+    teacher assignments come from the same snapshot as the class pairs.
+    """
+    if data.get('membershipComplete') is not False:
+        return
+    now = datetime.now(timezone.utc).timestamp()
+    invalid = 'LESSON5_ROSTER_INCOMPLETE'
+    drops = data.get('withdrawn')
+    if not isinstance(drops, list) or not all(valid(x) for x in drops) or not path.is_file():
+        raise ValueError(invalid)
+    before = path.read_bytes()
+    old = json.loads(before)
+    older, _ = roster(dict(old, membershipComplete=old.get('membershipComplete', True)), now)
+    current, _ = roster(dict(data, membershipComplete=True), now)
+    if current < older:
+        raise ValueError('LESSON5_SOURCE_REGRESSED')
+    pairs = {row['classRef']: row['classroomCourseId'] for row in data['classes']}
+    keep = [row for row in old['classes'] if pairs.get(row['classRef']) == row['classroomCourseId']]
+    if not keep:
+        raise ValueError(invalid)
+    denied = set(drops)
+    for row in keep:
+        row['students'] = [s for s in row['students'] if s['studentRef'] not in denied]
+    allowed = {c['classRef'] for c in keep}
+    fresh = {(t['email'], t['subject']): set(t['classes']) for t in data['teachers']}
+    for person in old['teachers']:
+        refs = fresh.get((person['email'], person['subject']), set())
+        person['classes'] = [c for c in person['classes'] if c in refs and c in allowed]
+    old['classes'] = keep
+    old['teachers'] = [t for t in old['teachers'] if t['classes']]
+    if live and old != json.loads(before):
+        if fence:
+            fence()
+        if path.read_bytes() != before:
+            raise ValueError('LESSON5_TARGET_CHANGED')
+        atomic(path, old, mode=0o644)
+        if json.loads(path.read_bytes()) != old:
+            raise ValueError('LESSON5_READBACK_CHANGED')
+    raise ValueError(invalid)
 
 
 def handout(root, live, *, fence=None, scope=None):
     raw = mapping((root / 'lesson5-course67-roster.sql').read_bytes())
     data = json.loads(raw)
+    if isinstance(data, dict):
+        restrict_incomplete(data, root / 'data' / 'roster.json', live, fence)
+        data.pop('withdrawn', None)
     now = datetime.now(timezone.utc).timestamp()
     observed, pairs = roster(data, now)
     if scope and pairs != scope['pairs']:

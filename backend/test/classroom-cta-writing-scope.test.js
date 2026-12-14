@@ -47,6 +47,7 @@ test('Writing scope: fresh approvals, joins, withdrawals and missing evidence ar
   d=await snapshot();
   assert.deepEqual(people(d),['a','b']);
   assert.equal(d.membershipComplete,false);
+  assert.deepEqual(d.withdrawn.sort(),['c','d','e','f']);
   await db.exec(`INSERT INTO mapping.erp_class_membership_snapshot
        SELECT 2,21,'on_going','active',membership_observed_at FROM mapping.k67_cta_classes WHERE class_id=2;
      UPDATE mapping.erp_class_membership_snapshot SET source_state='missing' WHERE erp_student_contact_id=1;
@@ -54,6 +55,7 @@ test('Writing scope: fresh approvals, joins, withdrawals and missing evidence ar
      UPDATE mapping.student_mapping_review SET status='revoked' WHERE public_id='b'`);
   d=await snapshot();
   assert.equal(d.membershipComplete,true);
+  assert.equal(d.withdrawn,null);
   assert.equal(d.classes.length,2);
   assert.deepEqual(people(d),[]);
   assert.deepEqual(d.teachers[0].classes,['IC101']);

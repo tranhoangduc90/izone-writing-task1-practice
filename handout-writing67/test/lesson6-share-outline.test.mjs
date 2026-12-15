@@ -31,6 +31,9 @@ const milestones = [
 test('Lesson 6 verifies selection evidence and a summary after the final stance', async () => {
   const verify = list => verifyLesson6Conversation(conversation,async()=>({milestones:list}));
   assert.equal((await verify(milestones)).status,'accepted');
+  const plan=(a,b)=>milestones.map(m=>m.stage==='ideas'?{stage:m.stage,body1:m.benefits.slice(0,a),body2:m.dangers.slice(0,b)}:m);
+  assert.equal((await verify(plan(1,2))).status,'accepted');
+  assert.equal((await verify(plan(2,1))).stage,'ideas');
   assert.equal((await verify(milestones.filter(item=>item.stage!=='ideas'))).stage,'ideas');
   assert.equal((await verify(milestones.map(item=>item.stage==='opinion'?{...item,answers:[evidence(4,'tin sai dễ lan')]}:item))).stage,'opinion');
   assert.equal((await verify(milestones.map(item=>item.stage==='summary'?{...item,id:'m7'}:item))).stage,'summary');
@@ -117,6 +120,30 @@ test('Lesson 6 HTTP opens one-idea Check after Share and projects coverage of cu
   const revised = await save(2,{body2_idea2:'Dữ liệu riêng tư lan ngoài phạm vi người gửi dự tính'});
   assert.deepEqual((await progress()).bodies.map(body=>body.passed),[true,false]);
   assert.equal(revised.body.session.steps.body2_topic.history.length,2);
+  assert.equal((await save(3,{body2_idea2:''})).status,200);
+  assert.equal((await check(4,2)).body.error,'EMPTY_RESPONSE');
+  await save(4,{body2_idea2:secondIdea+'!'});
+  assert.equal((await check(5,2)).body.error,'IDEAS_REPEATED');
+  await store.edit(session.ref,draft=>{
+    delete draft.ideaRuleVersion;
+    draft.responses.body2_idea2='';
+    draft.steps.body2_topic=completed.steps.body2_topic;
+  });
+  const legacy=await service.read(session.ref,token);
+  assert.equal(legacy.legacyLesson6,true);
+  assert.equal(legacy.completed,true);
+  assert.equal((await progress()).completed,true);
+  assert.equal((await service.read(session.ref,token)).version,legacy.version);
+  await store.edit(session.ref,draft=>{draft.steps.body1_topic.status='revision';});
+  const partial=await service.read(session.ref,token);
+  assert.equal(partial.completed,false);
+  assert.equal(partial.steps.body2_topic.status,'revision');
+  const incomplete=await progress();
+  assert.equal(incomplete.bodies[1].passed,false);
+  assert.equal(incomplete.bodies[1].status,'revision');
+  assert.equal((await check(partial.version,2)).body.error,'EMPTY_RESPONSE');
+  assert.equal((await save(partial.version,{body2_idea2:'Tin quảng cáo giả mạo khiến người đọc chuyển tiền.'})).status,200);
+  assert.equal((await check(partial.version+1,2)).status,202);
 });
 
 test('Lesson 6 Docs reads have a bounded authenticated budget separate from public entry', async t => {

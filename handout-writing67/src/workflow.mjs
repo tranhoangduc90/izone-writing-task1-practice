@@ -42,6 +42,15 @@ export function practice01StanceRelation(session) {
   return [first,second].includes(stance)?'passed':'stance';
 }
 
+// An old, already completed Lesson 6 keeps its result. Once a learner
+// revises the plan, or a pending check returns, apply the current rule.
+export function legacyLesson6(s) {
+  return isLesson6Outline(s)&&!!ideaPolicy(s)&&!s.ideaRuleVersion&&
+    !s.responses?.body2_idea2?.trim()&&s.practice?.status==='accepted'&&s.practice.policy===LESSON6_SHARE_POLICY&&
+    lesson6OutlineRelation(s.responses.stance,[s.steps?.body1_topic,s.steps?.body2_topic])==='passed';
+}
+export const needsSecondIdea=s=>isLesson6Outline(s)&&!!ideaPolicy(s)&&
+ !s.responses?.body2_idea2?.trim()&&!legacyLesson6(s);
 export function outlineRelation(s){
  if(isPractice01Ideas(s)){
   const stance=practice01StanceRelation(s);
@@ -62,7 +71,8 @@ export function outlineRelation(s){
  const stance=s.responses?.stance;
  if(isLesson6Outline(s)){
   if(s.practice?.status!=='accepted'||s.practice.policy!==LESSON6_SHARE_POLICY)return 'waiting';
-  return lesson6OutlineRelation(stance,steps);
+  const relation=lesson6OutlineRelation(stance,steps);
+  return relation==='passed'&&needsSecondIdea(s)?'waiting':relation;
  }
  if(!validOutlineDirection(stance)||steps.some(step=>step?.status!=='passed'||!validOutlineDirection(step.direction)))return 'waiting';
  const [first,second]=steps.map(step=>step.direction);
@@ -75,8 +85,9 @@ export const solutionsFor=s=>s.solutionOptions||SOLUTIONS;
 export const preparationContext=s=>isOpinion(s)||isDiscussion(s)?{preparationKind:preparationKindOf(s),solutionOptions:[...s.solutionOptions]}:{};
 export const isOpinion=s=>isPrepared(s)&&preparationKindOf(s)===OPINION;
 export const isDiscussion=s=>isPrepared(s)&&preparationKindOf(s)===DISCUSSION;
+import {ideaPolicy,optionalIdea,depthApproved} from './idea-policy.mjs';
 export function requiredFields(s,section){return workflowFor(s).fields[section].filter(k=>
- (k!=='positionLimit'||s.responses?.agreementLevel===AGREEMENT_LEVELS[2])&&(!isLesson6Outline(s)||!k.endsWith('_idea2')));}
+ !optionalIdea(s,k)&&(k!=='positionLimit'||s.responses?.agreementLevel===AGREEMENT_LEVELS[2])&&(!isLesson6Outline(s)||ideaPolicy(s)||!k.endsWith('_idea2')));}
 export function preparationError(s){
  if(!solutionsFor(s).includes(s.responses?.chosenSolution))return 'SOLUTION_INVALID';
  if(!isOpinion(s))return null;
@@ -112,7 +123,7 @@ export function bodyView(s,n){
  return {...s,handoutMode:undefined,preparationMode:undefined,bodies:undefined,body:n,bodyIndex:n,
  responses:Object.fromEntries(Object.values(whole.fields).flat().map(k=>[k,s.responses?.[prefix+k]||''])),
  steps:Object.fromEntries(whole.order.map(k=>[k,s.steps?.[prefix+k]||{status:'draft',history:[],error:null}])),
- idea2Open:!!s.bodyProgress?.[n]?.idea2Open,vocabulary:s.vocabulary?.['body'+n]?{0:s.vocabulary['body'+n]}:{},
+ idea2Open:!!s.bodyProgress?.[n]?.idea2Open||!!ideaPolicy(s)?.autoOpen&&s.steps?.[prefix+'si1']?.status==='passed',vocabulary:s.vocabulary?.['body'+n]?{0:s.vocabulary['body'+n]}:{},
  processing:Object.fromEntries(Object.entries(s.processing||{}).filter(([k])=>k.startsWith(prefix)).map(([k,v])=>[k.slice(prefix.length),v])),
  teacherComments:(s.teacherComments||[]).filter(c=>c.section?.startsWith(prefix)).map(c=>({...c,section:localKey(c.section)})),
  commentThreads:(s.commentThreads||[]).filter(c=>c.field?.startsWith(prefix)).map(c=>({...c,section:localKey(c.section),field:localKey(c.field)})),
@@ -123,11 +134,15 @@ export const ideaPassed=(s,n,b)=>isMulti(s)?[1,2].includes(b)&&ideaPassed(bodyVi
 export function available(s,key){
  if(isBodyOutline(s))return workflowFor(s).order.includes(key);
  if(isPrepared(s)){if(key==='outline')return true;if(s.steps.outline?.status!=='passed')return false;}
- if(isMulti(s)){const b=bodyIndexOf(key);return !!b&&available(bodyView(s,b),localKey(key));}
+ if(isMulti(s)){
+   const b=bodyIndexOf(key);
+   if(localKey(key)==='si2'&&['passed','pending'].includes(s.steps?.[bodyKey(b,'depth')]?.status))return false;
+   return !!b&&available(bodyView(s,b),localKey(key));
+ }
  const order=workflowFor(s).order,i=order.indexOf(key);
- return i>=0&&(i===0||s.steps[order[i-1]]?.status==='passed')&&(!key.endsWith('2')||s.idea2Open);
+ return i>=0&&(i===0||s.steps[order[i-1]]?.status==='passed')&&(!key.endsWith('2')||s.idea2Open||ideaPolicy(s)?.autoOpen===true&&ideaPassed(s,1));
 }
-export const vocabEligible=(s,n,b)=>isMulti(s)?[1,2].includes(b)&&n===0&&ideaPassed(s,1,b)&&ideaPassed(s,2,b):isWhole(s)?n===0&&ideaPassed(s,1)&&ideaPassed(s,2):[1,2].includes(n)&&ideaPassed(s,n);
+export const vocabEligible=(s,n,b)=>isMulti(s)?[1,2].includes(b)&&n===0&&ideaPassed(s,1,b)&&(ideaPassed(s,2,b)||depthApproved(s,b)):isWhole(s)?n===0&&ideaPassed(s,1)&&ideaPassed(s,2):[1,2].includes(n)&&ideaPassed(s,n);
 export const vocabFields=(n,b)=>(n===0?[1,2]:[n]).flatMap(i=>['a','x','b'].map(k=>(b?'body'+b+'_':'')+k+i));
 export function bodyConfig(lesson,s,n){
  const original=lesson.bodies.find(b=>b.body===n);

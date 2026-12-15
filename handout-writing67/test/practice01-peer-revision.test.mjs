@@ -127,6 +127,7 @@ test('Q51 isolates body results, rejects stale pair results and transfers one ap
   await assert.rejects(service.practice01OutlineSnapshot(snapshotRequest),{message:'PRACTICE01_OUTLINE_CHANGED'});
   await store.edit(outline.ref,target=>{
     for (const step of Object.values(target.steps)) step.status='passed';
+    for(const key of Object.keys(target.responses))if(!target.responses[key])target.responses[key]='Approved '+key;
     for (const key of ['body1','body2']) target.vocabulary[key]={status:'ready',items:[]};
   });
   const statements=[];

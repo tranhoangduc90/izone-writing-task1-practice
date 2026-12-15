@@ -78,6 +78,12 @@ test('Lesson 6 teacher view follows live completion and requires the right lesso
   assert.equal(detail.completed,shown.completed);
   assert.equal(detail.practice,undefined);
   session.steps.body2_topic.dimensions=['exchange'];
+  // An old plan that failed overall coverage is not grandfathered. The
+  // teacher must see why its second body now also needs a second idea.
+  shown=await outline();
+  assert.deepEqual([shown.passed,shown.completed,shown.bodies[1].status],[1,false,'revision']);
+  session.responses.body2_idea2='Chia sẻ thông tin cá nhân trái phép';
+  session.steps.body2_topic=step('agree',['exchange']);
   shown=await outline();
   assert.deepEqual([shown.passed,shown.completed,shown.relation,shown.missingDimensions],[2,false,'coverage',['uncontrolled']]);
   session.responses.body2_idea1='Đã sửa';

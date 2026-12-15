@@ -10,6 +10,8 @@ function targetValid(job) {
       ['practice01-ideas','practice02-ideas'].includes(job.snapshot?.activity)&&job.snapshot?.q51Check==='pair-v2';
     if(kind==='vocab') return section===null&&ideaIndex===0&&[1,2].includes(bodyIndex);
     if(job.snapshot?.preparationMode==='ideas-first-v1'&&section==='outline') return bodyIndex===0&&ideaIndex===0;
+    if(section==='body'+bodyIndex+'_depth')return kind==='grade'&&ideaIndex===1&&[1,2].includes(bodyIndex)&&
+      job.snapshot?.bodyIndex===bodyIndex&&job.snapshot?.ideaPolicy?.depth?.includes(bodyIndex);
     const matched=/^body([12])_(topic|si1|si2)$/.exec(section||'');
     return !!matched&&bodyIndex===Number(matched[1])&&ideaIndex===(matched[2]==='topic'?null:Number(matched[2].slice(-1)));
   }

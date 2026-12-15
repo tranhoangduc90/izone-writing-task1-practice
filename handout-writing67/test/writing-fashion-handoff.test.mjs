@@ -8,7 +8,7 @@ import {createService} from '../src/service.mjs';
 import {createStore} from '../src/store.mjs';
 import {FASHION_TOPIC,FASHION_SHARE_POLICY} from '../src/writing-fashion-homework.mjs';
 
-test('Fashion bridge preserves the Handout draft and binds the import to one verified learner', async t=>{
+for(const count of [2,1])test('Fashion bridge preserves the Handout draft and imports '+count+' effect(s) for one verified learner', async t=>{
   const db=new PGlite();
   t.after(()=>db.close());
   for(const file of ['001-initial.sql','002-activity-log.sql'])await db.exec(await readFile(new URL('../db/'+file,import.meta.url),'utf8'));
@@ -47,7 +47,7 @@ test('Fashion bridge preserves the Handout draft and binds the import to one ver
     body1_topicSentence:'People follow trends to fit in and because advertising makes trends visible.',
     body1_idea1:'They want to fit in.',body1_idea2:'Advertising makes trends visible.',
     body2_topicSentence:'This trend creates waste and financial pressure.',
-    body2_idea1:'People replace clothes too soon.',body2_idea2:'People spend more than they intend.',
+    body2_idea1:'People replace clothes too soon.',body2_idea2:count===1?'':'People spend more than they intend.',
   };
   let ready=false;
   async function updateSource(){
@@ -80,7 +80,8 @@ test('Fashion bridge preserves the Handout draft and binds the import to one ver
   assert.equal(loaded.session.completed,true);
   assert.equal(loaded.session.practice.stance,undefined);
   assert.equal((await poll(loaded.etag)).status,304);
-  assert.equal((await poll(loaded.etag.replace('session-v2:','session-v1:'))).status,200,
+  assert.match(loaded.etag,/session-v3:/);
+  for(const old of ['v1','v2'])assert.equal((await poll(loaded.etag.replace('session-v3:','session-'+old+':'))).status,200,
     'a tab with the old view ETag must refresh even on the same stored row');
   for(const [chat,body,status,completed] of [
     ['negative','positive','fashion_stance',false],
@@ -131,6 +132,11 @@ test('Fashion bridge preserves the Handout draft and binds the import to one ver
   assert.equal((await post(bridge+'open-handout',sourceScope)).payload.session.responses.idea1,'Updated in class');
   const original=(await post(bridge+'open-writing',targetScope)).payload.session;
   assert.equal(original.ref,legacy.session.ref);
+  assert.equal(original.ideaPolicy.autoOpen,true);
+  assert.equal(handout.payload.session.ideaPolicy,undefined);
+  await store.edit(original.ref,draft=>{draft.steps.si1.status='passed';draft.steps.topic.status='passed';});
+  assert.equal((await post(bridge+'open-writing',targetScope)).payload.session.idea2Open,true);
+  assert.equal((await post(bridge+'open-handout',sourceScope)).payload.session.idea2Open,false);
   // Older deployed records may contain the Homework target fields.
   await store.edit(legacy.session.ref,draft=>Object.assign(draft.fashionIdeaSource,{targetAssignmentId,targetContentVersion}));
   const rebound={...targetScope,contentVersion:2};
@@ -143,6 +149,6 @@ test('Fashion bridge preserves the Handout draft and binds the import to one ver
   const writing=(await post(bridge+'writing-outline',rebound)).payload.outline;
   assert.equal(writing.approved,false);
   assert.equal(writing.ref,reopened.ref);
-  assert.deepEqual(writing.fashionIdeas.effects.ideas,[answers.body2_idea1,answers.body2_idea2]);
+  assert.deepEqual(writing.fashionIdeas.effects.ideas,[answers.body2_idea1,answers.body2_idea2].filter(Boolean));
   assert.equal((await db.query("select COUNT(*)::int AS count from handout67.activity_event where kind='lesson9_homework_ideas_applied'")).rows[0].count,1);
 });

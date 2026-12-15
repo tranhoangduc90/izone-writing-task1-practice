@@ -83,8 +83,8 @@ export function createTeacher({db,store,roster,registry,secret,verifyGoogleToken
       const result=await db.query("SELECT payload,updated_at FROM handout67.session WHERE payload->>'classRef'=$1 AND payload->>'activity'=$2",[classRef,activity]);
       const sessions=new Map(result.rows.map(r=>[r.payload.studentRef,r]));
       return {activity,classRef,className:row.className,students:row.students.map(student=>{
-        const r=sessions.get(student.studentRef),s=r?.payload;
-        return {...student,sessionRef:s?.ref||null,updatedAt:r?.updated_at||null,passed:s?workflowFor(s).order.filter(k=>s.steps[k].status==='passed').length:0,steps:s?Object.fromEntries(workflowFor(s).order.map(k=>[k,s.steps[k].status])):{},comments:s?(s.teacherComments||[]).length+(s.commentThreads||[]).length:0,dashboard:s?dashboardProjection(s,clock()):null};
+        const r=sessions.get(student.studentRef),s=r?.payload,dashboard=s?dashboardProjection(s,clock()):null;
+        return {...student,sessionRef:s?.ref||null,updatedAt:r?.updated_at||null,passed:dashboard?.passed||0,steps:s?Object.fromEntries(workflowFor(s).order.map(k=>[k,dashboard.stepStates[k].status])):{},comments:s?(s.teacherComments||[]).length+(s.commentThreads||[]).length:0,dashboard};
       })};
     },
     async detail(actor,ref){return publicSession(await sessionFor(actor,ref));},

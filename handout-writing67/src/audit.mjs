@@ -52,6 +52,15 @@ export async function auditChange(tx,before,after,now,saveRequestId){
   }
   for(const [section,step] of Object.entries(after.steps))if(step.approval?.source==='student_attested_teacher_permission'&&JSON.stringify(step.approval)!==JSON.stringify(before?.steps[section]?.approval))await event(`${after.ref}:attest:${section}`,'student_attested_teacher_permission',null,{section,approval:step.approval,responses:after.responses});
   if(before&&!before.idea2Open&&after.idea2Open)await event(`${after.ref}:idea2`,'idea2_opened');
+  if(before&&after.bodyProgress)for(const body of [1,2]){
+    const section='body'+body+'_depth',base=after.ref+':'+body+':'+after.version;
+    if(after.bodyProgress[body]?.idea2Open&&!before.bodyProgress?.[body]?.idea2Open)
+      await event(base+':idea2','idea2_opened',null,{body,version:after.version,
+        automatic:before.steps['body'+body+'_si1']?.status!=='passed'});
+    if(before.steps[section]?.status==='passed'&&after.steps[section]?.status!=='passed')
+      await event(base+':depth-reset','one_idea_revoked',null,{body,version:after.version,
+        reason:Object.entries(after.operations||{}).some(([key,op])=>!before.operations?.[key]&&op.action==='useTwo')?'use_two':'edited'});
+  }
   const oldComments=new Set((before?.teacherComments||[]).map(c=>c.ref));
   for(const c of after.teacherComments||[])if(!oldComments.has(c.ref))await event(`${after.ref}:teacher:${c.ref}`,'teacher_comment',null,{section:c.section,commentRef:c.ref,authorName:c.authorName});
   const oldThreads=new Map((before?.commentThreads||[]).map(t=>[t.ref,t]));
@@ -81,7 +90,12 @@ export async function auditChange(tx,before,after,now,saveRequestId){
     }
     if(old?.status!==job.status&&old){
       const details={error:job.error??null};
-      if(job.promptVersion?.endsWith(Q51_GUIDED_SUFFIX)){
+      if(/^body[12]_depth$/.test(job.section)){
+        details.body=job.bodyIndex;
+        details.elapsedMs=Math.max(0,now-job.createdAt);
+        if(job.supersededReason)details.reason=job.supersededReason;
+      }
+      if(job.promptVersion?.endsWith(Q51_GUIDED_SUFFIX)||/^body[12]_depth$/.test(job.section)){
         details.promptVersion=job.promptVersion;
         details.elapsedMs=Math.max(0,now-job.createdAt);
         const result=job.section?after.steps[job.section]?.history?.at(-1):null;

@@ -3,13 +3,15 @@ import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto
 import {parseAiResult} from './processor.mjs';
 import {publicThreads, changeThread} from './comments.mjs';
 import {LEGACY_LESSON5,publicLesson} from './lessons.mjs';
-import {fashionDirections,isBodyOutline,isTwoQuestionOutline,outlineRelation,validOutlineDirection,validOutlineStance} from './workflow.mjs';
+import {fashionDirections,isBodyOutline,isTwoQuestionOutline,outlineRelation,validOutlineDirection,validOutlineStance,legacyLesson6,needsSecondIdea} from './workflow.mjs';
 import {lesson4ShareEnabled, normalizeLesson4Share, practiceStatus, queueLesson4Share} from './writing-lesson4-share.mjs';
 import {isLesson6Outline,lesson6CoverageMissing,lesson6ShareEnabled,LESSON6_DIMENSIONS} from './writing-lesson6.mjs';
 import {Q51_GUIDED_SUFFIX,q51Activity,q51GuidedJob,validQ51GuidedFeedback} from './writing-practice01-guided-check.mjs';
 import {PRACTICE01_IDEAS,isPractice01Ideas,practice01ShareEnabled} from './writing-practice01-share.mjs';
 
 import {FASHION_STANCES,FASHION_TOPIC,fashionShareEnabled,isFashionIdeas} from './writing-fashion-homework.mjs';
+
+import {ideaPolicy,allowsDepth,depthPaused,depthSection,depthApproved,depthBasis,depthFields,chainFields,effectiveOutline,sameIdea,emptyIdea,forWriting} from './idea-policy.mjs';
 
 export const PRODUCT = 'handout-writing67';
 import {ORDER,FIELDS,workflowFor,isWhole,isMulti,isPrepared,isOpinion,PREPARATION,planFields,solutionsFor,preparationContext,preparationError,requiredFields,AGREEMENT_LEVELS,bodyView,bodyKey,bodyIndexOf,localKey,vocabularyKey,jobStateKey,sectionFor,ideaPassed,available,vocabEligible,vocabFields,GUIDED,WHOLE,Q51_PAIR,practice01StanceRelation} from './workflow.mjs';
@@ -42,6 +44,13 @@ export function dependencies(section,ideaIndex,workflowMode,bodyIndex,preparatio
   return [...new Set([section,'idea'+ideaIndex,'topicSentence',...(section[0]==='x'?['a'+ideaIndex]:[]),...(['a','x'].includes(section[0])?['b'+ideaIndex]:[]),...(section==='b2'?['b1']:[])])];
 }
 const relevant = (job,responses) => {
+  if(job.snapshot?.ideaPolicy?.depth?.length&&job.bodyIndex&&!job.snapshot?.outlineOnly){
+    const b=job.bodyIndex,fields=[...depthFields(b),'chosenSolution'];
+    if(job.kind==='vocab'&&!job.snapshot.oneIdea||localKey(job.section)==='si2')fields.push(...chainFields(b,2));
+    if(job.snapshot.supplement)fields.push(bodyKey(3-b,'idea1'),bodyKey(3-b,'idea2'));
+    if(localKey(job.section)==='topic')fields.push(bodyKey(b,'idea2'));
+    return hash(Object.fromEntries(fields.map(k=>[k,responses[k]])));
+  }
   const fields=isPractice01Ideas(job.snapshot)
     ? [...(livingIdeas(job.snapshot)&&job.bodyIndex===1?[]:['stance']),...(job.snapshot.q51Check==='body-v2'
       ? workflowFor(job.snapshot).fields[job.section]
@@ -100,17 +109,33 @@ function assertClassroomGuidedSession(session,{activity,classRef,studentRef,writ
 }
 
 export function withBodies(session,value){
-  if(!isMulti(session))return value;
+  const policy=ideaPolicy(session);
+  if(policy)value={...value,ideaPolicy:policy,...(session.supplementalIdeas?{supplementalIdeas:session.supplementalIdeas}:{})};
+  if(!isMulti(session))return policy?.autoOpen&&ideaPassed(session,1)?{...value,idea2Open:true}:value;
   if(isBodyOutline(session)){
     // Compare the stored inputs before returning the fields allowed in this view.
     const relation=outlineRelation(session);
+    if(legacyLesson6(session))value={...value,legacyLesson6:true};
+    if(needsSecondIdea(session)&&passed(session,'body2_topic')){
+      const step={...value.steps.body2_topic,status:'revision'};
+      delete step.approval;
+      value={...value,steps:{...value.steps,body2_topic:step}};
+    }
     return {...value,relation,completed:relation==='passed',...(isLesson6Outline(session)&&relation==='coverage'?{
       missingDimensions:lesson6CoverageMissing([session.steps.body1_topic,session.steps.body2_topic]),
     }:{}),...(relation==='fashion_stance'||relation==='fashion_stance_unknown'?{
       fashionComparison:fashionDirections(session),
     }:{})};
   }
-  return {...value,bodies:Object.fromEntries([1,2].map(n=>[n,bodyView(value,n)])),completed:workflowFor(value).order.every(k=>value.steps[k]?.status==='passed')};
+  if(policy?.depth.length) {
+    if(depthPaused(session))value={...value,depthPaused:true};
+    const {one,complete}=effectiveOutline(session,workflowFor(session));
+    const bodyProgress=Object.fromEntries([1,2].map(n=>[n,{...session.bodyProgress?.[n],
+      idea2Open:ideaPassed(session,1,n)||!!session.bodyProgress?.[n]?.idea2Open}]));
+    value={...value,bodyProgress,oneIdeaBodies:one,completed:complete};
+  }
+  return {...value,bodies:Object.fromEntries([1,2].map(n=>[n,bodyView(value,n)])),
+    completed:value.completed??workflowFor(value).order.every(k=>value.steps[k]?.status==='passed')};
 }
 function checkBody(s,input,key){
   if(isMulti(s)&&(!(isPrepared(s)&&(key==='outline'||planFields(s).includes(key))&&bodyIndexOf(key)===0?[0]:[1,2]).includes(input.bodyIndex)||bodyIndexOf(key)!==input.bodyIndex))fail('BODY_IDENTITY_MISMATCH',409);
@@ -118,6 +143,8 @@ function checkBody(s,input,key){
 
 export function lesson4BodyProgress(session, body) {
   const step = session.steps[bodyKey(body,'topic')];
+  if(body===2&&step?.status==='passed'&&needsSecondIdea(session))
+    return {body,status:'revision',passed:false,jobRef:null,passedAt:null};
   const result = step?.history?.at(-1);
   return {
     body, status: step?.status || 'draft',
@@ -173,7 +200,7 @@ export function createService({store, roster, secret, clock=Date.now, leaseMs=30
   const authorize = (ref,token) => {
     if (typeof token!=='string') fail('SESSION_UNAUTHORIZED',401);
     const [owner,expiry,sig,...extra] = token.split('.');
-    if(extra.length||![ref,'writing4-'+ref,'writing5-'+ref,'writing6-'+ref,'writing6-classroom-'+ref,'writing7-'+ref,'writing8-'+ref,'writing9-'+ref,'writing-guided-'+ref,'writing-q51-'+ref].includes(owner)||!/^\d+$/.test(expiry||'')||Number(expiry)<=clock()||!signatureMatches(`${owner}.${expiry}`,sig))fail('SESSION_UNAUTHORIZED',401);
+    if(extra.length||![ref,'writing3-'+ref,'writing9-homework-'+ref,'writing4-'+ref,'writing5-'+ref,'writing6-'+ref,'writing6-classroom-'+ref,'writing7-'+ref,'writing8-'+ref,'writing9-'+ref,'writing-guided-'+ref,'writing-q51-'+ref].includes(owner)||!/^\d+$/.test(expiry||'')||Number(expiry)<=clock()||!signatureMatches(`${owner}.${expiry}`,sig))fail('SESSION_UNAUTHORIZED',401);
     return owner;
   };
   function authorizeHomework(ref,token){
@@ -190,7 +217,7 @@ export function createService({store, roster, secret, clock=Date.now, leaseMs=30
   }
   function authorizeFashion(ref,token){
     const owner=authorize(ref,token);
-    if(owner!=='writing9-'+ref&&owner!=='writing-guided-'+ref)fail('LESSON9_HOMEWORK_AUTH_REQUIRED',403);
+    if(owner!=='writing9-'+ref&&owner!=='writing9-homework-'+ref&&owner!=='writing-guided-'+ref)fail('LESSON9_HOMEWORK_AUTH_REQUIRED',403);
   }
   const fashionContext=({sourceVersion,whyMessage,effects})=>({sourceVersion,whyMessage,effects});
   async function fashionScope(input,activity){
@@ -216,7 +243,7 @@ export function createService({store, roster, secret, clock=Date.now, leaseMs=30
   function fashionSourceComplete(source){
     const progress=lesson6Progress(source,lessonFor('lesson8').sharePolicy);
     return progress.completed&&progress.bodies.every(body=>body.passed)&&
-      Object.values(workflowFor(source).fields).flat().every(field=>string(source.responses[field]));
+      workflowFor(source).order.flatMap(section=>requiredFields(source,section)).every(field=>string(source.responses[field]));
   }
   function assertFashionAssignment(session,assignmentId){
     const imported=session.fashionIdeaSource;
@@ -227,14 +254,15 @@ export function createService({store, roster, secret, clock=Date.now, leaseMs=30
       imported.targetAssignmentId&&imported.targetAssignmentId!==assignmentId))
       fail('WRITING_ENTRY_MISMATCH',403);
   }
-  async function openedFashionHandout(session){
-    const projection=publicSession(session);
+  async function openedFashionHandout(session,writing=false){
+    const owner=(writing?'writing9-homework-':'writing9-')+session.ref;
+    const projection=publicSession(forWriting(session,owner));
     if(session.fashionIdeaSource){
       const source=session.fashionIdeaSource;
       const current=await store.readIdentity(fashionSourceKey({...session,...source}));
       projection.fashionIdeas.sourceChanged=Boolean(current&&current.version!==source.sourceVersion);
     }
-    return {session:projection,token:signed(`writing9-${session.ref}.${clock()+sessionMs}`)};
+    return {session:projection,token:signed(`${owner}.${clock()+sessionMs}`)};
   }
   const lesson7IdeaSummary=({fields,sourceVersion,stance})=>({fields,sourceVersion,stance});
   const verifiedOutline=s=>isTwoQuestionOutline(s)&&s.writingEntry&&s.practice?.status==='accepted'&&
@@ -296,8 +324,9 @@ export function createService({store, roster, secret, clock=Date.now, leaseMs=30
     return source;
   }
   const edit = async (ref, token, change, saveRequestId, practiceAccess=false) => {
-    authorize(ref,token);
+    const owner=authorize(ref,token);
     const result = await store.edit(ref, s=>{
+      forWriting(s,owner);
       if(s.lesson5IdeaSource)authorizeHomework(ref,token);
       if(s.lesson7IdeaSource)authorizeLesson7(ref,token);
       if(s.fashionIdeaSource)authorizeFashion(ref,token);
@@ -315,6 +344,18 @@ export function createService({store, roster, secret, clock=Date.now, leaseMs=30
     const bodyIndex=pair||isPrepared(s)&&section==='outline'?0:isMulti(s)?bodyIndexOf(section)||selectedBody:null;
     if(isMulti(s)&&!(pair||isPrepared(s)&&section==='outline'?[0]:[1,2]).includes(bodyIndex))fail('BODY_IDENTITY_MISSING');
     const snapshot = {activity:s.activity,workflowMode:s.workflowMode||GUIDED,body:bodyIndex??s.body??2,...(isBodyOutline(s)?{outlineOnly:true}:{}),...(isMulti(s)?{bodyIndex,handoutMode:s.handoutMode,...(isPrepared(s)?{preparationMode:s.preparationMode,...preparationContext(s)}:{})}:{}),topic:lesson.topic,responses:structuredClone(s.responses),history:section?s.steps[section].history.map(h=>({feedback:h.feedback,status:h.status,snapshot:h.snapshot})):[],ideaIndex};
+    const policy=ideaPolicy(s);
+    if(policy)snapshot.ideaPolicy=policy;
+    if(kind==='vocab'&&depthApproved(s,bodyIndex)){
+      snapshot.oneIdea=true;
+      for(const field of chainFields(bodyIndex,2))delete snapshot.responses[field];
+    }
+    if(s.practice01IdeaSource&&policy?.depth.length){
+      snapshot.chosenStance=s.practice01IdeaSource.stance;
+      snapshot.chosenMessage=s.practice01IdeaSource.messages?.[bodyIndex-1];
+      if(s.supplementalIdeas?.[bodyIndex]&&localKey(section)==='si2')
+        snapshot.supplement=[1,2].map(i=>s.responses[bodyKey(3-bodyIndex,'idea'+i)]).filter(string);
+    }
     if(guided)snapshot.q51GuidedFeedback=true;
     if(s.activity===LIVING_OUTLINE)snapshot.chosenStance=s.practice01IdeaSource?.stance;
     if(isPractice01Ideas(s)) {
@@ -336,11 +377,40 @@ export function createService({store, roster, secret, clock=Date.now, leaseMs=30
     j.status='superseded';j.error=null;j.supersededReason=reason;j.supersededAt=clock();
     if(j.kind==='grade'&&s.steps[j.section].status==='pending'){s.steps[j.section].status='revision';s.steps[j.section].error=null;}
   }
+  function currentLesson6Rule(s){
+    if(!isLesson6Outline(s)||!ideaPolicy(s))return;
+    s.ideaRuleVersion=1;
+    if(needsSecondIdea(s)&&passed(s,'body2_topic'))invalidateIdeaCheck(s,'body2_topic','second_idea_required');
+  }
+  function validateIdeas(s,section){
+    const policy=ideaPolicy(s);
+    if(!policy)return;
+    const key=localKey(section);
+    if(!['outline','topic','si2'].includes(key))return;
+    for(const n of section==='outline'?[1,2]:[bodyIndexOf(section)]){
+      const prefix=n?'body'+n+'_':'';
+      const first=s.responses[prefix+'idea1'],second=s.responses[prefix+'idea2'];
+      const optional=n&&policy.minimum[n-1]===1&&key!=='si2';
+      if(emptyIdea(first)||(!optional||second?.trim())&&emptyIdea(second))fail('EMPTY_RESPONSE');
+      if(sameIdea(first,second))fail('IDEAS_REPEATED',422);
+      if(key==='si2'&&s.supplementalIdeas?.[n]&&s.practice01IdeaSource&&
+        [1,2].some(i=>sameIdea(second,s.responses[bodyKey(3-n,'idea'+i)])))fail('IDEAS_REPEATED',422);
+    }
+  }
   function invalidateIdeaCheck(session, section, reason) {
     for(const job of session.jobs)if(job.section===section)supersede(session,job,reason);
     const step=session.steps[section];
     step.status=step.history.length?'revision':'draft';step.error=null;
     delete step.approval;delete step.direction;delete step.fashionStance;
+  }
+  function resetDepth(s,b,reason) {
+    const key=bodyKey(b,'depth');
+    if(s.steps[key]){
+      invalidateIdeaCheck(s,key,reason);
+      s.steps[key].status='draft';
+    }
+    for(const job of s.jobs)if(job.kind==='vocab'&&job.bodyIndex===b)supersede(s,job,reason);
+    delete s.vocabulary[vocabularyKey(s,0,b)];
   }
   function resetPractice01Pair(s) {
     for(const job of s.jobs)if(job.section===Q51_PAIR)supersede(s,job,'pair_changed');
@@ -354,7 +424,8 @@ export function createService({store, roster, secret, clock=Date.now, leaseMs=30
   function vocabulary(s,n,delay=0,b){
     if(!vocabEligible(s,n,b))return;
     const vk=vocabularyKey(s,n,b),latest=s.jobs.find(j=>j.jobRef===s.vocabulary[vk]?.jobRef);
-    const current=hash(Object.fromEntries(dependencies(null,n,s.workflowMode,b,s.preparationMode,preparationContext(s).preparationKind).map(k=>[k,s.responses[k]])));
+    const current=ideaPolicy(s)?.depth.length?relevant({snapshot:{ideaPolicy:ideaPolicy(s),oneIdea:depthApproved(s,b)},kind:'vocab',bodyIndex:b},s.responses):
+      hash(Object.fromEntries(dependencies(null,n,s.workflowMode,b,s.preparationMode,preparationContext(s).preparationKind).map(k=>[k,s.responses[k]])));
     if(latest&&latest.inputHash===current&&['queued','leased','completed'].includes(latest.status))return;
     for(const j of s.jobs)if(j.kind==='vocab'&&j.ideaIndex===n&&(!isMulti(s)||j.bodyIndex===b))supersede(s,j,'content_changed');
     const v=makeJob(s,'vocab',null,n,b);
@@ -365,19 +436,25 @@ export function createService({store, roster, secret, clock=Date.now, leaseMs=30
   function pass(s,section,source){
     const step=s.steps[section];step.status='passed';step.error=null;
     step.approval={source,at:new Date(clock()).toISOString()};
-    if(isWhole(s)){if(localKey(section)==='si2')vocabulary(s,0,0,bodyIndexOf(section));}
+    const b=bodyIndexOf(section);
+    if(depthSection(section))step.approval.basis=depthBasis(s,b);
+    if(ideaPolicy(s)?.autoOpen&&b&&localKey(section)==='si1')s.bodyProgress[b].idea2Open=true;
+    if(isWhole(s)){if(localKey(section)==='si2'||depthSection(section))vocabulary(s,0,0,b);}
     else if(section[0]==='x')vocabulary(s,Number(section.at(-1)));
   }
   function receipt(s,input,change){
     s.operations||={};const signature=hash(input);
     if(s.operations[input.requestId]){if(s.operations[input.requestId].hash!==signature)fail('REQUEST_ID_CONFLICT',409);return publicSession(s);}
     if(s.version!==input.baseVersion)fail('VERSION_CONFLICT',409);
-    change();s.operations[input.requestId]={hash:signature,at:clock(),action:input.action==='swapBodies'?'swapBodies':input.field?'edit':'attest',field:input.field??null,section:input.section??null};
+    change();s.operations[input.requestId]={hash:signature,at:clock(),action:input.action==='useTwo'?'useTwo':input.action==='swapBodies'?'swapBodies':input.field?'edit':'attest',field:input.field??null,section:input.section??null};
     if(Object.keys(s.operations).length>200)delete s.operations[Object.keys(s.operations)[0]];
     return publicSession(s);
   }
   function resultValid(job,result) {
     if (!object(result)) return false;
+    if(depthSection(job.section))return job.kind==='grade'&&
+      ['passed','needs_revision'].includes(result.resultStatus)&&string(result.feedback)&&result.feedback.length<=700&&
+      Object.keys(result).every(key=>['resultStatus','feedback'].includes(key));
     if(q51GuidedJob(job)){
       return ['passed','needs_revision'].includes(result.resultStatus)&&string(result.feedback)&&result.feedback.length<=700&&
         (!isPractice01Ideas(job.snapshot)||job.section===Q51_PAIR||(livingIdeas(job.snapshot)?
@@ -411,7 +488,7 @@ export function createService({store, roster, secret, clock=Date.now, leaseMs=30
       return ['passed','needs_revision'].includes(result.resultStatus)&&string(result.feedback)&&result.feedback.trim().split(/\s+/).length<=300&&Object.keys(result).every(k=>keys.includes(k))
         &&(!outline||validOutlineDirection(result.direction)||result.resultStatus==='needs_revision'&&result.direction==='unclear');
     }
-    const keys=job.ideaIndex===0?['A1','X1','B1','A2','X2','B2']:['A','X','B'];
+    const keys=job.snapshot?.oneIdea?['A1','X1','B1']:job.ideaIndex===0?['A1','X1','B1','A2','X2','B2']:['A','X','B'];
     if(Object.keys(result).sort().join(',')!==[...keys].sort().join(','))return false;
     return keys.every(k=>Array.isArray(result[k]) && result[k].length===2 && result[k].every(v=>object(v) && Object.keys(v).sort().join(',')==='meaningVi,phrase' && string(v.phrase) && v.phrase.trim().split(/\s+/).length<=5 && string(v.meaningVi)));
   }
@@ -469,7 +546,7 @@ export function createService({store, roster, secret, clock=Date.now, leaseMs=30
         sourceRef:source.ref,targetAssignmentId:session.writingEntry.assignmentId,
         targetContentVersion:session.writingEntry.contentVersion,whyMessage:source.responses.body1_topicSentence,
         effects:{stance:source.practice.stance,message:source.responses.body2_topicSentence,
-          ideas:[source.responses.body2_idea1,source.responses.body2_idea2]},
+          ideas:[source.responses.body2_idea1,source.responses.body2_idea2].filter(string)},
       }),
     };
     session.version++;
@@ -479,7 +556,10 @@ export function createService({store, roster, secret, clock=Date.now, leaseMs=30
     const policy=workflowFor(lesson);
     return ref=>({ref,activity:input.activity,...(writingEntry?{writingEntry:{assignmentId:writingEntry.assignmentId,contentVersion:writingEntry.contentVersion}}:{}),...(isBodyOutline(lesson)?{outlineOnly:true}:{}),handoutMode:lesson.handoutMode,...(isPrepared(lesson)?{preparationMode:lesson.preparationMode,...preparationContext(lesson)}:{}),...(isMulti(lesson)?{bodyProgress:{1:{idea2Open:false},2:{idea2Open:false}}}:{}),workflowMode:lesson.workflowMode||GUIDED,workflowVersion:1,body:lesson.body,classRef:input.classRef,studentRef:input.studentRef,responses:Object.fromEntries([...Object.values(policy.fields).flat(),...(isBodyOutline(lesson)&&!isTwoQuestionOutline(lesson)?['stance']:[])].map(k=>[k,''])),version:0,idea2Open:false,steps:Object.fromEntries(policy.order.map(k=>[k,{status:'draft',history:[],error:null}])),jobs:[],vocabulary:{},saves:{}});
   }
-  const opened=current=>({session:publicSession(current),token:issue(current)});
+  const opened=(current,writing=false)=>{
+    const token=writing?signed('writing'+current.activity.slice(6)+'-'+current.ref+'.'+(clock()+sessionMs)):issue(current);
+    return {session:publicSession(forWriting(current,token.split('.')[0])),token};
+  };
   // The authenticated Writing bridge verifies Docs ownership before opening a session.
   function lesson3WritingTarget(input){
     const lesson=lessonFor('lesson3');
@@ -565,12 +645,12 @@ export function createService({store, roster, secret, clock=Date.now, leaseMs=30
               status:lesson4BodyProgress(source,2).passed?'checked':'draft',at:new Date(clock()).toISOString()};
           }
         }
-        return opened(current);
+        return opened(current,verifiedLesson5);
       });
       if(s.lesson5IdeaSource&&!verifiedLesson5)authorizeHomework(s.ref,token);
       if(s.lesson7IdeaSource)fail('LESSON7_HOMEWORK_AUTH_REQUIRED',403);
       if(s.fashionIdeaSource)fail('LESSON9_HOMEWORK_AUTH_REQUIRED',403);
-      return opened(s);
+      return opened(s,verifiedLesson5);
     },
     async openPractice01Ideas(input){
       const {ideas,outline,classRef,studentRef,writingEntry,identity}=practice01Binding(input);
@@ -662,16 +742,19 @@ export function createService({store, roster, secret, clock=Date.now, leaseMs=30
         JSON.stringify([outline,...identity,input.ideasVersion]),
       ]);
       const seed=target?.practice01IdeaSource;
+      const checked=target&&effectiveOutline(target,workflowFor(target));
       if (!source||!target||source.activity!==ideas||target.activity!==outline||source.ref!==input.ideasRef||source.version!==input.ideasVersion||
           outlineRelation(source)!=='passed'||seed?.ref!==source.ref||seed.version!==source.version||
           seed.shareFingerprint!==source.practice.fingerprint||target.ref!==input.outlineRef||
-          target.version!==input.outlineVersion||!workflowFor(target).order.every(section=>target.steps[section].status==='passed')||
+          target.version!==input.outlineVersion||!checked.complete||
           ![1,2].every(body=>target.vocabulary['body'+body]?.status==='ready'))
         fail('PRACTICE01_OUTLINE_CHANGED',409);
       const snapshot={
         ref:target.ref,version:target.version,source:seed,
         question:lessonFor(outline).topic,
-        responses:target.responses,vocabulary:target.vocabulary,
+        responses:checked.one.length?checked.responses:target.responses,vocabulary:target.vocabulary,
+        ...(checked.one.length?{oneIdeaBodies:checked.one,ideaRuleVersion:1,
+          depthApprovals:Object.fromEntries(checked.one.map(n=>[n,target.steps[bodyKey(n,'depth')].approval]))}:{}),
       };
       return {...snapshot, fingerprint:hash(snapshot)};
     },
@@ -726,8 +809,8 @@ export function createService({store, roster, secret, clock=Date.now, leaseMs=30
       if (target.activity === 'lesson11') {
         const lesson = lessonFor(target.activity);
         const policy = workflowFor(session);
-        const fields = Object.values(policy.fields).flat();
-        const steps = Object.fromEntries(policy.order.map(section => {
+        const {one,sections,responses,complete}=effectiveOutline(session,policy);
+        const steps = Object.fromEntries(sections.map(section => {
           const step = session.steps[section];
           return [section, {status:step?.status, approval:{source:step?.approval?.source??null}}];
         }));
@@ -736,9 +819,7 @@ export function createService({store, roster, secret, clock=Date.now, leaseMs=30
           writingEntry:session.writingEntry, version:session.version, workflowMode:session.workflowMode,
           handoutMode:session.handoutMode, preparationMode:session.preparationMode, bodies:{1:{},2:{}},
           questionHash:createHash('sha256').update(lesson.topic.normalize('NFC').replace(/\s+/gu,' ').trim()).digest('hex'),
-          approved:policy.order.every(section=>steps[section].status==='passed') &&
-            fields.every(field=>String(session.responses[field]??'').trim()),
-          responses:Object.fromEntries(fields.map(field=>[field,session.responses[field]])),
+          approved:complete,oneIdeaBodies:one,responses,
           steps, vocabulary:session.vocabulary,
         };
       }
@@ -750,7 +831,7 @@ export function createService({store, roster, secret, clock=Date.now, leaseMs=30
       const {target,key,writingEntry}=context;
       const session=await store.open(key,makeSession(target,lessonFor(target.activity),writingEntry));
       assertLesson3WritingSession(session,context);
-      return opened(session);
+      return opened(session,true);
     },
     async readLesson3WritingOutline(input){
       const context=lesson3WritingTarget(input);
@@ -776,13 +857,13 @@ export function createService({store, roster, secret, clock=Date.now, leaseMs=30
       const target=await lesson7Context(input);
       const session=await store.open(JSON.stringify([target.activity,target.classRef,target.studentRef]),makeSession(target,lessonFor('lesson7')));
       if(session.lesson7IdeaSource&&session.lesson7IdeaSource.assignmentId!==input.assignmentId)fail('WRITING_ENTRY_MISMATCH',403);
-      return opened(session);
+      return opened(session,true);
     },
     async openLesson7Writing(input){
       const target=await lesson7Context(input,'lesson7');
       const session=await store.open(JSON.stringify([target.activity,target.classRef,target.studentRef]),makeSession(target,lessonFor('lesson7')));
       assertLesson7Assignment(session,input.assignmentId);
-      return opened(session);
+      return opened(session,true);
     },
     async readLesson7WritingOutline(input){
       const {classRef,studentRef}=await lesson7Context(input,'lesson7');
@@ -843,7 +924,7 @@ export function createService({store, roster, secret, clock=Date.now, leaseMs=30
       const target=await fashionScope(input,'lesson9');
       const session=await store.open(fashionHandoutKey(target),makeSession(target,lessonFor('lesson9')));
       assertFashionAssignment(session,input.assignmentId);
-      return openedFashionHandout(session);
+      return openedFashionHandout(session,true);
     },
     async readLesson9WritingOutline(input){
       const target=await fashionScope(input,'lesson9');
@@ -883,7 +964,7 @@ export function createService({store, roster, secret, clock=Date.now, leaseMs=30
         session.fashionIdeaSource={
           assignmentId,contentVersion,...(!inClass?{targetAssignmentId,targetContentVersion}:{}),sourceRef,sourceVersion,requestId,fields,
           whyMessage:source.responses.body1_topicSentence,
-          effects:{stance:source.practice.stance,message:source.responses.body2_topicSentence,ideas:[source.responses.body2_idea1,source.responses.body2_idea2]},
+          effects:{stance:source.practice.stance,message:source.responses.body2_topicSentence,ideas:[source.responses.body2_idea1,source.responses.body2_idea2].filter(string)},
         };
         session.version++;
         return {status:'applied',fields,sourceVersion,targetVersion:session.version};
@@ -936,7 +1017,8 @@ export function createService({store, roster, secret, clock=Date.now, leaseMs=30
       return lesson6Progress(session,lessonFor('lesson6').sharePolicy);
     },
     async read(ref,token) {
-      authorize(ref,token);const s=await store.read(ref);if(!s)fail('SESSION_NOT_FOUND',404);
+      const owner=authorize(ref,token);const s=await store.read(ref);if(!s)fail('SESSION_NOT_FOUND',404);
+      forWriting(s,owner);
       if(s.lesson5IdeaSource)authorizeHomework(ref,token);
       if(s.lesson7IdeaSource)authorizeLesson7(ref,token);
       if(s.fashionIdeaSource)authorizeFashion(ref,token);
@@ -946,7 +1028,7 @@ export function createService({store, roster, secret, clock=Date.now, leaseMs=30
     async readForPoll(ref, token, ifNoneMatch) {
       const owner = authorize(ref, token);
       // Existing Fashion tabs must refresh the view even if the stored row has not changed.
-      const viewVersion = owner==='writing8-'+ref ? 'v2' : 'v1';
+      const viewVersion = owner.startsWith('writing') ? 'v3' : 'v1';
       const prefix = `W/"handout67-session-${viewVersion}:${ref}:`;
       const knownRevision = typeof ifNoneMatch === 'string' && ifNoneMatch.startsWith(prefix) && ifNoneMatch.endsWith('"')
         ? ifNoneMatch.slice(prefix.length, -1) : null;
@@ -963,7 +1045,7 @@ export function createService({store, roster, secret, clock=Date.now, leaseMs=30
       // Expiry can change the stored row during the read. The next poll can obtain its new ETag.
       if (needsExpiry) return {session:await edit(ref, token, current => {expire(current);return publicSession(current);},undefined,true)};
       if (!row.payload) return {etag, notModified:true};
-      return {etag, session:publicSession(row.payload),...lesson5Offer(row.payload,token)};
+      return {etag, session:publicSession(forWriting(row.payload,owner)),...lesson5Offer(row.payload,token)};
     },
     async practice(ref,token){
       authorize(ref,token);
@@ -997,6 +1079,7 @@ export function createService({store, roster, secret, clock=Date.now, leaseMs=30
         const signature=hash(input);
         if(s.saves[input.requestId]) {if(s.saves[input.requestId]!==signature)fail('REQUEST_ID_CONFLICT',409);return publicSession(s);}
         if(s.version!==input.baseVersion)fail('VERSION_CONFLICT',409);
+        if(Object.entries(input.responses).some(([k,v])=>s.responses[k]!==v))currentLesson6Rule(s);
         for(const [field,value] of Object.entries(input.responses)) {
           if(isBodyOutline(s)&&!isTwoQuestionOutline(s)&&field==='stance'){
             if(value!==''&&!validOutlineStance(s,value))fail('OUTLINE_STANCE_INVALID');
@@ -1005,6 +1088,22 @@ export function createService({store, roster, secret, clock=Date.now, leaseMs=30
               resetPractice01Pair(s);
             }
             s.responses.stance=value;continue;
+          }
+          // A second idea absent at planning time is an editable draft until SI2 is checked.
+          // Validate it together with SI2, without silently changing the approved source.
+          if(typeof value==='string'&&value.length<=4000&&/^body[12]_idea2$/.test(field)&&value!==s.responses[field]){
+            const b=bodyIndexOf(field),second=bodyKey(b,'si2');
+            if(allowsDepth(s,b)&&passed(s,bodyKey(b,'si1'))&&
+               (!s.responses[field]?.trim()||s.supplementalIdeas?.[b])&&available(s,second)&&
+               !['passed','pending'].includes(s.steps[second].status)){
+              if(sameIdea(value,s.responses[bodyKey(b,'idea1')]))fail('IDEAS_REPEATED',422);
+              s.supplementalIdeas??={};s.supplementalIdeas[b]=true;
+              // A pending supplemental SI2 used the peer plan to check for overlap.
+              for(const job of s.jobs)if(job.snapshot?.supplement&&job.bodyIndex!==b)
+                supersede(s,job,'peer_idea_changed');
+              s.responses[field]=value;
+              continue;
+            }
           }
           if(s.practice01IdeaSource && /^body[12]_idea[12]$/.test(field) && value!==s.responses[field])
             fail('PRACTICE01_APPROVED_IDEA_LOCKED',409);
@@ -1040,7 +1139,11 @@ export function createService({store, roster, secret, clock=Date.now, leaseMs=30
         expire(s);
         const pairRetry=isPractice01Ideas(s)&&q51Guided(s)&&input.section===Q51_PAIR&&input.bodyIndex===0;
         const vocabRetry=[PRACTICE01_OUTLINE,LIVING_OUTLINE].includes(s.activity)&&q51Guided(s)&&input.section==='vocabulary'&&[1,2].includes(input.bodyIndex);
-        if(!pairRetry&&!vocabRetry){
+        const depth=depthSection(input.section);
+        if(depth) {
+          checkBody(s,input,input.section);
+          if(!allowsDepth(s,input.bodyIndex))fail('CHECK_INVALID');
+        }else if(!pairRetry&&!vocabRetry){
           if(!workflowFor(s).order.includes(input.section))fail('CHECK_INVALID');
           checkBody(s,input,input.section);
         }
@@ -1064,12 +1167,26 @@ export function createService({store, roster, secret, clock=Date.now, leaseMs=30
           job.requestId=input.requestId;job.requestHash=hash(input);
           return {jobRef:job.jobRef,session:publicSession(s)};
         }
+        const b=input.bodyIndex;
+        if(depth){
+          if(depthPaused(s))fail('DEPTH_PAUSED',503);
+          const p='body'+b+'_',step=s.steps[input.section]??={status:'draft',history:[],error:null};
+          if(!passed(s,p+'topic')||!passed(s,p+'si1')||isPrepared(s)&&!passed(s,'outline')||
+             ['pending','passed'].includes(step.status)||['pending','passed'].includes(s.steps[p+'si2'].status))fail('STEP_LOCKED',409);
+          if(depthFields(b).some(k=>!string(s.responses[k])))fail('EMPTY_RESPONSE');
+          const job=makeJob(s,'grade',input.section,1);
+          job.requestId=input.requestId;job.requestHash=hash(input);
+          step.status='pending';step.error=null;
+          return {jobRef:job.jobRef,session:publicSession(s)};
+        }
+        if(!legacyLesson6(s))currentLesson6Rule(s);
         const status=s.steps[input.section].status;
         if(!available(s,input.section)||status==='pending'||status==='passed'&&!lesson6RecheckSections(s).includes(input.section))fail('STEP_LOCKED',409);
         if(isBodyOutline(s)&&!isTwoQuestionOutline(s)&&!(livingIdeas(s)&&input.section==='body1_topic')&&!validOutlineStance(s,s.responses.stance))fail('OUTLINE_STANCE_INVALID');
         if(requiredFields(s,input.section).some(k=>!string(s.responses[k])||
           q51Guided(s)&&/^(?:[ .…_–—-]*|để sau)$/i.test(s.responses[k].trim())))fail('EMPTY_RESPONSE');
         if(isPrepared(s)){const error=preparationError(s);if(error)fail(error);}
+        validateIdeas(s,input.section);
         const n=input.section==='outline'?0:localKey(input.section)==='topic'?null:Number(input.section.at(-1));
         if(isPractice01Ideas(s)&&!s.steps[Q51_PAIR])resetPractice01Pair(s);
         const job=makeJob(s,'grade',input.section,n);
@@ -1088,11 +1205,21 @@ export function createService({store, roster, secret, clock=Date.now, leaseMs=30
         if(!s.jobs.some(j=>j.kind==='grade'&&j.section===input.section))fail('CHECK_REQUIRED',409);
         if(requiredFields(s,input.section).some(k=>!string(s.responses[k])))fail('EMPTY_RESPONSE');
         if(isPrepared(s)){const error=preparationError(s);if(error)fail(error);}
+        validateIdeas(s,input.section);
         for(const j of s.jobs)if(j.kind==='grade'&&j.section===input.section)supersede(s,j,'student_attested_teacher_permission');
         pass(s,input.section,'student_attested_teacher_permission');
       }));
     },
     async revise(ref,token,input){
+      if(input?.action==='useTwo'){
+        if(!id(input.requestId)||!Number.isSafeInteger(input.baseVersion)||![1,2].includes(input.bodyIndex))fail('EDIT_INVALID');
+        return edit(ref,token,s=>receipt(s,input,()=>{
+          const b=input.bodyIndex;
+          if(!depthApproved(s,b))fail('STEP_LOCKED',409);
+          resetDepth(s,b,'use_two');
+          s.version++;
+        }));
+      }
       if(input?.action==='swapBodies'){
         if(!id(input.requestId)||!Number.isSafeInteger(input.baseVersion))fail('EDIT_INVALID');
         return edit(ref,token,s=>receipt(s,input,()=>{
@@ -1107,6 +1234,7 @@ export function createService({store, roster, secret, clock=Date.now, leaseMs=30
           for(const section of workflowFor(s).order)for(const entry of s.steps[section].history)entry.snapshot=snapshot(entry.snapshot);
           for(const thread of s.commentThreads||[]){thread.field=flip(thread.field);thread.section=flip(thread.section);}
           for(const comment of s.teacherComments||[]){comment.section=flip(comment.section);comment.snapshot=snapshot(comment.snapshot);}
+          currentLesson6Rule(s);
           s.commentVersion=(s.commentVersion||0)+1;
           s.version++;
         }));
@@ -1117,9 +1245,29 @@ export function createService({store, roster, secret, clock=Date.now, leaseMs=30
         const section=sectionFor(s,input.field);if(!section)fail('EDIT_INVALID');checkBody(s,input,input.field);
         if(!available(s,section))fail('FIELD_LOCKED',409);
         if(s.responses[input.field]===input.value)return;
+        if(s.practice01IdeaSource&&/^body[12]_idea[12]$/.test(input.field))
+          fail('PRACTICE01_APPROVED_IDEA_LOCKED',409);
         if(isPrepared(s)&&input.field==='chosenSolution'&&!solutionsFor(s).includes(input.value))fail('SOLUTION_INVALID');
         if(isOpinion(s)&&input.field==='agreementLevel'&&!AGREEMENT_LEVELS.includes(input.value))fail('AGREEMENT_INVALID');
         s.responses[input.field]=input.value;s.version++;
+        if(ideaPolicy(s)?.depth.length) {
+          if(section==='outline'){
+            for(const n of [1,2])resetDepth(s,n,'outline_changed');
+          }else{
+            const b=bodyIndexOf(section),local=localKey(section);
+            const affected=local==='topic'?['topic','si1','si2']:local==='si1'?['si1','si2']:['si2'];
+            if(local!=='si2'||!depthApproved(s,b))resetDepth(s,b,'content_changed');
+            for(const name of affected){
+              const key=bodyKey(b,name);
+              invalidateIdeaCheck(s,key,'content_changed');
+              const step=s.steps[key];
+              step.status='draft';
+              delete step.editedAfterApproval;
+              step.editedAt=new Date(clock()).toISOString();
+            }
+            return;
+          }
+        }
         if(s.activity===LIVING_OUTLINE){
           // Each body's second chain is graded against its first one. The other body
           // and the earlier steps keep their approvals and vocabulary.
@@ -1221,13 +1369,16 @@ export function createService({store, roster, secret, clock=Date.now, leaseMs=30
         j.status='completed';j.error=null;j.resultHash=hash(input.result);j.result=input.result;
         if(j.kind==='grade') {
           const step=s.steps[j.section];step.status=input.result.resultStatus==='passed'?'passed':'revision';step.error=null;
-          const fields=j.section===Q51_PAIR?Object.values(workflowFor(s).fields).flat():workflowFor(s).fields[j.section];
+          const fields=depthSection(j.section)?depthFields(j.bodyIndex):j.section===Q51_PAIR?Object.values(workflowFor(s).fields).flat():workflowFor(s).fields[j.section];
           step.history.push({number:step.history.length+1,status:step.status,feedback:input.result.feedback,...(q51GuidedJob(j)?{promptVersion:j.promptVersion,...(step.status==='revision'?{reasonCode:input.result.reasonCode,focusField:input.result.focusField}:input.result.suggestion?{suggestion:input.result.suggestion}:{})}:{}),snapshot:Object.fromEntries(fields.map(k=>[k,j.snapshot.responses[k]])),jobRef:j.jobRef});
           if(step.status==='passed')pass(s,j.section,'ai');
           if(isBodyOutline(s)&&!isTwoQuestionOutline(s)&&j.section!==Q51_PAIR)step.direction=input.result.direction;
           if(isPractice01Ideas(s)&&j.section!==Q51_PAIR)queuePractice01Pair(s);
           if(isFashionIdeas(s)&&j.section==='body2_topic')step.fashionStance=input.result.stance;
-          if(isLesson6Outline(s))step.dimensions=Object.keys(input.result.coverage);
+          if(isLesson6Outline(s)){
+            step.dimensions=Object.keys(input.result.coverage);
+            currentLesson6Rule(s);
+          }
         } else {
           if(!vocabEligible(s,j.ideaIndex,j.bodyIndex)||s.vocabulary[vocabularyKey(s,j.ideaIndex,j.bodyIndex)]?.jobRef!==j.jobRef)fail('VOCAB_STALE',409);
           s.vocabulary[vocabularyKey(s,j.ideaIndex,j.bodyIndex)]={status:'ready',jobRef:j.jobRef,sourceHash:j.snapshotHash,groups:input.result};

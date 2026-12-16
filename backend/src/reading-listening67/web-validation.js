@@ -70,6 +70,7 @@ export function validateAudit(value,targets,profile,chooseIssue,feedbackStatesPr
       return row;
     });
     const decision=chooseIssue(normalized,oracle);decisions[id]=decision;accepted[id]=normalized;
+    profile.checkTargetAudit?.({target,oracle,raw:normalized,decision,add});
     if(decision.verdict!=='correct'){
       const explanation=text(raw.why_student_wrong);
       if(explanation.length<18||explanation.length>520)add(id,'why_student_wrong','AI_EXPLANATION_LENGTH','Viết giải thích cụ thể dài 18–520 ký tự.','feedback');

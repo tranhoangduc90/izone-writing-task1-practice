@@ -32,7 +32,7 @@ export async function authenticateReading67Homework(q,{authenticate,ownerEntry,c
   if(docId&&ownerEntry)await ownerEntry.assert(docId,legacy);
   return legacy;
 }
-export function createReading67WebRouter({store,content,grader,authenticate,identity,config={},homework,registerCta,adminKey,practice,ownerEntry,classroomHomework,registerClassroomCopy,journal,materialsSupport,materialsRevisions}){
+export function createReading67WebRouter({store,content,grader,authenticate,identity,config={},homework,registerCta,adminKey,practice,ownerEntry,classroomHomework,registerClassroomCopy,journal,materialsSupport,materialsRevisions,butterflies}){
   assertMaterialsSupportScope(materialsRevisions?.candidate.content??content,materialsSupport);
   if(journal)store=journal.observe(store);
   const baseSaveInput=makeSaveInput(config.flagCount||4);
@@ -47,7 +47,7 @@ export function createReading67WebRouter({store,content,grader,authenticate,iden
     classId:z.string().max(61).refine(value=>/^-?[1-9]\d{0,18}$/.test(value)||isClassroomHomeworkScope(value)),
   });
   const makeScope=person=>({ownerId:person.ownerId,courseId:person.courseId,code:content.code,version:content.version});
-  const scope=q=>makeScope(q.webIdentity);
+  const scope=q=>({...makeScope(q.webIdentity),...(q.butterfliesAccess?{butterflies:q.butterfliesAccess}:{})});
   const versionContent=version=>materialsRevisions?.contentForVersion(version)??content;
   const revisionContext=current=>materialsRevisions?{
     storageVersion:materialsRevisions.storageVersion,
@@ -161,7 +161,7 @@ export function createReading67WebRouter({store,content,grader,authenticate,iden
     router.options('/journal-events',collect);
     router.post('/journal-events',collect);
   }
-  router.use(async(q,r,next)=>{try{requireOpen();q.webIdentity=await authenticateReading67Homework(q,{authenticate,ownerEntry,classroomHomework,materialsSupport});next();}catch(error){next(error);}});
+  router.use(async(q,r,next)=>{try{requireOpen();q.webIdentity=await authenticateReading67Homework(q,{authenticate,ownerEntry,classroomHomework,materialsSupport:materialsSupport||butterflies});next();}catch(error){next(error);}});
   if(journal?.recoverContexts){
     router.post('/journal-context',route(async(q,r)=>{
       r.set('Cache-Control','no-store');
@@ -171,12 +171,25 @@ export function createReading67WebRouter({store,content,grader,authenticate,iden
     }));
   }
   router.get('/lesson',route(async(q,r)=>{
+    const lessonFlow=await butterflies?.open(scope(q),q.webIdentity);
+    if(butterflies)r.set('Cache-Control','no-store');
+    if(lessonFlow?.stage==='pre')return r.json({ok:true,identity:q.webIdentity,butterflies:lessonFlow});
     const learningSupport=await materialsSupport?.forLearner(q.webIdentity);
     if(materialsSupport)r.set('Cache-Control','no-store');
     const draft=materialsRevisions?await store.draft(scope(q)):null;
     const active=materialsRevisions?.byPin(draft.graderHash)??{content,grader};
-    return r.json({ok:true,content:active.content,...revisionContext(active.content),identity:q.webIdentity,grader:{hash:active.grader.pins.sha256,version:active.grader.pins.workflowVersion},mode:'local_test_real_grading',...(learningSupport?{learningSupport}:{})});
+    return r.json({ok:true,content:active.content,...(!butterflies||lessonFlow?revisionContext(active.content):{}),
+      ...(lessonFlow?{butterflies:lessonFlow}:{}),identity:q.webIdentity,grader:{hash:active.grader.pins.sha256,version:active.grader.pins.workflowVersion},mode:'local_test_real_grading',...(learningSupport?{learningSupport}:{})});
   }));
+  if(butterflies){
+    router.post('/butterflies/progress',route(async(q,r)=>{
+      r.set('Cache-Control','no-store');
+      r.json({ok:true,...await butterflies.progress(scope(q),q.body)});
+    }));
+    router.use((q,r,next)=>{
+      butterflies.guard(scope(q),q).then(access=>{q.butterfliesAccess=access;next();},next);
+    });
+  }
   router.get('/draft',route(async(q,r)=>r.json(draftReceipt(q,r,await store.draft(scope(q))))));
   if(observing){
     router.get('/status',route((q,r)=>observedStatus(scope(q),q,r)));

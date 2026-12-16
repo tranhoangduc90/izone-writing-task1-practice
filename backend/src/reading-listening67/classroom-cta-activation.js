@@ -330,6 +330,9 @@ export function createCtaActivation({store,cadence,readClasses,getPortal,getMapp
   }
   async function scheduled({row,source,product,event,document,register,assertOwnership}) {
     if (!ok(await store.policy(),row.courseId))return null;
+    // Native jobs keep the prefixed trace ID. The work and target journals share its UUID.
+    const nativeRun=/^cta-run-([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/i.exec(row.runId);
+    if(nativeRun)row={...row,runId:nativeRun[1]};
     const receipt=await store.register(row,register);
     if(receipt.className!==event.class_name||receipt.status!=='registered')failure('CTA_CLASS_MISMATCH');
     await assertOwnership();

@@ -205,7 +205,19 @@ for(const rollout of ['off','all'])test('PostgreSQL journal, two clocks, lost AC
     activation:createCtaActivation(services)});
   const event={doc_id:id,classroom_course_id:c.courseId,coursework_id:workId(c.courseId),class_name:c.classCode,
     student_id:context.source.classroom.studentId,submission_id:context.source.classroom.submissionId};
-  assert.equal((await scheduled(event,code,await docs.read(id),context)).status,'verified');
+  // The native retry queue retains its trace prefix. Both activation tables store UUIDs.
+  for(const prefix of ['', 'cta-run-']){
+    const uuid=randomUUID();
+    context.runId=prefix+uuid;
+    assert.equal((await scheduled(event,code,await docs.read(id),context)).status,'verified');
+    assert.equal(context.runId,prefix+uuid);
+    for(const table of ['work','target']){
+      const {rows}=await db.query('SELECT count(*)::int n FROM reading_listening67.cta_activation_'+table+
+        ' WHERE run_id=$1 AND product=$2 AND code=$3',[uuid,'listening_homework',code]);
+      assert.equal(rows[0].n,1,table);
+    }
+    assert.equal(writes.get(id+code),1);
+  }
   assert.equal(writes.get(id+code),1);
   const unchanged=await docs.read(id);
   const changed=await docs.read(id);

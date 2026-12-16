@@ -148,7 +148,11 @@ test('Classroom source pins the exact personal copy and eligibility to the live 
   await assert.rejects(f.source.attest(f.first),rejected('CLASSROOM_HOMEWORK_REQUIRES_ERP_REVIEW'));
 });
 
+const butterflies = {...metadata, code:'67-reading-homework-butterflies-britain-tfng', homeworkLesson:12,
+  version:'butterflies-tfng-l12-20261027-v1'};
 for (const [product, lesson, mapped] of [
+  ['Butterflies', butterflies, true],
+  ['Butterflies', butterflies, false],
   ['Reading', metadata, false],
   ['Reading', metadata, true],
   ['Listening', {...metadata,code:'67-listening-horton-castle'}, false],
@@ -245,9 +249,16 @@ for (const [product, lesson, mapped] of [
     const picker='/student/classroom/name-picker';
     const selection={classId:'1370',studentRef};
     if(mapped) {
-      const choice=(await client.post(picker).send({documentId:ids.doc}).expect(200)).body.choice;
+      const preview=(await client.post(picker).send({documentId:ids.doc}).expect(200)).body;
+      const {choice}=preview;
+      assert.equal(preview.token,undefined);
+      assert.equal(await count('web_classroom_homework_session'),0);
+      await client.post(picker).send({documentId:ids.doc,choice:{...selection,studentRef:randomUUID()}}).expect(403);
       assert.deepEqual(choice,{...selection,classCode:'CS-TEST',name:'Học viên thử'});
       await client.post(picker).send({documentId:ids.doc,choice:{...selection,classId:'1371'}}).expect(403);
+      assert.equal(await count('web_classroom_homework_session'),0);
+      assert.equal(await count('web_draft'),0);
+      assert.equal(await count('web_attempt'),0);
       const {token}= (await client.post(picker).send({documentId:ids.doc,choice:selection}).expect(200)).body;
       await client.get('/lesson').set('Authorization','Bearer '+token).set('X-Reading-Homework-Document',ids.doc).expect(200);
       await client.get('/lesson').set('Authorization','Bearer '+token).set('X-Reading-Homework-Document',ids.second).expect(401);

@@ -1,6 +1,7 @@
 /** Thêm bài vào cùng sản phẩm Homework; mỗi hàng chấm/Docs được giới hạn theo mã và phiên bản. */
 import {readFile} from 'node:fs/promises';
 import {createReading67HeadingsLesson} from './web-headings-lesson.js';
+import {loadButterfliesRuntime} from './butterflies-runtime.js';
 import {loadReading67TfngGrader} from './web-tfng-grader.js';
 import {loadGreenRoofsGrader} from './web-green-roofs-grader.js';
 import {loadReading67SentenceGrader} from './web-sentence-grader.js';
@@ -25,11 +26,13 @@ export async function createAdditionalReading67Lessons({configs=[],db,context,in
   const ownerSource=config.homework?.owner?.kind==='http'?createReading67OwnerSource({context,classScope:config.autoOpenCourse67===false?null:context.classScope,allowedClassIds,url:config.homework.owner.url,key:(await readFile(config.homework.owner.keyFile,'utf8')).trim()}):null;
   const identity=createReading67WebIdentity({db,context,classScope:config.autoOpenCourse67===false?null:context.classScope,allowedClassIds,verifyGoogle,ownerSource,cookiePath,includeEmptyClasses:true});
   const homeworkRuntime=config.homework?.enabled?await createReading67HomeworkRuntime({config:config.homework,db,content,identity,ownerSource,verifyGoogle,managedCodes,sharedDocs}):null;
-  const store=createReading67WebStore({db,grader,homework:homeworkRuntime?.homework,jobScope:{code:content.code,version:content.version}});
+  const butterflies=await loadButterfliesRuntime({config:config.butterflies,db,identity,content,grader});
+  const materialsRevisions=butterflies?.revisions;
+  const store=createReading67WebStore({db,grader,materialsRevisions,beforeWrite:butterflies?.beforeWrite,beforeSubmit:butterflies?.beforeSubmit,homework:homeworkRuntime?.homework,jobScope:{code:content.code,version:content.version}});
   await store.recoverExpired();
-  const worker=createReading67WebWorker({store,grader,onError:error=>console.error(JSON.stringify({event:'reading_homework_grading_error',lesson:content.lesson,code:error.code||'FAILED'}))});
-  const router=createReading67WebRouter({store,content,grader,identity,authenticate:identity.authenticate,ownerEntry:homeworkRuntime?.ownerEntry,classroomHomework:homeworkRuntime?.classroomHomework,registerClassroomCopy:homeworkRuntime?.registerClassroomCopy,homework:homeworkRuntime?.homework,registerCta:homeworkRuntime?.registerCta,adminKey:homeworkRuntime?.adminKey,config:{studentsOpen:config.studentsOpen,homeworkEnabled:!!homeworkRuntime,homeworkMode:homeworkRuntime?.mode,demo,demoGoogle:demo,googleClientId,authority:demo?'fixture':'Reading context V1'}});
-  runtimes.push({route:config.route,code:content.code,version:content.version,store,router,cta:homeworkRuntime?{code:content.code,registerCta:homeworkRuntime.registerCta,adminKey:homeworkRuntime.adminKey}:null,async start(){worker.start();homeworkRuntime?.start();},async close(){await worker.close();await homeworkRuntime?.close();}});
+  const worker=createReading67WebWorker({materialsRevisions,store,grader,onError:error=>console.error(JSON.stringify({event:'reading_homework_grading_error',lesson:content.lesson,code:error.code||'FAILED'}))});
+  const router=createReading67WebRouter({store,content,grader,identity,materialsRevisions,butterflies,authenticate:identity.authenticate,ownerEntry:homeworkRuntime?.ownerEntry,classroomHomework:homeworkRuntime?.classroomHomework,registerClassroomCopy:homeworkRuntime?.registerClassroomCopy,homework:homeworkRuntime?.homework,registerCta:homeworkRuntime?.registerCta,adminKey:homeworkRuntime?.adminKey,config:{studentsOpen:config.studentsOpen,homeworkEnabled:!!homeworkRuntime,homeworkMode:homeworkRuntime?.mode,demo,demoGoogle:demo,googleClientId,authority:demo?'fixture':'Reading context V1'}});
+  runtimes.push({route:config.route,code:content.code,version:content.version,store,router,cta:homeworkRuntime?{code:content.code,registerCta:homeworkRuntime.registerCta,adminKey:homeworkRuntime.adminKey}:null,async start(){worker.start();homeworkRuntime?.start();},async close(){await worker.close();await homeworkRuntime?.close();await butterflies?.close();}});
  }
  return runtimes;
 }

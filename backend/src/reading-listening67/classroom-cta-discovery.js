@@ -297,7 +297,14 @@ export function createPausedLearnerReader(pool) {
    AND i.google_user_id=m.classroom_user_id AND trim(i.google_email_snapshot)<>''
    AND lower(trim(m.classroom_email_snapshot))=lower(trim(i.google_email_snapshot))
    AND e.source_state='active' AND e.last_seen_at BETWEEN now()-interval '24 hours' AND now()
-   AND lower(trim(e.registration_status)) ='on_hold') IS TRUE)`, [courseId]);
-    return new Set(rows.filter(r => r.registration === 'on_hold').map(r => r.student));
+   AND lower(trim(e.registration_status)) IN ('on_hold','transferred')) IS TRUE)`, [courseId]);
+    // Transfers are local to this enrollment. Never carry a dismissal across courses.
+    const excluded = new Set();
+    const transferred = new Set();
+    for (const {student, registration} of rows) {
+      if (registration === 'transferred') transferred.add(student);
+      if (registration === 'on_hold' || registration === 'transferred') excluded.add(student);
+    }
+    return Object.assign(excluded, { transferred });
   };
 }

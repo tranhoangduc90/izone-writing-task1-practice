@@ -81,3 +81,33 @@ test('A held copy closes its own incident only, without erasing evidence or mask
   item.targets[1].overdue=true;
   assert.equal((await poll(['400'])).unknown,1);
 });
+
+test('A transfer excludes only the former class and ends on re-enrollment', async () => {
+  let status = 'transferred';
+  const read = createPausedLearnerReader({async query(sql,[course]) {
+    return {rows:[{student:'400',registration:course==='100'?status:'on_going'},
+      {student:'401',registration:null},{student:'402',registration:'cancelled'}]};
+  }});
+  assert.deepEqual([...await read('100')], ['400']);
+  assert.deepEqual([...await read('101')], []);
+  status='on_going';
+  assert.deepEqual([...await read('100')], []);
+});
+
+test('Transfers and holds have separate counters, unlinked learners remain visible', async () => {
+  const readPaused=createPausedLearnerReader({async query(){
+    return {rows:[{student:'400',registration:'transferred'},{student:'401',registration:'on_hold'}]};
+  }});
+  const events=[], kept=[];
+  const run=createClassroomCtaProducer({readPaused,ownsScope:async()=>true,withScanLock:f=>f(),
+    log:r=>events.push(r),discover:async()=>({courseId:'100',sources:['400','401','402'].map(source),counts:{},speaking:[]}),
+    store:{async sourceBatch({sources}){
+      kept.push(...sources.map(s=>s.classroom.studentId));
+      return {sources:sources.map(s=>({...s.classroom,documentId:s.documentId,saved:true,ctaNeeded:false}))};
+    }}});
+  const {counts}=await run(scope);
+  assert.deepEqual(kept,['402']);
+  assert.equal(counts.pausedCopies,1);
+  assert.equal(counts.transferredCopies,1);
+  assert.deepEqual(events.filter(x=>x.stage==='enrollment').map(x=>[x.outcome,x.count]),[['on_hold',1],['transferred',1]]);
+});

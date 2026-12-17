@@ -183,10 +183,20 @@ export function createClassroomHomework({db, source, metadata, verifyGoogle, rea
   }
 
   function canChooseName(target) {
+    // Only mapped copies of published lessons can use the verified profile.
+    // namePicker rechecks the live owner, class and issued CTA before every session.
     return [
       '67-reading-materials-beyond-concrete-matching-information-nen-cap-1',
       '67-reading-homework-butterflies-britain-tfng',
+      '67-reading-materials-to-take-us-beyond-concrete-matching-people',
+      '67-reading-athletes-and-stress',
+      '67-reading-green-roofs',
+      '67-reading-the-desolenator',
       '67-listening-horton-castle',
+      '67-listening-natural-dyes',
+      '67-listening-scandinavian-studies',
+      '67-listening-paper-on-public-libraries',
+      '67-listening-origami',
     ].includes(metadata.code) &&
       Boolean(target.authorityClassId && target.authorityStudentRef);
   }

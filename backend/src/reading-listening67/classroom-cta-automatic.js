@@ -94,7 +94,7 @@ function productScope(adapter) {
 
 export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallbackDocs, adapters,
   maxCourses = 12, maxAssignments = 12, maxCopies = 4, maxScheduleCourses = 0,
-  log = () => {}, clock = Date.now, classroomSchedules, quotaRetry, activation, cadence, readScope,
+  log = () => {}, clock = Date.now, classroomSchedules, quotaRetry, activation, cadence, readScope, readPaused,
   withReason=(_details,action)=>action() }) {
   if ((fallbackGet !== undefined && typeof fallbackGet !== 'function') ||
       (fallbackDocs !== undefined && (typeof fallbackGet !== 'function' || typeof fallbackDocs?.read !== 'function')) ||
@@ -524,7 +524,7 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
       for (const item of work) {
         const { courseId, courseworkId, sourceVersion, templateIds } = item;
         const scope = { courseId, courseWorkId: courseworkId };
-        let native,unavailable;
+        let native,unavailable,pausedLearners;
         const visit=lane?.visit(item);
         const included=products.filter(adapter=>adapter.includes(audience,courseId,courseworkId));
         const order=visit?.expedited?visit.order(included):included;
@@ -585,7 +585,9 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
                 result.attachedTemplateOnly = (result.attachedTemplateOnly ?? 0) + attachedTemplateOnly;
                 countedInventory = true;
               }
-              const copies = native.sources.sort((left, right) => classroomSourceKey(left).localeCompare(classroomSourceKey(right)));
+              // Keep the complete inventory for activation.sync. Only rotate through eligible work.
+              const paused = pausedLearners ??= readPaused && native.sources.length ? await readPaused(courseId) : new Set();
+              const copies = native.sources.filter(row => !paused.has(row.classroom.studentId)).sort((left, right) => classroomSourceKey(left).localeCompare(classroomSourceKey(right)));
               const key = JSON.stringify([courseId, courseworkId, product.name, match.code]);
               const cursor = (copyOffsets.get(key) ?? 0) % Math.max(1, copies.length);
               const inspectIssued=beforeRollout&&product.inspectIssuedCopy;
@@ -656,7 +658,7 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
               }
               if(visit?.expedited&&attemptedCopies)visit.advance(product.name);
               emit('automatic_classroom_assignment', runId, { ...logScope, status: receipt.status, created: receipt.created,
-                submissions, waitingForDocs, attachedTemplateOnly, copyCount: copies.length, attemptedCopies, readOnly });
+                submissions, waitingForDocs, attachedTemplateOnly, copyCount: native.sources.length, pausedCopies: native.sources.length - copies.length, attemptedCopies, readOnly });
             } catch (error) {
               const errorId = automaticCtaErrorCode(error);
               if(product.name==='speaking_homework' &&

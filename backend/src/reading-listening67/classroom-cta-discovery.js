@@ -276,3 +276,28 @@ export function createClassroomCtaDiscovery({ get, maxPages = 100 }) {
       ...(members?{copySignal:copyDigest(members)}:{}),...(states?{statusDigest:copyDigest(states)}:{}) };
   };
 }
+
+// An exclusion from delivery, never an authorization to register or revoke a learner.
+// Read a new course snapshot for each scan. An absent or ambiguous row changes nothing.
+export function createPausedLearnerReader(pool) {
+  return async courseId => {
+    const { rows } = await pool.query(`SELECT m.classroom_user_id AS student, min(lower(trim(e.registration_status))) AS registration
+ FROM mapping.classroom_course_mapping c
+ JOIN mapping.student_mapping_review m ON m.erp_course_class_id=c.erp_course_class_id
+   AND m.classroom_course_id=c.classroom_course_id
+ LEFT JOIN mapping.student_identity_mapping i ON i.erp_student_contact_id=m.erp_student_contact_id
+ LEFT JOIN mapping.erp_class_membership_snapshot e ON e.erp_course_class_id=c.erp_course_class_id
+   AND e.erp_student_contact_id=m.erp_student_contact_id
+ WHERE c.classroom_course_id=$1 AND c.status='approved'
+   AND (SELECT count(*) FROM mapping.classroom_course_mapping x WHERE x.classroom_course_id=$1)=1
+   AND (SELECT count(*) FROM mapping.classroom_course_mapping x WHERE x.erp_course_class_id=c.erp_course_class_id
+        AND x.status='approved' AND x.classroom_course_id IS NOT NULL)=1
+ GROUP BY m.classroom_user_id
+ HAVING count(*)=1 AND bool_and((m.status='approved' AND i.status='approved'
+   AND i.google_user_id=m.classroom_user_id AND trim(i.google_email_snapshot)<>''
+   AND lower(trim(m.classroom_email_snapshot))=lower(trim(i.google_email_snapshot))
+   AND e.source_state='active' AND e.last_seen_at BETWEEN now()-interval '24 hours' AND now()
+   AND lower(trim(e.registration_status)) ='on_hold') IS TRUE)`, [courseId]);
+    return new Set(rows.filter(r => r.registration === 'on_hold').map(r => r.student));
+  };
+}

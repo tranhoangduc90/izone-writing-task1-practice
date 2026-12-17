@@ -188,6 +188,32 @@ export function writingReadback(read,row,receipt,source){
   return {...read,status:'verified',readbackOnly:true};
 }
 
+// Delivery alerts count current obligations only. Retain the journal and the full
+// Classroom inventory so a returning learner is not mistaken for a new owner.
+export async function enrollmentOverview(rows,accounts,readPaused) {
+  if(!readPaused)return rows;
+  const paused=new Set();
+  for(const id of new Set(rows.map(r=>r.courseId))){
+    for(const student of await readPaused(id))paused.add(tag([id,student]));
+  }
+  return rows.map(row=>{
+    if(!row.targets?.length)return row;
+    const targets=row.targets.map(t=>paused.has(accounts.get(t.key))?{...t,status:'paused'}:t);
+    const active=targets.filter(t=>t.status!=='paused');
+    const n=targets.length-active.length;
+    if(!n)return row;
+    const pending=active.filter(t=>t.status!=='verified');
+    const count=status=>active.filter(t=>t.status===status).length;
+    const excluding=value=>value==null?value:Math.max(0,value-n);
+    return {...row,targets,paused:n,expected:excluding(row.expected),copies:excluding(row.copies),
+      observed:excluding(row.observed),verified:count('verified'),review:count('review'),
+      unknown:count('unknown')+active.filter(t=>t.status==='running'&&t.overdue).length,
+      awaiting:active.filter(t=>t.status==='verified'&&t.reason===waitingForLearner).length,
+      pendingReason:pending.map(t=>t.reason).filter(Boolean).sort()[0]??null,
+      oldest:pending.map(t=>t.firstSeen).filter(Boolean).sort()[0]??null};
+  });
+}
+
 // One open incident per assignment and button. Repeated inventory passes and restarts
 // must not multiply the alert. A missing or incomplete read can never close it.
 export function updateActivationAlerts(state,rows,now,trace){
@@ -202,7 +228,7 @@ export function updateActivationAlerts(state,rows,now,trace){
     if(item.unknown)reason='CTA_ACK_RECONCILIATION_REQUIRED';
     else if(item.review)reason='CTA_TARGET_REVIEW_REQUIRED';
     else if(expected===null)reason='CTA_SOURCE_NOT_READY';
-    else if(expected===0)reason='CTA_CLASS_EMPTY';
+    else if(expected===0&&!item.paused)reason='CTA_CLASS_EMPTY';
     else if(copies>verified&&age>=30*minute)reason='CTA_MISSING_AFTER_30M';
     else if(copies>0&&verified===0&&age>=10*minute)reason='CTA_CLASS_NO_LINK_10M';
     else if(expected>copies)reason='CTA_WAITING_FOR_DOCS';
@@ -210,7 +236,7 @@ export function updateActivationAlerts(state,rows,now,trace){
     else if(item.reason)reason='CTA_ASSIGNMENT_BLOCKED';
     const scope={courseId,courseWorkId,product,assignmentCode};
     if(!reason){
-      if(before&&copies>0&&verified===copies&&expected===copies&&!sourceGap){
+      if(before&&(copies>0||item.paused)&&verified===copies&&expected===copies&&!sourceGap){
         trace('activation_resolved',{...scope,previous:before.reason,verified});
         alerts.delete(key);
       }
@@ -227,7 +253,7 @@ export function updateActivationAlerts(state,rows,now,trace){
   state.alerts=[...alerts];
 }
 
-export function createCtaActivation({store,cadence,readClasses,getPortal,getMappings,docs,lockDocument,dispatchDocument,nativeStore,verifyCopy,autoEnroll=false,log=()=>{},clock=Date.now}) {
+export function createCtaActivation({store,cadence,readClasses,readPaused,getPortal,getMappings,docs,lockDocument,dispatchDocument,nativeStore,verifyCopy,autoEnroll=false,log=()=>{},clock=Date.now}) {
   async function execute({row,source,product,receipt,event,details,task,checkScope,document,locked=false}) {
     const key=activationKey(row,source);
     const action=async()=>{
@@ -578,7 +604,7 @@ export function createCtaActivation({store,cadence,readClasses,getPortal,getMapp
               memo.copyPollAt=clock();
             }
           }
-          const activeRows=current.filter(r=>work.has(r.courseId+'/'+r.courseWorkId));
+          const activeRows=await enrollmentOverview(current.filter(r=>work.has(r.courseId+'/'+r.courseWorkId)),accounts,readPaused);
           updateActivationCases(state,activeRows,accounts,clock(),trace);
           updateActivationAlerts(state,activeRows,clock(),trace);
         }catch(e){

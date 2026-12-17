@@ -110,7 +110,7 @@ function validatePlan(plan, document, { id, classCode, assignmentCode }) {
     && update.range.endIndex === hits[0].startIndex + anchor.length, 'SPEAKING_PLAN_RANGE_MISMATCH');
 }
 
-export function createK67SpeakingCta({ api, docs, lockDocument, ownsScope, getSnapshot, nativeInventory, log = () => {} }) {
+export function createK67SpeakingCta({ api, docs, readPaused, lockDocument, ownsScope, getSnapshot, nativeInventory, log = () => {} }) {
   async function sync(scope, snapshot) {
     const payload = copySnapshot(scope, snapshot);
     const result = await api.sync(payload);
@@ -198,7 +198,9 @@ export function createK67SpeakingCta({ api, docs, lockDocument, ownsScope, getSn
       const { pending } = await sync(scope, snapshot);
       let verified = 0;
       const errors = [];
+      const paused = readPaused && pending.length ? await readPaused(scope.courseId) : new Set();
       for (const row of pending) {
+        if (paused.has(row.userId)) continue;
         try {
           await lockDocument(row.documentId, async () => {
             await assertOwnership();

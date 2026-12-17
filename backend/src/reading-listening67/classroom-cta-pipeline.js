@@ -36,7 +36,7 @@ function indexSources(sources, scope) {
 }
 
 // Keep scheduler ownership, transport delivery and a durable worker receipt distinct.
-export function createClassroomCtaProducer({ store, discover, publish, ownsScope, recordOtherSources, withScanLock, log = () => {} }) {
+export function createClassroomCtaProducer({ store, discover, readPaused, publish, ownsScope, recordOtherSources, withScanLock, log = () => {} }) {
   const assertOwnership = async scope => requireCta(await ownsScope(scope) === true, 'CTA_SCOPE_NOT_OWNED');
   async function scanScope(scope, runId, legacyRun) {
     let failureCode;
@@ -47,10 +47,18 @@ export function createClassroomCtaProducer({ store, discover, publish, ownsScope
       await assertOwnership(scope);
       const scan = await discover(scope);
       requireCta(scan.courseId === scope.courseId, 'CTA_SCAN_SCOPE_MISMATCH');
-      const candidates = scope.documentId ? scan.sources.filter(source => source.documentId === scope.documentId) : scan.sources;
-      const sources = indexSources(candidates, scope);
+      const inventory = scope.documentId ? scan.sources.filter(source => source.documentId === scope.documentId) : scan.sources;
+      const sources = indexSources(inventory, scope);
       if (scope.documentId) requireCta(sources.size === 1, 'CTA_MANUAL_DOCUMENT_NOT_FOUND');
       discovered = sources.size;
+      // Validate the whole inventory before selecting work. Do not remove Classroom submissions.
+      const paused = readPaused && inventory.length ? await readPaused(scope.courseId) : new Set();
+      const candidates = inventory.filter(row => !paused.has(row.classroom.studentId));
+      const excluded = inventory.length - candidates.length;
+      if (excluded) {
+        scan.counts = { ...scan.counts, pausedCopies: excluded };
+        log({ stage: 'enrollment', runId, classCode: scope.classCode, outcome: 'on_hold', count: excluded });
+      }
       for (let offset = 0; offset < candidates.length; offset += 20) {
         await assertOwnership(scope);
         const batch = candidates.slice(offset, offset + 20);

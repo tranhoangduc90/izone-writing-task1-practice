@@ -111,3 +111,24 @@ test('Transfers and holds have separate counters, unlinked learners remain visib
   assert.equal(counts.transferredCopies,1);
   assert.deepEqual(events.filter(x=>x.stage==='enrollment').map(x=>[x.outcome,x.count]),[['on_hold',1],['transferred',1]]);
 });
+
+test('Confirmed withdrawal requires same class, exact event and a single current match', async () => {
+  const item={course:'100',student:'400',class:'800',contact:'900',stamp:'2026-12-17 00:00:00+00'};
+  let matches=[{}],checks=0;
+  const read=createPausedLearnerReader({async query(sql,args) {
+    if (args.length===1) return {rows:[{student:'401',registration:'dropped'}]};
+    assert.deepEqual(args,['100','800','900',item.stamp,'400']);
+    checks++;
+    return {rows:matches};
+  }},[item]);
+  assert.equal((await read('101')).size,0);
+  assert.equal(checks,0);
+  assert.deepEqual([...await read('100')],['400']);
+  assert.equal((await read('100')).dropped.has('400'),true);
+  matches=[];
+  assert.equal((await read('100')).size,0);
+  matches=[{},{}];
+  assert.equal((await read('100')).size,0);
+  assert.throws(()=>createPausedLearnerReader({},[item,{...item,student:'402'}]),/CONFLICT/);
+  assert.throws(()=>createPausedLearnerReader({},[{...item,student:''}]),/INVALID/);
+});

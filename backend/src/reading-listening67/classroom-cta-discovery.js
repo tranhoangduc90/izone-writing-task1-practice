@@ -279,7 +279,16 @@ export function createClassroomCtaDiscovery({ get, maxPages = 100 }) {
 
 // An exclusion from delivery, never an authorization to register or revoke a learner.
 // Read a new course snapshot for each scan. An absent or ambiguous row changes nothing.
-export function createPausedLearnerReader(pool) {
+// Private, operator-confirmed withdrawals only. Never create an identity binding.
+// The registration timestamp pins the confirmation to a single enrollment event.
+export function createPausedLearnerReader(pool, withdrawals = JSON.parse(process.env.K67_CTA_CONFIRMED_WITHDRAWALS || '[]')) {
+  requireSource(Array.isArray(withdrawals) && withdrawals.every(x => x &&
+    [x.course,x.class,x.contact].every(numericId) && typeof x.student==='string' && /^[1-9][0-9]{0,24}$/.test(x.student) && typeof x.stamp==='string' && x.stamp.length>0),
+    'CTA_WITHDRAWAL_CONFIG_INVALID');
+  for (const field of ['student','contact']) {
+    requireSource(new Set(withdrawals.map(x=>x.course+'/'+x[field])).size===withdrawals.length,
+      'CTA_WITHDRAWAL_CONFLICT');
+  }
   return async courseId => {
     const { rows } = await pool.query(`SELECT m.classroom_user_id AS student, min(lower(trim(e.registration_status))) AS registration
  FROM mapping.classroom_course_mapping c
@@ -305,6 +314,27 @@ export function createPausedLearnerReader(pool) {
       if (registration === 'transferred') transferred.add(student);
       if (registration === 'on_hold' || registration === 'transferred') excluded.add(student);
     }
-    return Object.assign(excluded, { transferred });
+    const dropped = new Set();
+    for (const item of withdrawals.filter(x => x.course === courseId)) {
+      const check = await pool.query(`SELECT 1 FROM mapping.classroom_course_mapping c
+ JOIN mapping.erp_class_membership_snapshot e USING(erp_course_class_id)
+ WHERE c.classroom_course_id=$1 AND c.status='approved' AND c.erp_course_class_id::text=$2
+   AND e.erp_student_contact_id::text=$3 AND e.registration_updated_at::text=$4
+   AND e.source_state='active' AND e.last_seen_at BETWEEN now()-interval '24 hours' AND now()
+   AND lower(trim(e.registration_status))='dropped'
+   AND (SELECT count(*) FROM mapping.classroom_course_mapping a WHERE a.classroom_course_id=$1)=1
+   AND (SELECT count(*) FROM mapping.classroom_course_mapping a WHERE a.erp_course_class_id=c.erp_course_class_id
+        AND a.status='approved' AND a.classroom_course_id IS NOT NULL)=1
+   AND NOT EXISTS (SELECT 1 FROM mapping.student_identity_mapping i
+        WHERE i.google_user_id=$5 OR i.erp_student_contact_id=e.erp_student_contact_id)
+   AND NOT EXISTS (SELECT 1 FROM mapping.student_mapping_review r WHERE r.classroom_course_id=$1
+        AND (r.classroom_user_id=$5 OR r.erp_student_contact_id=e.erp_student_contact_id)
+        AND r.status IS DISTINCT FROM 'superseded')`, [courseId,item.class,item.contact,item.stamp,item.student]);
+      if (check.rows.length===1 && !excluded.has(item.student)) {
+        dropped.add(item.student);
+        excluded.add(item.student);
+      }
+    }
+    return Object.assign(excluded, { transferred, dropped });
   };
 }

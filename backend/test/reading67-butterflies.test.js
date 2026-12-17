@@ -138,3 +138,20 @@ test('Search stop and missing information get separate hints, including blanks a
   assert.equal(show(p).mini,1);
   assert.equal(show(p).explanations.mini[i],'hidden sample');
 });
+
+test('mini distinguishes evidence errors and confirms only verified parts',()=>{
+  function retry(lines,label='TRUE'){
+    const input=state(),p=emptyProgress();
+    input.selections[0].ref[0].evidence=lines;
+    input.selections[0].a[0]=label;
+    const message=run(p,'mini',0,input);
+    assert.equal(show(p).mini,0);
+    assert.doesNotMatch(message,/A1|A2|hidden sample/);
+    return message;
+  }
+  assert.match(retry(['A1']),/thêm/);
+  assert.match(retry(['A1','A2','A3']),/bỏ bớt/i);
+  assert.match(retry(['A1','A3']),/thay/i);
+  assert.match(retry(['A3'],'FALSE'),/chọn lại.*nhãn/i);
+  assert.match(retry(['A1','A2'],'FALSE'),/dẫn chứng.*đúng.*nhãn/i);
+});

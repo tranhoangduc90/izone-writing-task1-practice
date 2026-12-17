@@ -540,6 +540,8 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
           try {
             if(unavailable)break;
             matches = await templateMatches(audience,templateIds,product,item,selectedReader);
+            if(!readOnly&&templateIds.length&&matches.every(m=>!m.errorCode))
+              await visit?.templateRead?.(product.name);
           } catch (error) {
             result.status = 'partial';
             const step = /^CTA_TEMPLATE_HTTP_[45]\d\d$/.test(automaticCtaErrorCode(error)) ? 'read_template' : 'match_source';
@@ -661,6 +663,12 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
                 submissions, waitingForDocs, attachedTemplateOnly, copyCount: native.sources.length, pausedCopies: native.sources.length - copies.length, attemptedCopies, readOnly });
             } catch (error) {
               const errorId = automaticCtaErrorCode(error);
+              if(assignmentStep==='register_assignment'&&['reading_practice','listening_practice'].includes(product.name)&&
+                  errorId==='CLASSROOM_PRACTICE_EXISTING_SOURCE'){
+                if(visit&&!readOnly)await visit.error(product.name,match.code,error);
+                emit('automatic_classroom_assignment',runId,{...logScope,status:'existing',reason:errorId,readOnly});
+                continue;
+              }
               if(product.name==='speaking_homework' &&
                   ['CLASSROOM_SPEAKING_USE_NAME_PICKER','CLASSROOM_SPEAKING_EXISTING_SOURCE'].includes(errorId)) {
                 emit('automatic_classroom_assignment',runId,{...logScope,status:'name_picker',reason:errorId,readOnly});

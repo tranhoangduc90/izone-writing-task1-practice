@@ -56,6 +56,14 @@ export function publicPre(pack) {
   };
 }
 
+function evidenceHint(expected,selected) {
+  const matches=expected.filter(id=>selected.includes(id)).length;
+  if (!matches) return 'Hãy chọn lại câu dẫn chứng phù hợp với ý cần tìm.';
+  if (matches===expected.length) return 'Em đã tìm đủ dẫn chứng. Hãy bỏ bớt câu không cần thiết.';
+  if (matches===selected.length) return 'Giữ các câu đã chọn và tìm thêm dẫn chứng còn thiếu.';
+  return 'Có câu đã khớp. Hãy thay câu không liên quan bằng dẫn chứng còn thiếu.';
+}
+
 function checkQuestion(pack,p,example,i) {
   const q=(example?pack.examples:pack.mini)[i];
   if (!q) fail('BUTTERFLIES_INDEX_INVALID',400);
@@ -65,12 +73,15 @@ function checkQuestion(pack,p,example,i) {
     if (evidence.length!==expected.length || new Set(evidence).size!==evidence.length ||
         !evidence.every(id=>id[0]===section && expected.includes(id))) {
       const extra=i===pack.anchor.index&&j===2?' Chọn hai câu cho biết lịch chiếu trước và sau tháng Chín để chỉ ra bài thực sự đã nói gì.':'';
-      return 'Mảnh '+(j+1)+' · Kiểm lại các câu đã chọn. '+q.hint+extra;
+      const label=record.a[j]===q.labels[j]?'Nhãn T/F/NG đã đúng. ':'';
+      const hint=evidenceHint(expected,evidence.filter(id=>id[0]===section));
+      const retry=label?'':' Kiểm tra lại nhãn T/F/NG của mảnh này.';
+      return 'Mảnh '+(j+1)+' · '+label+hint+retry+' '+q.hint+extra;
     }
   }
   const labels=record.a.slice(0,3);
   if (labels.includes('FALSE') && labels.includes('NOT GIVEN')) return 'Có cả F và NG. Kiểm lại chức năng thông tin của từng mảnh.';
-  for (let j=0;j<3;j++) if (labels[j]!==q.labels[j]) return 'Mảnh '+(j+1)+' · '+(example?pack.sampleNeeds[j]:q.view[4][j]);
+  for (let j=0;j<3;j++) if (labels[j]!==q.labels[j]) return 'Mảnh '+(j+1)+' · '+(example?pack.sampleNeeds[j]:'Dẫn chứng đã đúng. Hãy xem lại nhãn T/F/NG. '+q.view[4][j]);
   if (!example && i===pack.anchor.index) {
     const stopOk=record.a[4]===pack.anchor.stop;
     const missingOk=record.a[5]===pack.anchor.missing;

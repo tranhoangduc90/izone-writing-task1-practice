@@ -93,7 +93,7 @@ export function activationCourses(snapshot,rows,managed,quarantined=new Set()) {
   return {courses:courses.filter(c=>!blocked.has(c.courseId)),missing,blocked};
 }
 
-const movedReview=prior=>prior?.status==='review'&&['CTA_POSITION_CHANGED','DOC_TARGET_CHANGED'].includes(prior.reason);
+const movedReview=prior=>prior?.status==='review'&&prior.reason==='CTA_POSITION_CHANGED'&&!!prior.position_hash;
 function recheckReadOnly(row,prior,now) {
   if(prior?.status!=='review'||!(prior.next===Infinity||prior.next<=now))return false;
   if(movedReview(prior))return homework.has(row.product)||['reading_practice','listening_practice','writing_homework','writing_fast_food'].includes(row.product);

@@ -124,18 +124,18 @@ export function createCtaActivationStore({pool, clock=Date.now}) {
     // An old review can only be cleared by a positive product read, never by a writer retry.
     const {rows}=await query(`UPDATE ${prefix}target AS t SET last_seen=now(),run_id=$2,
         status=CASE WHEN $3 THEN 'verified' ELSE 'review' END,
-        position_hash=CASE WHEN $3 AND $9 IN ('CTA_POSITION_CHANGED','DOC_TARGET_CHANGED') THEN $11 ELSE position_hash END,
+        position_hash=CASE WHEN $3 AND $9='CTA_POSITION_CHANGED' THEN $11 ELSE position_hash END,
         verified_at=CASE WHEN $3 THEN coalesce(verified_at,now()) ELSE verified_at END,
         reason=CASE WHEN $3 AND $8 THEN 'CTA_AWAITING_SELF_CONFIRMATION' WHEN $3 THEN NULL
-          WHEN $4::timestamptz IS NOT NULL OR $9 IN ('CTA_POSITION_CHANGED','DOC_TARGET_CHANGED') THEN reason
+          WHEN $4::timestamptz IS NOT NULL OR $9='CTA_POSITION_CHANGED' THEN reason
           WHEN $9='CTA_COPY_REAPPEARED_READBACK' THEN 'CTA_REAPPEARED_COPY_REVIEW_REQUIRED'
           ELSE 'CTA_PRACTICE_UNRESOLVED_REVIEW_REQUIRED' END,
         next_check=CASE WHEN $3 AND $8 THEN now()+interval '30 minutes' WHEN $3 THEN now()+interval '6 hours' ELSE $4 END
-      WHERE target_hash=$1 AND pin=$5 AND position_hash IS NOT DISTINCT FROM $6 AND source_version=$7
+      WHERE target_hash=$1 AND pin=$5 AND position_hash=$6 AND source_version=$7
         AND status='review' AND reason=$9 AND (
           ($9='CLASSROOM_PRACTICE_COPY_CONFLICT' AND product IN ('reading_practice','listening_practice')) OR
           ((($9='CTA_COPY_REAPPEARED_READBACK' AND verified_at IS NOT NULL) OR
-            ($9 IN ('CTA_POSITION_CHANGED','DOC_TARGET_CHANGED') AND (NOT $3 OR $11::text ~ '^[a-f0-9]{64}$')))
+            ($9='CTA_POSITION_CHANGED' AND (NOT $3 OR $11::text ~ '^[a-f0-9]{64}$')))
            AND EXISTS (
              SELECT 1 FROM ${prefix}work w WHERE w.course_id=t.course_id AND w.coursework_id=t.coursework_id
              AND w.product=t.product AND w.code=t.code AND w.source_version=$7 AND w.content_version=$10)))

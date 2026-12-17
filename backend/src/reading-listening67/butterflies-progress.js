@@ -71,8 +71,15 @@ function checkQuestion(pack,p,example,i) {
   const labels=record.a.slice(0,3);
   if (labels.includes('FALSE') && labels.includes('NOT GIVEN')) return 'Có cả F và NG. Kiểm lại chức năng thông tin của từng mảnh.';
   for (let j=0;j<3;j++) if (labels[j]!==q.labels[j]) return 'Mảnh '+(j+1)+' · '+(example?pack.sampleNeeds[j]:q.view[4][j]);
-  if (!example && i===pack.anchor.index && (record.a[4]!==pack.anchor.stop || record.a[5]!==pack.anchor.missing))
-    return 'Dò tiếp đến vùng của câu sau. Đề cần biết giờ bắt đầu hay phim kéo dài bao lâu?';
+  if (!example && i===pack.anchor.index) {
+    const stopOk=record.a[4]===pack.anchor.stop;
+    const missingOk=record.a[5]===pack.anchor.missing;
+    const stopHint='Hãy xem từ khóa của câu '+(i+2)+' rồi tìm câu đầu tiên trong bài đọc bắt đầu nói về nội dung đó. Đó là chốt chặn của câu '+(i+1)+'.';
+    const missingHint='Đọc lại “shorter than before”. Đề hỏi phim bắt đầu lúc mấy giờ hay phim kéo dài bao lâu?';
+    if (!stopOk && !missingOk) return stopHint+' '+missingHint;
+    if (!stopOk) return 'Em đã xác định đúng loại thông tin còn thiếu. '+stopHint;
+    if (!missingOk) return 'Em đã chọn đúng chốt chặn. '+missingHint;
+  }
   if (record.a[3]!==q.conclusion) return 'Hãy tổng hợp lại cả ba nhãn để kết luận.';
   (example?p.examples:p.mini)[i]=true;
   return '';

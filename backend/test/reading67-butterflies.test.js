@@ -116,3 +116,25 @@ test('Audit isolates responses across jobs, rejects unsupported certainty and in
   assert.deepEqual(issues,['AI_UNSUPPORTED_CLAIM','AI_QUOTE_NOT_EXACT','AI_RECHECK_UNIT']);
   assert.throws(()=>parseButterfliesPolicy('{}'),/PIN_MISMATCH/);
 });
+
+test('Search stop and missing information get separate hints, including blanks and retries',()=>{
+  const i=pack.anchor.index, p=emptyProgress();
+  const attempt=(stop,missing)=>{
+    const input=state();
+    input.selections[i].a.splice(4,2,stop,missing);
+    return run(p,'mini',i,input);
+  };
+  for (const [stop,missing] of [['C2','Giờ chiếu'],['','Giờ chiếu'],['D2','Lý do đổi giờ'],['D2',''],['C2','Lý do đổi giờ'],[null,null]]) {
+    const hint=attempt(stop,missing);
+    assert.equal(hint.includes('từ khóa'),stop!==pack.anchor.stop);
+    assert.equal(hint.includes('kéo dài bao lâu'),missing!==pack.anchor.missing);
+    assert.equal(hint.includes('đúng loại thông tin'),missing===pack.anchor.missing);
+    assert.equal(hint.includes('đúng chốt chặn'),stop===pack.anchor.stop);
+    assert.doesNotMatch(hint,/D2|Giờ chiếu|hidden sample/);
+    assert.equal(show(p).mini,0);
+    assert.equal(show(p).explanations.mini[i],null);
+  }
+  assert.equal(attempt(pack.anchor.stop,pack.anchor.missing),'');
+  assert.equal(show(p).mini,1);
+  assert.equal(show(p).explanations.mini[i],'hidden sample');
+});

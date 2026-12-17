@@ -8,6 +8,7 @@ import { createCtaGoogleFetch, createCtaGoogleQuotaStore, ctaGoogleIdentity } fr
 import { createK67InternalClient, createK67MappingReader, createK67PortalClient, createK67SpeakingClient, createK67WritingSocketClient } from '../src/reading-listening67/classroom-cta-clients.js';
 import { createAutomaticCtaScope } from '../src/reading-listening67/classroom-cta-cohorts.js';
 import { createK56ClassReader, createK67ClassReader, withK67EnrollmentCheck } from '../src/reading-listening67/classroom-cta-scope.js';
+import { createPausedLearnerReader } from '../src/reading-listening67/classroom-cta-discovery.js';
 import { createK67CtaStack } from '../src/reading-listening67/classroom-cta-stack.js';
 import { createConfirmationInspector } from '../src/reading-listening67/classroom-cta-confirmation.js';
 import { createCtaCadence } from '../src/reading-listening67/classroom-cta-cadence.js';
@@ -261,7 +262,8 @@ if(activationStore){
   await activationStore.policy();
   await activationStore.load();
 }
-const activation=activationStore?createCtaActivation({store:activationStore,cadence,readClasses,log,
+const readPaused = createPausedLearnerReader(mappingPool);
+const activation=activationStore?createCtaActivation({store:activationStore,cadence,readClasses,readPaused,log,
   dispatchDocument:createClassroomCtaDocumentLock({pool,dispatch:true}),
   docs,verifyCopy,lockDocument:lockPracticeDoc,autoEnroll:config.autoEnroll===true,
   nativeStore:scopeStore}):null;
@@ -297,14 +299,14 @@ const practiceVerifier=Object.keys(practiceProducts).length?createPracticeVerifi
 const runAutomatic = autoAdapters.length ? createAutomaticClassroomCtaScan({
   get:classroomGet,fallbackGet:classroomFallbackGet,docs:templateDocs,fallbackDocs:fallbackTemplateDocs,
   adapters:autoAdapters,log,classroomSchedules:practiceReleaseObservation,maxScheduleCourses:config.practiceClassroomScheduleCourses ?? 0,
-  ...automaticScan, quotaRetry: quotaStore, activation, cadence, withReason,
+  ...automaticScan, readPaused, quotaRetry: quotaStore, activation, cadence, withReason,
   readScope:createAutomaticCtaScope({read67:readClasses,read56:createK56ClassReader(mappingPool)}),
 }) : undefined;
 const scanAutomatic = runAutomatic && (input => withReason({automatic:true,runId:input.runId,requestReason:'rotation'},()=>runAutomatic(input)));
 const workSignal = createK67CtaWorkSignal();
 
 const { runtime, manualDocuments, ready } = createK67CtaStack({
-  pool, runtimeVersion, readClasses, scopeStore, classroomGet, classroomFallbackGet, docs, verifyCopy, speakingApi, log,
+  pool, runtimeVersion, readClasses, scopeStore, readPaused, classroomGet, classroomFallbackGet, docs, verifyCopy, speakingApi, log,
   autoEnroll: config.autoEnroll === true, scanAutomatic, cadence, activation, speakingInventory: speakingAdapter,
   onWorkAvailable: workSignal.notify,
   writingConfiguration: writingPool ? {

@@ -111,7 +111,7 @@ export function verifyK67FinalProof(docs) {
   };
 }
 
-export function createK67CtaStack({ pool, runtimeVersion, readClasses, scopeStore, getPortal, getMappings, classroomGet, classroomFallbackGet, resolveSpeakingCourse,
+export function createK67CtaStack({ pool, runtimeVersion, readClasses, scopeStore, readPaused, getPortal, getMappings, classroomGet, classroomFallbackGet, resolveSpeakingCourse,
   docs, verifyCopy, speakingApi, readingHomework, listeningHomework, readingPractice, listeningPractice,
   writingConfiguration, scanAutomatic, cadence, activation, speakingInventory, autoEnroll = false, onWorkAvailable = () => {}, log = () => {} }) {
   const store = createReadingListening67Store({ pool });
@@ -160,7 +160,7 @@ export function createK67CtaStack({ pool, runtimeVersion, readClasses, scopeStor
     return {...result,courses:checked,missing,status:missing.length?'partial':'done'};
   };
   const speaking = createK67SpeakingCta({
-    api: speakingApi, docs, lockDocument, ownsScope: ownsCurrentScope, nativeInventory: speakingInventory, log,
+    api: speakingApi, readPaused, docs, lockDocument, ownsScope: ownsCurrentScope, nativeInventory: speakingInventory, log,
     async getSnapshot(scope, { speakingSnapshot } = {}) {
       if (speakingSnapshot?.assignmentCode === scope.assignmentCode) return speakingSnapshot;
       const result = await discover({ ...scope, shared: false, speaking: [scope] });
@@ -195,7 +195,7 @@ export function createK67CtaStack({ pool, runtimeVersion, readClasses, scopeStor
     const saved = changed.length ? (await store.sourceBatch({ sources: changed })).sources : [];
     return { sources: [...reused, ...saved] };
   } };
-  const produce = createClassroomCtaProducer({ store: producerStore, discover,
+  const produce = createClassroomCtaProducer({ store: producerStore, discover, readPaused,
     publish: nativeStore.publish, ownsScope: ownsCurrentScope, withScanLock: createK67NativeScanLock({ pool }),
     log,
     recordOtherSources: writing ? async (scope, sources, runId) => {

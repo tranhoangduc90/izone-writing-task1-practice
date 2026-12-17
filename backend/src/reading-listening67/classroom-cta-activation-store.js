@@ -148,7 +148,8 @@ export function createCtaActivationStore({pool, clock=Date.now}) {
         w.first_seen AS "firstSeen",w.next_check AS "nextCheck",w.expected,w.copies,
         count(*) FILTER (WHERE t.status='verified')::int AS verified,
         count(*) FILTER (WHERE t.status='verified' AND t.reason='CTA_AWAITING_SELF_CONFIRMATION')::int AS awaiting,
-        jsonb_agg(jsonb_build_object('key',t.target_hash,'status',t.status,'reason',t.reason)
+        jsonb_agg(jsonb_build_object('key',t.target_hash,'status',t.status,'reason',t.reason,
+          'firstSeen',t.first_seen,'overdue',t.next_check<=now())
           ORDER BY t.target_hash) FILTER (WHERE t.status<>'gone') AS targets,
         count(*) FILTER (WHERE t.status<>'gone')::int AS observed,
         count(*) FILTER (WHERE t.status='review')::int AS review,

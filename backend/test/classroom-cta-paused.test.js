@@ -1,0 +1,83 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createPausedLearnerReader } from '../src/reading-listening67/classroom-cta-discovery.js';
+import { createClassroomCtaProducer } from '../src/reading-listening67/classroom-cta-pipeline.js';
+import { createK67SpeakingCta } from '../src/reading-listening67/classroom-cta-speaking.js';
+
+const scope = { courseId:'100', courseWorkId:'200', classCode:'IC2353', assignmentCode:'67-speaking-paraphrase', deliveryMode:'docs_cta' };
+const id = 'fixture_document_123456789012345';
+const source = studentId => ({ documentId:id+studentId, classroom:{ courseId:'100', courseworkId:'200', submissionId:studentId, classCode:'IC2353', studentId } });
+
+test('Only a positive hold excludes delivery, and a return needs no Classroom revision',async()=>{
+  let registration='on_hold';
+  const readPaused=createPausedLearnerReader({async query(sql,args){
+    assert.deepEqual(args,['100']);
+    return {rows:[{student:'400',registration},{student:'401',registration:'on_going'}]};
+  }});
+  const shared=[],writing=[],log=[];
+  const run=createClassroomCtaProducer({ readPaused, ownsScope:async()=>true, withScanLock:fn=>fn(), log:r=>log.push(r),
+    discover:async()=>({courseId:'100', sources:['400','401','402'].map(source), counts:{}, speaking:[]}),
+    store:{async sourceBatch({sources}){
+      shared.push(sources.map(s=>s.classroom.studentId));
+      return {sources:sources.map(s=>({...s.classroom,documentId:s.documentId,saved:true,ctaNeeded:false}))};
+    }},
+    recordOtherSources:async(_,sources)=>writing.push(sources.map(s=>s.classroom.studentId))
+  });
+  assert.equal((await run(scope)).counts.pausedCopies,1);
+  registration='on_going';
+  await run(scope);
+  assert.deepEqual(shared,[['401','402'],['400','401','402']]);
+  assert.deepEqual(writing,shared);
+  assert.equal(log.filter(r=>r.outcome==='on_hold').length,1);
+});
+test('Duplicate document is still rejected before exclusion',async()=>{
+  const run=createClassroomCtaProducer({ownsScope:async()=>true,withScanLock:f=>f(),readPaused:async()=>new Set(['400']),
+    discover:async()=>({courseId:'100',sources:[source('400'),source('400')]})});
+  await assert.rejects(run(scope),/CTA_DOCUMENT_SOURCE_CONFLICT/);
+});
+test('Mapping outage is never reported as a hold',async()=>{
+  await assert.rejects(createPausedLearnerReader({query:async()=>{throw Error('offline');}})('100'),/offline/);
+});
+test('Speaking keeps full inventory but skips paused writes', async()=>{
+  let locked=0;
+  const submissions=[{id:'300',userId:'400',documentId:id}];
+  const service=createK67SpeakingCta({ownsScope:async()=>true,readPaused:async()=>new Set(['400']),
+    lockDocument:async()=>{locked++;},api:{sync:async input=>{
+      assert.deepEqual(input.submissions,submissions);
+      return {pending:[{...scope,documentId:id,classroomSubmissionId:'300'}]};
+    }}});
+  const result=await service.reconcile(scope,{...scope,status:'snapshot',classroomState:'PUBLISHED',submissions},1);
+  assert.equal(result.status,'done');
+  assert.equal(result.verified,0);
+  assert.equal(locked,0);
+});
+
+import { createHash } from 'node:crypto';
+import { enrollmentOverview, updateActivationAlerts, updateActivationCases } from '../src/reading-listening67/classroom-cta-activation.js';
+test('A held copy closes its own incident only, without erasing evidence or masking a return',async()=>{
+  const hash=id=>createHash('sha256').update(JSON.stringify(['100',id])).digest('hex');
+  const accounts=new Map([['a',hash('400')],['b',hash('401')]]);
+  const item={...scope,product:'reading_homework',expected:2,observed:2,copies:2,verified:0,review:2,
+    targets:['a','b'].map(key=>({key,status:'review',reason:'DOC_TARGET_CHANGED'}))};
+  const state={};
+  async function poll(holds){
+    const rows=await enrollmentOverview([item],accounts,async()=>new Set(holds));
+    updateActivationCases(state,rows,accounts,0,()=>{});
+    updateActivationAlerts(state,rows,0,()=>{});
+    return rows[0];
+  }
+  await poll([]);
+  assert.equal(state.cases.length,2);
+  assert.equal((await poll(['400'])).review,1);
+  assert.equal(state.cases.length,1);
+  assert.equal(state.alerts.length,1);
+  await poll(['400','401']);
+  assert.equal(state.cases.length,0);
+  assert.equal(state.alerts.length,0);
+  await poll([]);
+  assert.equal(state.cases.length,2);
+  assert.equal(item.targets[0].status,'review');
+  item.targets[1].status='running';
+  item.targets[1].overdue=true;
+  assert.equal((await poll(['400'])).unknown,1);
+});

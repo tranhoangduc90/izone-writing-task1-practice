@@ -93,8 +93,11 @@ export function activationCourses(snapshot,rows,managed,quarantined=new Set()) {
   return {courses:courses.filter(c=>!blocked.has(c.courseId)),missing,blocked};
 }
 
+const movedReview=prior=>prior?.status==='review'&&prior.reason==='CTA_POSITION_CHANGED'&&!!prior.position_hash;
 function recheckReadOnly(row,prior,now) {
-  if(prior?.status!=='review'||!prior.position_hash||!(prior.next===Infinity||prior.next<=now))return false;
+  if(prior?.status!=='review'||!(prior.next===Infinity||prior.next<=now))return false;
+  if(movedReview(prior))return homework.has(row.product)||['reading_practice','listening_practice','writing_homework','writing_fast_food'].includes(row.product);
+  if(!prior.position_hash)return false;
   if(prior.reason==='CTA_COPY_REAPPEARED_READBACK')return true;
   return prior.reason==='CLASSROOM_PRACTICE_COPY_CONFLICT'&&['reading_practice','listening_practice'].includes(row.product);
 }
@@ -222,6 +225,15 @@ export function updateActivationAlerts(state,rows,now,trace){
     const {courseId,courseWorkId,product,assignmentCode,expected,copies,verified}=item;
     const key=tag([courseId,courseWorkId,product,assignmentCode]);
     const before=alerts.get(key);
+    // Template probes have no learners. Existing Practice registrations remain on their original route.
+    if(expected===null&&!item.observed&&((assignmentCode==='template'&&!item.reason)||
+      (item.reason==='CLASSROOM_PRACTICE_EXISTING_SOURCE'&&['reading_practice','listening_practice'].includes(product)))){
+      if(before){
+        trace('activation_resolved',{...{courseId,courseWorkId,product,assignmentCode},previous:before.reason,reason:item.reason||'template_read'});
+        alerts.delete(key);
+      }
+      continue;
+    }
     const sourceGap=item.reason||item.pendingReason;
     const age=Math.max(0,now-new Date(item.oldest??item.firstSeen).getTime());
     let reason;
@@ -262,6 +274,8 @@ export function createCtaActivation({store,cadence,readClasses,readPaused,getPor
       // finished after the inventory read, including when its HTTP acknowledgement was lost.
       const prior=(await store.sync(row,receipt,[source],false)).get(key);
       const recheck=recheckReadOnly(row,prior,clock());
+      if(movedReview(prior)&&prior.pin!==tag([row.assignmentCode,String(receipt.version??receipt.contentVersion??receipt.assignmentId??'')]))
+        failure('DOC_TARGET_CHANGED');
       if(!prior||(prior.status==='review'&&!recheck)||prior.status==='gone')failure(prior?.reason??'DOC_TARGET_CHANGED');
       if(prior.status==='running'&&prior.next>clock())failure('CTA_DOCUMENT_BUSY');
       if(['pending','waiting','unknown'].includes(prior.status)&&prior.next>clock())failure('CTA_PENDING');
@@ -273,7 +287,7 @@ export function createCtaActivation({store,cadence,readClasses,readPaused,getPor
         const anchor=position(current,row.assignmentCode,row.product);
         if(document&&(document.documentId!==source.documentId||
           position(document,row.assignmentCode,row.product).id!==anchor.id))failure('CTA_POSITION_CHANGED');
-        if(prior.position_hash&&prior.position_hash!==anchor.id)failure('CTA_POSITION_CHANGED');
+        if(prior.position_hash&&prior.position_hash!==anchor.id&&!movedReview(prior))failure('CTA_POSITION_CHANGED');
         const submitted=source.submissionState!==undefined&&!['CREATED','RECLAIMED_BY_STUDENT'].includes(source.submissionState);
         const recovering=recheck||submitted||['running','unknown','verified'].includes(prior.status);
         const linked=anchor.links?.some(Boolean);
@@ -319,7 +333,7 @@ export function createCtaActivation({store,cadence,readClasses,readPaused,getPor
           checkingScope=true;
           await checkScope?.();
           checkingScope=false;
-          await store.reconcileReadOnly(key,row,receipt,prior,{verified:true,awaiting});
+          await store.reconcileReadOnly(key,row,receipt,prior,{verified:true,awaiting,position:anchor.id});
           log({stage:'activation_reconciled',...row,targetHash:key,status:'verified',previousReason:prior.reason});
         }else await store.finish(key,row,{status:proof.status,position:anchor.id,reason,
           next:clock()+(proof.status==='pending'?2:awaiting?30:360)*minute});
@@ -338,7 +352,7 @@ export function createCtaActivation({store,cadence,readClasses,readPaused,getPor
         }
         if(recheck){
           if(outcome.reason!=='CTA_ACTIVATION_LEASE_LOST')
-            await store.reconcileReadOnly(key,row,receipt,prior,{retry:outcome.status==='waiting'?outcome.next:null});
+            await store.reconcileReadOnly(key,row,receipt,prior,{retry:outcome.status==='waiting'?outcome.next:movedReview(prior)?clock()+360*minute:null});
           outcome.status='review';
           log({stage:'activation_reconciliation_failed',...row,targetHash:key,status:'review',
             previousReason:prior.reason,reason:outcome.reason});
@@ -769,7 +783,15 @@ export function createCtaActivation({store,cadence,readClasses,readPaused,getPor
       function observed(target,source){
         return observations.get(activationKey(target,source));
       }
-      return {row,choose,end,wake,error,enabled,expedited,order,advance,markers,observed};
+      async function templateRead(product){
+        if(!enabled||!store.templateRead)return;
+        const probe=row(product,'template');
+        const id=tag([item.courseId,item.courseworkId,product,'template']);
+        if(!state.alerts?.some(([key])=>key===id))return;
+        if(await store.templateRead({...probe,started:elapsed}))
+          trace('activation_template_recovered',probe);
+      }
+      return {row,choose,end,wake,error,enabled,expedited,order,advance,markers,observed,templateRead};
     }
     return {prepare,priority,cache,blocked,select,visit,state,persist,started:elapsed,mode:policy.mode,
       timing,tracked,work,pending};

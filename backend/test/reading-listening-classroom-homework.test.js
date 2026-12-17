@@ -151,6 +151,8 @@ test('Classroom source pins the exact personal copy and eligibility to the live 
 const butterflies = {...metadata, code:'67-reading-homework-butterflies-britain-tfng', homeworkLesson:12,
   version:'butterflies-tfng-l12-20261027-v1'};
 for (const [product, lesson, mapped] of [
+  ['Reading', {...metadata,code:'67-reading-athletes-and-stress'}, true],
+  ['Listening', {...metadata,code:'67-listening-origami'}, true],
   ['Butterflies', butterflies, true],
   ['Butterflies', butterflies, false],
   ['Reading', metadata, false],
@@ -158,7 +160,7 @@ for (const [product, lesson, mapped] of [
   ['Listening', {...metadata,code:'67-listening-horton-castle'}, false],
   ['Listening', {...metadata,code:'67-listening-horton-castle'}, true],
 ]) {
-  test(product+' native Homework preserves exact Coursework and checks the signed owner, '+(mapped?'with ERP':'without ERP'), async t => {
+  test(product+' native Homework preserves exact Coursework and checks the signed owner, '+lesson.code+', '+(mapped?'with ERP':'without ERP'), async t => {
     const metadata=lesson,code=lesson.code,contract=product==='Listening'?DOC_CONTRACT:undefined;
     const planWrite=(doc,binding,job)=>planReading67HomeworkWrite(doc,binding,job,contract);
     const db=new PGlite();t.after(()=>db.close());

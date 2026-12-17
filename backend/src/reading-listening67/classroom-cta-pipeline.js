@@ -57,9 +57,11 @@ export function createClassroomCtaProducer({ store, discover, readPaused, publis
       const excluded = inventory.length - candidates.length;
       if (excluded) {
         const moved = inventory.filter(row => paused.transferred?.has(row.classroom.studentId)).length;
-        const held = excluded - moved;
+        const withdrawn = inventory.filter(row => paused.dropped?.has(row.classroom.studentId)).length;
+        const held = excluded - moved - withdrawn;
         scan.counts = { ...scan.counts, ...(held ? { pausedCopies: held } : {}),
-          ...(moved ? { transferredCopies: moved } : {}) };
+          ...(moved ? { transferredCopies: moved } : {}), ...(withdrawn ? { droppedCopies: withdrawn } : {}) };
+        if (withdrawn) log({ stage: 'enrollment', runId, classCode: scope.classCode, outcome: 'dropped', count: withdrawn });
         if (held) log({ stage: 'enrollment', runId, classCode: scope.classCode, outcome: 'on_hold', count: held });
         if (moved) log({ stage: 'enrollment', runId, classCode: scope.classCode, outcome: 'transferred', count: moved });
       }

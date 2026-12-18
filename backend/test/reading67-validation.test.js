@@ -112,16 +112,16 @@ test('JSON hỏng có null trong results vẫn được bổ sung thành công',
 
 import {createReading67ValidationRunner} from '../src/reading-listening67/web-validation-runner.js';
 
-function retryFixture(){
+function retryFixture(schema='reading_tfng_audit_v2'){
   const calls=[],rounds=[],saved=[];
   class GradingError extends Error {
     constructor(code,status,details){super(code);Object.assign(this,{code,status,details});}
   }
   const run=createReading67ValidationRunner({
-    version:'test',chooseIssue:choose,decode:value=>value,WebGradingError:GradingError,
+    version:'test',chooseIssue:choose,decode:value=>({...value,schema_version:value.schema_version==='audit-v1'?schema:value.schema_version}),WebGradingError:GradingError,
     callProvider:async prompt=>{calls.push(prompt.prompt);return {...output(),results:[row('a'),row('other')]};}
   });
-  const prepared={prompt:{prompt:'fixture'},graded:{semantic_targets:targets,stability_decision_profile:profile}};
+  const prepared={prompt:{prompt:'fixture'},graded:{semantic_targets:targets,stability_decision_profile:{...profile,ai_schema_version:schema}}};
   const attempt=options=>run(prepared,{onRound:e=>rounds.push(e),onCheckpoint:s=>saved.push(structuredClone(s)),...options});
   return {calls,rounds,saved,attempt,prepared};
 }
@@ -149,7 +149,7 @@ test('Recovered wrong target is consumed once, a fresh received answer enters no
   await assert.rejects(recovered('second',output()),{code:'AI_REPAIR_PENDING'});
   assert.equal(saved[1].lastCallId,'second');
   assert.equal(saved[1].phase,'repair');
-  assert.deepEqual(saved[1].aiValue,output());
+  assert.deepEqual(saved[1].aiValue,{...output(),schema_version:'reading_tfng_audit_v2'});
   assert.equal(calls.length,0);
 });
 
@@ -158,5 +158,14 @@ test('Wrong lesson and version stay blocked without a retry',async()=>{
     const {attempt,calls,saved}=retryFixture();
     await assert.rejects(attempt({replayResponse:{...output(),[field]:'other'}}),{code:'AI_IDENTITY_MISMATCH'});
     assert.equal(calls.length+saved.length,0);
+  }
+});
+
+test('Other Reading contracts still reject foreign targets immediately',async()=>{
+  for(const schema of ['reading_compression_audit_v1','reading_people_audit_v1','audit-v1']){
+    const {attempt,calls,saved}=retryFixture(schema);
+    await assert.rejects(attempt(),{code:'AI_IDENTITY_MISMATCH'});
+    assert.equal(calls.length,1);
+    assert.equal(saved.length,0);
   }
 });

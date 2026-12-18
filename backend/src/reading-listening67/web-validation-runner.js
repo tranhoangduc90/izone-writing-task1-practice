@@ -129,7 +129,8 @@ export function createReading67ValidationRunner({version,chooseIssue,feedbackSta
     const identityIssues=checked.issues.filter(issue=>issue.scope==='identity');
     if(identityIssues.length){
       // Only a known, invalid initial response may be discarded. Never relabel a row.
-      if(phase!=='initial'||identityIssues.some(issue=>issue.code!=='AI_TARGET_UNKNOWN'))
+      const tfng=['reading_tfng_audit_v1','reading_tfng_audit_v2'].includes(decisionProfile.ai_schema_version);
+      if(!tfng||phase!=='initial'||identityIssues.some(issue=>issue.code!=='AI_TARGET_UNKNOWN'))
         throw new WebGradingError('AI_IDENTITY_MISMATCH',409,{issues:checked.issues});
       state.issues=identityIssues;
       if((state.targetRetries||0)>=2){

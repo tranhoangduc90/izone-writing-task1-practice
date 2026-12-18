@@ -62,10 +62,15 @@ export function createReading67ValidationRunner({version,chooseIssue,feedbackSta
     if(state.version!==VALIDATION_VERSION)throw new WebGradingError('VALIDATION_VERSION_MISMATCH',503);
     const targets=prepared.graded.semantic_targets,decisionProfile=prepared.graded.stability_decision_profile;
     const pending=async()=>{const progress=sha256(canonical({aiValue:state.aiValue,nextSteps:state.nextSteps||{},approved:state.approved||{}}));state.stalledRounds=state.lastProgressHash===progress?(state.stalledRounds||0)+1:0;state.lastProgressHash=progress;await onCheckpoint(state);throw new WebGradingError('AI_REPAIR_PENDING',202,{state});};
-    if(!state.aiValue&&options.replayResponse&&!options.recoveredRound){state.originalResponse=options.replayResponse;try{state.aiValue=decode(options.replayResponse,prepared);}catch(error){state.issues=[{targetId:null,scope:'response',code:'AI_RESPONSE_INVALID',message:error.message}];state.phase='repair';}}
+    if(state.phase==='needs_review')throw new WebGradingError('AI_VALIDATION_NEEDS_REVIEW',409);
+    // The rejected provider response remains in the round log and job until replaced.
+    if(!state.aiValue&&!state.targetRetries&&options.replayResponse&&!options.recoveredRound){state.originalResponse=options.replayResponse;try{state.aiValue=decode(options.replayResponse,prepared);}catch(error){state.issues=[{targetId:null,scope:'response',code:'AI_RESPONSE_INVALID',message:error.message}];state.phase='repair';}}
     const phase=options.recoveredRound?.phase||state.phase;
     if(options.recoveredRound||phase==='initial'&&!state.aiValue||phase==='repair'||phase==='review'){
-      const prompt=phase==='initial'?prepared.prompt:supplementPrompt(prepared,state,phase,evidenceSources);
+      const prompt=phase==='initial'?{...prepared.prompt}:supplementPrompt(prepared,state,phase,evidenceSources);
+      if(phase==='initial'&&state.targetRetries){
+        prompt.prompt='Chỉ trả đúng một kết quả cho mỗi target_id trong danh sách sau. Giữ nguyên từng mã, không thêm mã khác: '+JSON.stringify(semanticIds)+'\n'+prompt.prompt;
+      }
       const callId=options.recoveredRound?.call_id||randomUUID();
       // Lưu intent trước I/O; crash khi chưa có response giữ needs_review, không gọi trùng mù.
       if(!options.recoveredRound)await onRound({callId,phase,status:'calling',round:state.round+1,promptHash:sha256(prompt.prompt),validationVersion:VALIDATION_VERSION});
@@ -121,7 +126,24 @@ export function createReading67ValidationRunner({version,chooseIssue,feedbackSta
       }
     }
     const checked=validateAudit(state.aiValue,targets,decisionProfile,chooseIssue,feedbackStatesProblem,publicTextAllowed,{evidenceSources});
-    if(checked.issues.some(i=>i.scope==='identity'))throw new WebGradingError('AI_IDENTITY_MISMATCH',409,{issues:checked.issues});
+    const identityIssues=checked.issues.filter(issue=>issue.scope==='identity');
+    if(identityIssues.length){
+      // Only a known, invalid initial response may be discarded. Never relabel a row.
+      const tfng=['reading_tfng_audit_v1','reading_tfng_audit_v2'].includes(decisionProfile.ai_schema_version);
+      if(!tfng||phase!=='initial'||identityIssues.some(issue=>issue.code!=='AI_TARGET_UNKNOWN'))
+        throw new WebGradingError('AI_IDENTITY_MISMATCH',409,{issues:checked.issues});
+      state.issues=identityIssues;
+      if((state.targetRetries||0)>=2){
+        state.phase='needs_review';
+        await onCheckpoint(state);
+        throw new WebGradingError('AI_VALIDATION_NEEDS_REVIEW',409,{issues:identityIssues});
+      }
+      state.targetRetries=(state.targetRetries||0)+1;
+      state.phase='initial';
+      delete state.aiValue;
+      delete state.originalResponse;
+      return pending();
+    }
     state.decisions=checked.decisions;state.issues=checked.issues;
     for(const [id,decision] of Object.entries(checked.decisions))if(decision.verdict!=='correct'){
       const step=state.nextSteps?.[id];

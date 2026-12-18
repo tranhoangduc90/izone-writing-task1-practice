@@ -109,3 +109,54 @@ test('JSON hỏng có null trong results vẫn được bổ sung thành công',
  const fixed=mergeRepair({results:[null,'invalid',{}]},{results:[row('a'),row('b')]},[{targetId:null,field:'response',scope:'response'}],targets,profile);
  assert.equal(validateAudit(fixed,targets,profile,choose).issues.length,0);
 });
+
+import {createReading67ValidationRunner} from '../src/reading-listening67/web-validation-runner.js';
+
+function retryFixture(){
+  const calls=[],rounds=[],saved=[];
+  class GradingError extends Error {
+    constructor(code,status,details){super(code);Object.assign(this,{code,status,details});}
+  }
+  const run=createReading67ValidationRunner({
+    version:'test',chooseIssue:choose,decode:value=>value,WebGradingError:GradingError,
+    callProvider:async prompt=>{calls.push(prompt.prompt);return {...output(),results:[row('a'),row('other')]};}
+  });
+  const prepared={prompt:{prompt:'fixture'},graded:{semantic_targets:targets,stability_decision_profile:profile}};
+  const attempt=options=>run(prepared,{onRound:e=>rounds.push(e),onCheckpoint:s=>saved.push(structuredClone(s)),...options});
+  return {calls,rounds,saved,attempt,prepared};
+}
+
+test('Wrong target: bounded fresh requests, no replay or implicit remapping',async()=>{
+  const {calls,saved,attempt,prepared}=retryFixture();
+  await assert.rejects(attempt(),{code:'AI_REPAIR_PENDING'});
+  assert.equal(saved[0].issues[0].code,'AI_TARGET_UNKNOWN');
+  assert.equal(saved[0].aiValue,undefined);
+  const resume=()=>attempt({validationState:saved.at(-1),replayResponse:output()});
+  await assert.rejects(resume(),{code:'AI_REPAIR_PENDING'});
+  await assert.rejects(resume(),{code:'AI_VALIDATION_NEEDS_REVIEW'});
+  await assert.rejects(resume(),{code:'AI_VALIDATION_NEEDS_REVIEW'});
+  assert.equal(calls.length,3);
+  assert.ok(calls[1].includes('["a","b"]'));
+  assert.equal(prepared.prompt.prompt,'fixture');
+  assert.equal(saved.at(-1).phase,'needs_review');
+});
+
+test('Recovered wrong target is consumed once, a fresh received answer enters normal validation',async()=>{
+  const {calls,saved,attempt}=retryFixture();
+  const recovered=(id,response)=>attempt({validationState:saved.at(-1),recoveredRound:{phase:'initial',call_id:id,response}});
+  await assert.rejects(recovered('first',{...output(),results:[row('other')]}),{code:'AI_REPAIR_PENDING'});
+  assert.equal(saved[0].lastCallId,'first');
+  await assert.rejects(recovered('second',output()),{code:'AI_REPAIR_PENDING'});
+  assert.equal(saved[1].lastCallId,'second');
+  assert.equal(saved[1].phase,'repair');
+  assert.deepEqual(saved[1].aiValue,output());
+  assert.equal(calls.length,0);
+});
+
+test('Wrong lesson and version stay blocked without a retry',async()=>{
+  for(const field of ['lesson_id','schema_version','prompt_version','oracle_version']){
+    const {attempt,calls,saved}=retryFixture();
+    await assert.rejects(attempt({replayResponse:{...output(),[field]:'other'}}),{code:'AI_IDENTITY_MISMATCH'});
+    assert.equal(calls.length+saved.length,0);
+  }
+});

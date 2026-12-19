@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { buildK67CtaEvent, createK67ProductAdapters, findK67ListeningHomeworkCode,
+import { findWritingHomeworkCode, buildK67CtaEvent, createK67ProductAdapters, findK67ListeningHomeworkCode,
   findK67ReadingHomeworkCode, findK67SpeakingCode } from '../src/reading-listening67/classroom-cta-adapters.js';
 
 const documentId = 'fixture_document_123456789012345';
@@ -8,6 +8,12 @@ const lesson2Speaking = '67-speaking-paraphrase';
 const lesson2Listening = '67-listening-scandinavian-studies';
 const listeningAnchor = 'NHẤN VÀO ĐÂY ĐỂ LUYỆN TẬP LISTENING';
 const readingOld = '67-reading-materials-beyond-concrete-matching-information-nen-cap-1';
+
+test('Writing 13 marker is distinct from Traffic and ambiguous copies are rejected',()=>{
+  const young='hw-writing-67-young-leaders',traffic='hw-writing-67-traffic-congestion';
+  for(const code of [young,traffic])assert.equal(findWritingHomeworkCode(doc(code)),code);
+  assert.throws(()=>findWritingHomeworkCode(doc(young,traffic)));
+});
 
 function doc(...paragraphs) {
   const content = paragraphs.map(text => ({ paragraph: { elements: [{ textRun: { content: text + '\n' } }] } }));

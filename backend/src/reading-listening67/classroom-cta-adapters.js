@@ -24,6 +24,7 @@ export const classroomWritingCodes = Object.freeze([...writingIdeasCodes,
   'hw-writing-67-handout-lesson-7',
   'hw-writing-67-handout-lesson-9',
   'hw-writing-67-traffic-congestion',
+  'hw-writing-67-young-leaders',
   practiceSkillsCode, livingAloneCode,
 ]);
 export const fastFoodWritingCode = 'hw-writing-67-fast-food';

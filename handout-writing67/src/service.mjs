@@ -91,10 +91,10 @@ function classroomIdeasEntry(input,activity) {
     uuid.test(input.studentRef||'') && Number.isSafeInteger(input.contentVersion) && input.contentVersion===1;
 }
 
-const classroomGuidedSource = Object.freeze({lesson5:'lesson4',lesson7:'lesson6',lesson9:'lesson8',lesson11:null});
+const classroomGuidedSource = Object.freeze({lesson5:'lesson4',lesson7:'lesson6',lesson9:'lesson8',lesson11:null,lesson13:null});
 function classroomGuidedEntry(input) {
   if (!object(input) || !Object.hasOwn(classroomGuidedSource,input.activity)) fail('WRITING_ENTRY_REQUIRED',403);
-  const match = /^hw-classroom-writing-(lesson(?:[579]|11))-([1-9][0-9]{0,19})-([1-9][0-9]{0,19})$/.exec(input.assignmentId||'');
+  const match = /^hw-classroom-writing-(lesson(?:[579]|11|13))-([1-9][0-9]{0,19})-([1-9][0-9]{0,19})$/.exec(input.assignmentId||'');
   if (match?.[1]!==input.activity || input.classRef!=='classroom-'+match[2] || !uuid.test(input.studentRef||'') ||
       (input.contentVersion!==1 && (input.activity!=='lesson9' || input.contentVersion!==2)))
     fail('WRITING_ENTRY_REQUIRED',403);
@@ -763,9 +763,40 @@ export function createService({store, roster, secret, clock=Date.now, leaseMs=30
       const {activity,classRef,studentRef,writingEntry,key}=target;
       const lesson=lessonFor(activity);
       const fashion=activity==='lesson9';
-      if (activity === 'lesson11') {
+      if (activity === 'lesson11' || activity === 'lesson13') {
         if (!isMulti(lesson) || !isWhole(lesson) || !isPrepared(lesson) || isBodyOutline(lesson) || input.source != null)
           fail('WRITING_ENTRY_MISMATCH',409);
+        if(activity==='lesson13'&&input.sourceClass){
+          const from=input.sourceClass;
+          if(!/^IC[0-9]+$/.test(from))fail('WRITING_ENTRY_MISMATCH',409);
+          const existing=await store.readIdentity(key);
+          if(existing){
+            assertClassroomGuidedSession(existing,target);
+            return opened(existing);
+          }
+          const sourceKey=JSON.stringify([activity,from,studentRef]);
+          // Only the authenticated Homework bridge supplies the mapped class and verified student.
+          const source=await store.readIdentity(sourceKey);
+          if(source){
+            const validate=s=>{
+              if(!s||s.writingEntry||s.activity!==activity||s.classRef!==from||s.studentRef!==studentRef||
+                s.ref!==source.ref||s.version!==source.version||s.workflowMode!==lesson.workflowMode||
+                s.preparationMode!==lesson.preparationMode||s.handoutMode!==lesson.handoutMode||
+                s.jobs.some(j=>['queued','leased'].includes(j.status)))fail('WRITING_SOURCE_CHANGED',409);
+            };
+            const imported=await store.transferOutline(sourceKey,key,makeSession(target,lesson,writingEntry),validate,(src,dest)=>{
+              assertClassroomGuidedSession(dest,target);
+              if(dest.version||dest.importedOutline||Object.values(dest.responses).some(Boolean))return dest;
+              for(const field of ['responses','steps','bodyProgress','vocabulary']){
+                if(src[field])dest[field]=structuredClone(src[field]);
+              }
+              dest.importedOutline={ref:src.ref,version:src.version,classRef:from};
+              dest.version++;
+              return dest;
+            });
+            return opened(imported);
+          }
+        }
         const session=await store.open(key,makeSession(target,lesson,writingEntry));
         assertClassroomGuidedSession(session,target);
         return opened(session);
@@ -806,7 +837,7 @@ export function createService({store, roster, secret, clock=Date.now, leaseMs=30
       const session=await store.readIdentity(target.key);
       if(!session)fail('SESSION_NOT_FOUND',404);
       assertClassroomGuidedSession(session,target);
-      if (target.activity === 'lesson11') {
+      if (target.activity === 'lesson11' || target.activity === 'lesson13') {
         const lesson = lessonFor(target.activity);
         const policy = workflowFor(session);
         const {one,sections,responses,complete}=effectiveOutline(session,policy);

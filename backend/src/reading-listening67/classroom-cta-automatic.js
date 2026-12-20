@@ -668,7 +668,7 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
                 try {
                   const event={doc_id:documentId,classroom_course_id:courseId,coursework_id:courseworkId,
                     submission_id:classroom.submissionId,student_id:classroom.studentId,class_name:receipt.className};
-                  const details={readClassroom,accountIndex,templateDocumentId:match.id};
+                  const details={readClassroom,accountIndex,templateDocumentId:match.id,beforeRollout};
                   // Personal copies are never served from the shared template cache.
                   if(inspectIssued)details.readDocument=async()=>(await readWithTeacher(selectedReader,documentId)).document;
                   const task=async()=>{
@@ -678,6 +678,13 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
                   const observation=target&&visit?.observed?.(target,source);
                   const proof=await withReason({...info,requestReason:'proof',priority:!inspectIssued},()=>
                     target?activation.execute({row:target,source,product,receipt,event,details,task,checkScope}):task());
+                  if(beforeRollout&&!inspectIssued&&['reading_practice','listening_practice'].includes(product.name)&&
+                    proof?.status==='historical'&&proof.documentId===documentId&&proof.assignmentCode===match.code){
+                    result.historicalPractice=(result.historicalPractice??0)+1;
+                    if(delayKey)inspectionDelay.record(delayKey,version,'CTA_PRACTICE_HISTORICAL_LAYOUT');
+                    emit('automatic_classroom_copy',runId,{...logScope,sourceTag,status:'historical',reason:'CTA_PRACTICE_HISTORICAL_LAYOUT'});
+                    return;
+                  }
                   const permitted = readOnly ? ['eligible', 'review'] : ['pending', 'verified'];
                   if (proof?.documentId !== documentId || !permitted.includes(proof.status)) {
                     throw Object.assign(Error('CTA_DOC_RECEIPT_UNVERIFIED'), { code: 'CTA_DOC_RECEIPT_UNVERIFIED' });

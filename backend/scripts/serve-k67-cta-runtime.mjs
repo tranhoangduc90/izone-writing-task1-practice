@@ -16,7 +16,7 @@ import { createCtaCadence } from '../src/reading-listening67/classroom-cta-caden
 import { createCtaActivation } from '../src/reading-listening67/classroom-cta-activation.js';
 import { createCtaActivationStore } from '../src/reading-listening67/classroom-cta-activation-store.js';
 import { createK67NativeStore } from '../src/reading-listening67/classroom-cta-native-store.js';
-import { createAutomaticClassroomCtaScan } from '../src/reading-listening67/classroom-cta-automatic.js';
+import { createAutomaticClassroomCtaScan, writingIsolationMode } from '../src/reading-listening67/classroom-cta-automatic.js';
 import { createWritingHomeworkCatalog } from '../src/reading-listening67/classroom-cta-writing-homework.js';
 import { createSpeakingCtaInventoryAdapter } from '../src/reading-listening67/classroom-cta-speaking-inventory.js';
 import { createClassroomMappingAuthority } from '../src/reading-listening67/classroom-mapping-authority.js';
@@ -303,7 +303,7 @@ const practiceVerifier=Object.keys(practiceProducts).length?createPracticeVerifi
 const runAutomatic = autoAdapters.length ? createAutomaticClassroomCtaScan({
   get:classroomGet,fallbackGet:classroomFallbackGet,docs:templateDocs,fallbackDocs:fallbackTemplateDocs,
   adapters:autoAdapters,log,classroomSchedules:practiceReleaseObservation,maxScheduleCourses:config.practiceClassroomScheduleCourses ?? 0,
-  ...automaticScan, reduceReads:process.env.K67_CTA_REDUCE_READS==='1', isolateWriting:process.env.K67_CTA_ISOLATE_WRITING!=='0', readPaused, quotaRetry: quotaStore, activation, cadence, withReason,
+  ...automaticScan, reduceReads:process.env.K67_CTA_REDUCE_READS==='1', isolateWriting:writingIsolationMode(process.env.K67_CTA_ISOLATE_WRITING), readPaused, quotaRetry: quotaStore, activation, cadence, withReason,
   readScope:createAutomaticCtaScope({read67:readClasses,read56:createK56ClassReader(mappingPool)}),
 }) : undefined;
 const scanAutomatic = runAutomatic && (input => withReason({automatic:true,runId:input.runId,requestReason:'rotation'},()=>runAutomatic(input)));
@@ -362,7 +362,8 @@ if (config.enabled && config.manualPage?.enabled === true) {
 }
 const server = createK67CtaHttp({ runtime: activeRuntime, manualDocuments: config.enabled ? manualDocuments : undefined,
   manualPage, practiceVerifier, token: secret(config.operatorTokenFile), ready, log });
-server.listen(config.listenPort, config.listenHost, () => log({ stage: 'runtime', mode: config.enabled ? 'active' : 'standby', quotaMode, shedBackground, writingRollout:writingRollout.split(':')[0], cadence:cadence?.mode??'off' }));
+server.listen(config.listenPort, config.listenHost, () => log({ stage: 'runtime', mode: config.enabled ? 'active' : 'standby', quotaMode, shedBackground, isolatedWriting:(process.env.K67_CTA_ISOLATE_WRITING??'0').split(':')[0],
+  reduceReads:process.env.K67_CTA_REDUCE_READS==='1',sharedDocsShadow:Boolean(sharedObserver),writingRollout:writingRollout.split(':')[0], cadence:cadence?.mode??'off' }));
 const stop = config.enabled ? startK67CtaLoops({ runtime, workSignal, log }) : async () => {};
 let closing = false;
 async function shutdown() {

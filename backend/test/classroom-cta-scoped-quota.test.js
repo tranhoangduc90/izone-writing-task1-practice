@@ -142,3 +142,13 @@ test('internal client forwards typed Writing waits only for a matching response'
       err.retryAtMs===(typed?90001:undefined));
   }
 });
+
+test('Writing isolation is opt-in per rollout and rejects ambiguous class selectors',async()=>{
+  const {writingIsolationMode}=await import('../src/reading-listening67/classroom-cta-automatic.js');
+  assert.equal(writingIsolationMode(),false);
+  assert.equal(writingIsolationMode('1'),true);
+  const includes=writingIsolationMode('pilot:100,200');
+  assert.equal(includes('100'),true);
+  assert.equal(includes('10'),false);
+  for(const invalid of ['pilot:','pilot:100,','all','pilot:01'])assert.throws(()=>writingIsolationMode(invalid));
+});

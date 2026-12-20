@@ -92,6 +92,15 @@ function productScope(adapter) {
   };
 }
 
+export function writingIsolationMode(mode='0'){
+  if(mode==='0')return false;
+  if(mode==='1')return true;
+  if(!/^pilot:[1-9][0-9]{0,19}(,[1-9][0-9]{0,19}){0,19}$/.test(mode))
+    throw Error('CTA_WRITING_ISOLATION_INVALID');
+  const ids=new Set(mode.slice(6).split(','));
+  return id=>ids.has(id);
+}
+
 export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallbackDocs, adapters,
   maxCourses = 12, maxAssignments = 12, maxCopies = 4, maxScheduleCourses = 0,
   log = () => {}, clock = Date.now, classroomSchedules, quotaRetry, isolateWriting=true, reduceReads=false, activation, cadence, readScope, readPaused,
@@ -307,6 +316,7 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
     // Provider limits and unclassified errors keep their original scope.
     const writing = product => product.family === 'writing_homework' ||
       ['writing_homework','writing_fast_food'].includes(product.name);
+    const isolateCourse=id=>typeof isolateWriting==='function'?isolateWriting(id):isolateWriting;
     let writingUntil = isolateWriting && quotaRetry?.writingUntil && products.some(writing)
       ? await quotaRetry.writingUntil() : 0;
     let writesUntil = isolateWriting && quotaRetry?.writingUntil && products.some(writing)
@@ -330,7 +340,7 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
       }
     }
     const postpone = async (error, courseId, courseWorkId = null, product) => {
-      if (isolateWriting && product && writing(product) && quotaRetry?.pauseWriting &&
+      if (isolateCourse(courseId) && product && writing(product) && quotaRetry?.pauseWriting &&
           error?.code === 'GOOGLE_RATE_LIMITED' && error.status === 503) {
         const now = clock();
         const retry = googleRetryAfterAt(error.retryAfter, now);
@@ -590,7 +600,7 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
           for (const match of matches) {
             const logScope = {...productScope,assignmentCode:match.code,templateAccountIndex:match.templateAccountIndex};
             const blockedUntil=Math.max(writingUntil,readOnly?0:writesUntil);
-            if (writing(product) && blockedUntil > clock()) {
+            if (isolateCourse(courseId) && writing(product) && blockedUntil > clock()) {
               await postpone({scopedGoogleQuota:true,retryAt:blockedUntil}, courseId, courseworkId);
               result.status = 'partial';
               continue;

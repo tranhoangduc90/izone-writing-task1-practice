@@ -1,3 +1,4 @@
+import {readChain} from './share-chain.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 
 export const LESSON4_SHARE_POLICY = 'writing67-lesson4-chat-v1';
@@ -237,12 +238,13 @@ export function createLesson4ShareWorker({ store, readShare, analyze, clock = Da
     });
     let startedAnalysis = false;
     try {
-      if (starterUrl && url === starterUrl) {
+      if (starterUrl && url.split(' ').includes(starterUrl)) {
         await update({status:'rejected',stage:'starter',recognizerVersion,finishedAt:clock(),
           message:'Đây là link mở bài. Em hãy tiếp tục luyện và dán link của cuộc trò chuyện em đã hoàn thành.'});
         return true;
       }
-      const conversation = await readShare(url);
+      const conversation = await readChain(url.split(' '),readShare,[session.activity,session.practice.policy,session.ref]);
+      if(conversation.continuation&&!await update({sources:conversation.continuation}))return true;
       const outcome = await verify(conversation, async input => {
         if (!await update({ analysisStartedAt: clock() })) throw error('SHARE_SUPERSEDED', 409);
         startedAnalysis = true;
@@ -256,7 +258,8 @@ export function createLesson4ShareWorker({ store, readShare, analyze, clock = Da
         const openingAttachment = !startedAnalysis && failure.shareReadDetail === 'FIRST_USER_ATTACHMENT_ONLY';
         await update({
           status: needsReview ? 'needs_review' : 'retry',
-          message: failure.code === 'SHARE_CONTEXT_INSUFFICIENT'
+          message: failure.code==='SHARE_CONTINUATION_INVALID'?'Các đoạn chưa khớp. Kiểm tra thứ tự và bảo đảm đã tự trả lời trong chat mới.':
+            failure.code === 'SHARE_CONTEXT_INSUFFICIENT'
             ? 'Đã lưu link. Hệ thống chưa xác minh được đủ ngữ cảnh để công nhận phần luyện. Em có thể gửi link đã lưu cho giảng viên kiểm tra.'
             : needsReview ? 'Chưa rõ kết quả kiểm. Link đã được giữ để đối soát.' :
             evidenceInvalid ? evidenceRetryNotice :

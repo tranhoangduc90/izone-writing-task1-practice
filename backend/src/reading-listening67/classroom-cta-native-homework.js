@@ -12,6 +12,53 @@ function requireReceipt(verified, code) {
   if (!verified) throw Object.assign(Error(code), {code});
 }
 
+// Only these original Classroom snapshots were compared with the old layouts.
+// A newer assignment, even for the same lesson, must pass normal verification.
+const priorHomeworkVersions=new Map([
+  ['67-listening-natural-dyes','2026-10-18T06:18:20.556Z'],
+  ['67-listening-horton-castle','2026-10-10T11:24:32.542Z'],
+  ['67-reading-green-roofs','2026-10-02T00:25:41.186Z'],
+]);
+
+function historicalHomework(document,code,sourceVersion){
+  if(!sourceVersion||priorHomeworkVersions.get(code)!==sourceVersion)return false;
+  const lines=[],links=new Set();
+  function collect(content){
+    for(const node of content||[]){
+      if(node.paragraph){
+        const runs=node.paragraph.elements.map(e=>e.textRun).filter(Boolean);
+        lines.push(runs.map(r=>r.content).join('').trim().replace(/\s+/gu,' '));
+        for(const run of runs)if(run.textStyle?.link?.url)links.add(run.textStyle.link.url);
+      }
+      for(const row of node.table?.tableRows||[])for(const cell of row.tableCells||[])collect(cell.content);
+    }
+  }
+  function visit(tabs){
+    for(const tab of tabs||[]){collect(tab.documentTab?.body?.content);visit(tab.childTabs);}
+  }
+  visit(document.tabs);
+  const green=code==='67-reading-green-roofs',oldCode='67-reading-02';
+  const markers=lines.filter(s=>/67-(?:reading|listening)-/i.test(s));
+  if(green?(markers.length!==1||markers[0]!==oldCode):markers.length!==0)return false;
+  if(lines.some(s=>/NHẤN VÀO ĐÂY ĐỂ LUYỆN TẬP (READING|LISTENING)/iu.test(s)))return false;
+  const related=[...links].filter(url=>/reading-skills67\/|listening-homework\/|67-(reading|listening)-/i.test(url));
+  if(!green&&related.length)return false;
+  if(code==='67-listening-natural-dyes')return lines.includes('LISTENING - DICTATION')&&
+    lines.includes('LISTENING SKILL-BUILDING EXERCISE')&&lines.includes('TUTOR: So what natural dyes did you look at?');
+  if(code==='67-listening-horton-castle')return lines.includes('Reading')&&
+    links.has('https://e-learning.youpass.vn/practice/reading/7367')&&
+    links.has('https://ducizone.short.gy/writing_lesson_5_dong_y_tuong');
+  if(!green||!lines.includes('Green roofs')||!lines.some(s=>s.startsWith('Rooftops covered with grass')))return false;
+  const parts=pairedHomeworkCtaFragments(document,oldCode,'NHẤN VÀO ĐÂY ĐỂ CHẤM BÀI NGAY');
+  const href=related[0];
+  if(related.length!==1||!URL.canParse(href))return false;
+  const url=new URL(href);
+  return url.origin==='https://tranhoangduc90.github.io'&&url.pathname==='/izone-ai-team-pages/check-now.html'&&
+    !url.username&&!url.password&&!url.hash&&url.searchParams.size===2&&
+    url.searchParams.get('documentId')===document.documentId&&url.searchParams.get('assignmentCode')===oldCode&&
+    parts.length>0&&parts.every(p=>p.chars.length&&p.chars.every(c=>c.style.link?.url===href));
+}
+
 export function createNativeHomeworkCtaAdapter({name, request, settings, resolveLegacyOwner, inspectConfirmation}) {
   const {readOnly = true, writeNotBefore, scopes = [], excludedCourseIds = [], lessons} = settings;
   const base = routes[name], reading = name === 'reading_homework';
@@ -124,11 +171,20 @@ export function createNativeHomeworkCtaAdapter({name, request, settings, resolve
     },
     // A historical assignment can already point at a legacy binding, Classroom or
     // a confirmation card. Choose from the actual button, never from a failed write.
-    async inspectIssuedCopy(event,code,assignment,{readDocument}) {
+    async inspectIssuedCopy(event,code,assignment,{readDocument,beforeRollout,sourceVersion}) {
       const document=await readDocument();
       requireReceipt(document?.documentId===event.doc_id&&document.revisionId,'CTA_DOC_IDENTITY_MISMATCH');
       const label=reading?'NHẤN VÀO ĐÂY ĐỂ LUYỆN TẬP READING':listeningLabel;
-      const parts=pairedHomeworkCtaFragments(document,code,label);
+      let parts;
+      try{parts=pairedHomeworkCtaFragments(document,code,label);}
+      catch(error){
+        if(error.code!=='DOC_CODE_MISMATCH'||beforeRollout!==true||!lessonByCode.has(code)||
+          !(Date.parse(sourceVersion)<Date.parse(writeNotBefore))||assignment.code!==code||
+          assignment.courseId!==event.classroom_course_id||assignment.courseWorkId!==event.coursework_id||
+          assignment.created!==false||!historicalHomework(document,code,sourceVersion))throw error;
+        // No eligibility, link proof, owner proof or permission to write is implied.
+        return {documentId:event.doc_id,status:'historical',assignmentCode:code};
+      }
       const links=parts.flatMap(p=>p.chars.map(c=>c.style.link?.url));
       requireReceipt(links[0]&&links.every(url=>url===links[0]),'CTA_LINK_CONFLICT');
       const proof=await this.readVerified(event,code,assignment,links[0]);

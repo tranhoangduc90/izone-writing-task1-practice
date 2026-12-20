@@ -156,3 +156,43 @@ test('a genuine pending student choice is not a failed mapping, but blocked or m
     assert.ok(!JSON.stringify(logs).includes(url));
   }
 });
+
+test('Historical Homework layouts have no issued link proof and cannot register a copy',async()=>{
+  const natural=['listening_homework','67-listening-natural-dyes',undefined,''];
+  const horton=['listening_homework','67-listening-horton-castle',undefined,''];
+  const green=['reading_homework','67-reading-green-roofs','/green-roofs',''];
+  const dyes='2026-10-18T06:18:20.556Z',castle='2026-10-10T11:24:32.542Z',roofs='2026-10-02T00:25:41.186Z';
+  const dyeLines=[['LISTENING - DICTATION'],['LISTENING SKILL-BUILDING EXERCISE'],['TUTOR: So what natural dyes did you look at?']];
+  const oldLesson=[['Reading'],['Task','https://e-learning.youpass.vn/practice/reading/7367'],
+    ['Writing','https://ducizone.short.gy/writing_lesson_5_dong_y_tuong']];
+  const greenLines=(id,extra='')=>[['Green roofs'],['Rooftops covered with grass'],
+    ['NHẤN VÀO ĐÂY ĐỂ CHẤM BÀI NGAY',root+'check-now.html?documentId='+id+'&assignmentCode=67-reading-02'+extra],['67-reading-02']];
+  for(const [setup,time,lines,ok] of [
+    [natural,dyes,dyeLines,true],[horton,castle,oldLesson,true],[green,roofs,greenLines(doc),true],
+    [natural,dyes,dyeLines.slice(1),false],[natural,castle,dyeLines,false],
+    [natural,dyes,[...dyeLines,['67-listening-another']],false],
+    [natural,dyes,[...dyeLines,['NHẤN VÀO ĐÂY ĐỂ LUYỆN TẬP LISTENING']],false],
+    [horton,castle,oldLesson.slice(0,2),false],[horton,castle,dyeLines,false],
+    [green,roofs,greenLines('other_document'),false],[green,roofs,greenLines(doc,'&documentId='+doc),false],
+    [green,roofs,[...greenLines(doc),['67-reading-02']],false],
+    [green,roofs,[...greenLines(doc),['67-reading-another']],false],
+  ]){
+    const {result,copy,calls}=await simulate(setup,{published:time,edit(data){
+      let startIndex=1;
+      data.tabs[0].documentTab.body.content=lines.map(([value,url])=>{
+        const content=value+'\n';
+        const element={startIndex,paragraph:{elements:[{startIndex,textRun:{content,textStyle:url?{link:{url}}:{}}}]}};
+        startIndex+=content.length;
+        return element;
+      });
+    }})();
+    assert.equal(result.status,ok?'done':'partial',JSON.stringify({result,copy}));
+    assert.equal(result.historicalHomework??0,ok?1:0);
+    assert.equal(result.eligible??0,0);
+    assert.equal(result.created,0);
+    assert.ok(!copy.issuedLinkVerified);
+    assert.deepEqual(calls,['classroom-assignment']);
+    if(ok)assert.equal(copy.reason,'CTA_HOMEWORK_HISTORICAL_LAYOUT');
+    else assert.equal(copy.errorCode,'DOC_CODE_MISMATCH');
+  }
+});

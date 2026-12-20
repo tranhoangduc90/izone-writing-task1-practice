@@ -56,4 +56,4 @@ jobs:
         env:
           PGPASSWORD: local-fixture-${{ github.run_id }}
           K67_CTA_REPLAY_DB: postgresql://lab@postgres:5432/lab
-        run: node scripts/test-shared-google-postgres.mjs
+        run: node scripts/verify-shared-google-postgres.mjs

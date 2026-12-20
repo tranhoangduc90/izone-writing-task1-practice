@@ -259,3 +259,32 @@ test('Chấm lỗi hoặc worker hết hạn không ghi hoàn thành; kết qu�
   const last=(await f.jobs()).at(-1);assert.match(last.payload.text,/chưa có kết quả chấm/);assert.doesNotMatch(last.payload.text,/Đã hoàn thành/);assert.equal(await f.store.claim(),null);
  }
 });
+
+test('Reading receipt checks exact job, scope, selected attempt and verified content without repeating writes',async t=>{
+ const {readReadingReceipt}=await import('../src/reading-listening67/web-receipt.js');
+ const f=await fixture(t),dest=f.target(scope);
+ await f.homework.register(scope,dest);
+ await f.drain();
+ await f.store.save(scope,{baseRevision:0,mutationId:randomUUID(),body});
+ const sent=await f.store.submit(scope,{revision:1,requestId:randomUUID()});
+ const job=await f.store.claim();
+ const read=(s=scope,id=job.jobId,v=null)=>readReadingReceipt(f.db,s,sent.attemptId,id,v);
+ assert.equal((await read()).confirmed,false);
+ await f.store.finish(job,result(job));
+ assert.equal((await read()).hasResult,true);
+ assert.equal((await read()).confirmed,false);
+ await f.drain();
+ const before=await f.jobs(),writes=f.docs.calls.write;
+ const first=await read();
+ assert.equal(first.confirmed,true,JSON.stringify(first));
+ assert.deepEqual(await read(),first);
+ for(const field of ['ownerId','courseId','code','version'])assert.equal(await read({...scope,[field]:'other'}),null);
+ assert.equal(await read(scope,randomUUID()),null);
+ assert.equal((await read(scope,job.jobId,'wrong')).confirmed,false);
+ assert.equal(f.docs.calls.write,writes);
+ assert.deepEqual(await f.jobs(),before);
+ await f.db.query("UPDATE reading_listening67.web_homework_binding SET last_doc_text='stale'");
+ assert.equal((await read()).confirmed,false);
+ await f.db.query("UPDATE reading_listening67.web_homework_binding SET selected_attempt_id=NULL");
+ assert.equal((await read()).confirmed,false);
+});

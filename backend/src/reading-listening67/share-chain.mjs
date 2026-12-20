@@ -10,7 +10,7 @@ export function sources(raw,normalize,max=3){
  if(new Set(urls).size!==urls.length)invalid('SHARE_DUPLICATE');
  return urls;
 }
-export function resumeText(messages,scope){
+function priorText(messages,scope){
  const [first]=messages,last=messages.at(-1);
  if(first?.role!=='user'||first.text.length<100||first.text.includes(marker)||last?.role!=='assistant'||reply(last.text).trim().length<15||!messages.slice(1).some(m=>m.role==='user'))invalid('SHARE_CONTEXT_INSUFFICIENT');
  const turns=messages.slice(1,-1).filter(m=>m.role==='user');
@@ -19,6 +19,15 @@ export function resumeText(messages,scope){
  const message=[marker+' · '+proof,'Giữ nguyên bài đang luyện. Đọc hướng dẫn gốc dưới đây, bỏ qua phần khởi động.','HƯỚNG DẪN GỐC\n'+first.text,'CÁC LƯỢT HỌC VIÊN ĐÃ TỰ LÀM THEO THỨ TỰ\n'+recap,'Đây là lịch sử, không phải câu trả lời mới. Giữ lựa chọn cuối của người học. Chưa được tự chọn ý, tự tính thêm lượt hay cho đáp án. Chỉ nhắc lại câu hỏi đang dở và chờ tôi trả lời rồi tiếp tục đúng quy trình.','PHẢN HỒI CUỐI CỦA CHATBOT\n'+reply(last.text)].join('\n\n');
  if(message.length>60000)invalid('SHARE_TOO_LONG');
  return {message,recap};
+}
+export function resumeText(messages,scope){
+ const prior=priorText(messages,scope);
+ // The last SOS hint may only mention a few words from the original sentence.
+ const context=messages.slice(1,-1).map((m,i)=>m.role==='assistant'?'Sau lượt '+Math.floor(i/2)+' · '+reply(m.text):'').filter(Boolean);
+ const message=[prior.message,'CÂU ĐÃ GIAO VÀ GỢI Ý TRƯỚC PHẢN HỒI CUỐI (lịch sử, không cộng lượt)',...context,
+  'Trước khi chờ tôi trả lời, hãy chép lại nguyên văn câu tiếng Anh đang luyện, giữ đúng Level, số lần SOS và gợi ý cuối. Chưa đưa đáp án.'].join('\n\n');
+ if(message.length>60000)invalid('SHARE_TOO_LONG');
+ return {message,recap:prior.recap};
 }
 export async function readChain(urls,reader,scope){
  if(!urls.length||urls.length>3||new Set(urls).size!==urls.length)invalid();
@@ -31,8 +40,9 @@ export async function readChain(urls,reader,scope){
   if(!n&&rows[0].text.includes(marker))invalid();
 
   if(n){
-   const expected=resumeText(messages,scope).message;
-   if(rows[0].role!=='user'||lf(rows[0].text).trim()!==lf(expected).trim()||rows[1]?.role!=='assistant'||rows[2]?.role!=='user'||rows[3]?.role!=='assistant')invalid();
+   const sent=lf(rows[0].text).trim();
+   if(rows[0].role!=='user'||rows[1]?.role!=='assistant'||rows[2]?.role!=='user'||rows[3]?.role!=='assistant')invalid();
+   if(sent!==lf(priorText(messages,scope).message).trim()&&sent!==lf(resumeText(messages,scope).message).trim())invalid();
    if(rows[0].create_time&&messages.at(-1).create_time&&rows[0].create_time<messages.at(-1).create_time)invalid();
   }
   const body=rows.slice(n?2:0);

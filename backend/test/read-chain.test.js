@@ -8,8 +8,9 @@ const tutor=text=>({id:String(++id),role:'assistant',text});
 const question='[Level 1 - Band 5.0]\nThe children played together until the sun went down.\nNén câu trên bằng tiếng Việt.';
 const help='SOS\n[Chuỗi reset: 0/2]\n'+question;
 test('Two SOS stay two on handover; only another answer with feedback counts',async()=>{
- const a={messages:[user('Hướng dẫn luyện Reading. '.repeat(8)),tutor(question),user('SOS'),tutor(help),user('SOS'),tutor(help)]};
+ const a={messages:[user('Hướng dẫn luyện Reading. '.repeat(8)),tutor(question),user('SOS'),tutor('SOS · Gợi ý 1\n[Chuỗi reset: 0/2]'),user('SOS'),tutor('SOS · Gợi ý 2\n[Chuỗi reset: 0/2]')]};
  const b={messages:[user(resumeText(a.messages,'lesson').message),tutor(help)]};
+ assert.ok(b.messages[0].text.includes(question));
  const read=()=>readChain(['a','b'],async k=>({a,b})[k],'lesson');
  await assert.rejects(read());
  b.messages.push(user('SOS'),tutor(help));

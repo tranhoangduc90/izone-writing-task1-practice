@@ -1,3 +1,4 @@
+import {readChain,resumeText,sources,revise} from './share-chain.mjs';
 /** Hàng kiểm Share đúng người/bài/revision; không công nhận từ URL hoặc cờ phía trình duyệt. */
 import {randomUUID} from 'node:crypto';
 import {readSpeakingShare} from './vendor/speaking-share-reader.js';
@@ -167,9 +168,36 @@ export function createReadingSharePractice({db,content,readShare=readSpeakingSha
   if(attemptId){const saved=(await db.query('SELECT p.data FROM reading_listening67.web_share_practice_attempt p JOIN reading_listening67.web_attempt a ON a.id=p.attempt_id WHERE a.owner_id=$1 AND a.course_id=$2 AND a.assignment_code=$3 AND a.content_version=$4 AND a.id=$5',[...args(scope),attemptId])).rows[0];if(!saved)throw new WebGradingError('PRACTICE_SNAPSHOT_NOT_FOUND',404);return {...publicRow(saved.data),readonly:true};}
   return publicRow((await db.query('SELECT * FROM reading_listening67.web_share_practice WHERE '+where,args(scope))).rows[0]);
  }
- async function save(scope,{url,requestId}){
-  url=normalizeReadingShare(url);
+ const draftTable='reading_listening67.web_share_draft';
+ async function getDraft(scope){
+  const row=(await db.query('SELECT payload FROM '+draftTable+' WHERE '+where,args(scope))).rows[0];
+  return row?.payload||{version:0,links:[],saved:0};
+ }
+ async function draft(scope,input){
+  const current=await getDraft(scope);
+  if(input.draftAction==='read')return {draft:current};
+  let result={},data=input;
+  if(input.draftAction==='resume'){
+   if(!current.links.length||current.links.length>2||current.version!==input.version)throw new WebGradingError('SHARE_DRAFT_CONFLICT',409);
+   const history=await readChain(current.links,readShare,args(scope));
+   result=resumeText(history.messages,args(scope));
+   data={...current,saved:current.links.length};
+  }
+  const next=revise(current,data,normalizeReadingShare);
+  const binds=[...args(scope),JSON.stringify(next)];
+  const sql=current.version?
+    'UPDATE '+draftTable+" SET payload=$5::jsonb,updated_at=now() WHERE "+where+" AND (payload->>'version')::int=$6 RETURNING owner_id":
+    'INSERT INTO '+draftTable+'(owner_id,course_id,assignment_code,content_version,payload) VALUES ($1,$2,$3,$4,$5::jsonb) ON CONFLICT DO NOTHING RETURNING owner_id';
+  if(!(await db.query(sql,current.version?[...binds,current.version]:binds)).rows.length)throw new WebGradingError('SHARE_DRAFT_CONFLICT',409);
+  return {draft:next,...result};
+ }
+ async function save(scope,{url,requestId,links,version}){
+  url=links?sources(links,normalizeReadingShare).join(' '):normalizeReadingShare(url);
   return db.transaction(async tx=>{
+   if(links){
+    const row=(await tx.query('SELECT payload FROM '+draftTable+' WHERE '+where+' FOR UPDATE',args(scope))).rows[0]?.payload;
+    if(!row||row.version!==version||row.links.join(' ')!==url)throw new WebGradingError('SHARE_DRAFT_CONFLICT',409);
+   }
    const old=(await tx.query('SELECT * FROM reading_listening67.web_share_practice WHERE '+where+' FOR UPDATE',args(scope))).rows[0];
    if(old?.request_id===requestId){if(old.share_url!==url)throw new WebGradingError('SHARE_REQUEST_CONFLICT',409);return publicRow(old);}
    const repeated=(await tx.query('SELECT id FROM reading_listening67.web_share_practice_history WHERE '+where+' AND request_id=$5',[...args(scope),requestId])).rows[0];
@@ -196,9 +224,9 @@ export function createReadingSharePractice({db,content,readShare=readSpeakingSha
   const update=async(sql,values=[])=>{const result=await db.query('UPDATE reading_listening67.web_share_practice SET '+sql+' WHERE '+guarded+' RETURNING id',[row.id,row.lease_token,...values]);if(result.rows.length!==1)throw new WebGradingError('SHARE_SCOPE_CHANGED',409);};
   let called=false;
   try{
-   const conversation=row.snapshot||await readShare(row.share_url);
+   const conversation=row.snapshot||await readChain(row.share_url.split(' '),readShare,[row.owner_id,row.course_id,row.assignment_code,row.content_version]);
    const messages=speakingMessages(conversation);if(messages.reduce((n,m)=>n+m.text.length,0)>160000)throw new WebGradingError('SHARE_TOO_LONG',422);
-   await update('snapshot=$3::jsonb',[JSON.stringify({messages})]);
+   await update('snapshot=$3::jsonb',[JSON.stringify({messages,...(conversation.continuation?{continuation:conversation.continuation}:{})})]);
    if(row.analysis_intent&&!row.analysis_response)throw new WebGradingError('SHARE_OUTCOME_UNKNOWN',503);
    let outcome=row.analysis_response;
    if(!outcome){await update('analysis_intent=true');called=true;outcome=await verify({messages},content.practice.target);await update('analysis_response=$3::jsonb',[JSON.stringify(outcome)]);}
@@ -221,5 +249,5 @@ export function createReadingSharePractice({db,content,readShare=readSpeakingSha
    await update("status=$3,outcome=$4::jsonb,lease_token=NULL,lease_until=NULL,updated_at=now()",[called||error.code==='SHARE_OUTCOME_UNKNOWN'?'needs_review':'retry',JSON.stringify(outcome)]);
   }
  }
- return {status,save,once,requireAccepted,attachAttempt};
+ return {status,save,draft,once,requireAccepted,attachAttempt};
 }

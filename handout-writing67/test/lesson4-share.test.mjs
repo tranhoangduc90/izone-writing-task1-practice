@@ -130,6 +130,7 @@ test('Share unlocks only its Writing session and gates the native HTTP save and 
   const store = createStore(db);
   const secret = 'test-internal-secret'.padEnd(40, 'x');
   const service = createService({
+    practiceReader:async()=>({messages:[{id:'a',role:'user',text:'Hướng dẫn bài Writing '.repeat(10)},{id:'b',role:'assistant',text:'Cho biết yêu cầu đề bài'},{id:'c',role:'user',text:'Mua đồ không cần thiết'},{id:'d',role:'assistant',text:'Hãy chọn hai nguyên nhân'}]}),
     store, secret: 'test-session-secret'.padEnd(40, 'x'), lessons: { lesson4: lesson },
     roster: async () => [{ classRef: 'IC9999', students: [{ studentRef: 'a' }, { studentRef: 'b' }] }],
     renderJob: () => 'Outline grading fixture',
@@ -185,6 +186,15 @@ test('Share unlocks only its Writing session and gates the native HTTP save and 
   const path = '/sessions/' + session.ref;
   const get = suffix => call(path + suffix, { token });
   const send = (suffix, body, method = 'POST') => call(path + suffix, { token, method, body });
+  const saveDraft={draftAction:'save',version:0,links:[shareUrl(1)],saved:0};
+  assert.equal((await send('/practice',saveDraft)).body.practice.draft.version,1);
+  assert.equal((await send('/practice',saveDraft)).status,409);
+  const recoveredDraft=await send('/practice',{draftAction:'read'});
+  assert.deepEqual(recoveredDraft.body.practice.draft.links,[shareUrl(1)]);
+  const handoff=await send('/practice',{draftAction:'resume',version:1});
+  assert.match(handoff.body.practice.message,/Hãy chọn hai nguyên nhân/);
+  assert.equal(handoff.body.practice.draft.saved,1);
+  assert.equal((await get('/practice')).body.practice.status,'not_started');
   const draft = { requestId: 'save-1', baseVersion: 0, responses: {
     body1_topicSentence: 'Người ta mua vì tâm lý và quảng cáo.',
     body1_idea1: 'Cải thiện tâm trạng', body1_idea2: 'Ưu đãi thúc đẩy mua bốc đồng',

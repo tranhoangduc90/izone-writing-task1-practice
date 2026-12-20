@@ -205,7 +205,17 @@ export function createReading67WebRouter({store,content,grader,authenticate,iden
   }
   if(practice){
     router.get('/practice',route(async(q,r)=>r.json(await practice.status(scope(q),q.query.attemptId?parse(id,q.query.attemptId):undefined))));
-    router.post('/practice',route(async(q,r)=>r.status(202).json(await practice.save(scope(q),parse(z.object({url:z.string().min(1).max(500),requestId:z.uuid()}).strict(),q.body)))));
+    router.post('/practice',route(async(q,r)=>{
+      const links=z.array(z.string().min(1).max(500)).max(3),version=z.number().int().nonnegative();
+      if(q.body?.draftAction){
+        const request=parse(z.union([z.object({draftAction:z.literal('read')}).strict(),
+          z.object({draftAction:z.literal('save'),version,links,saved:z.number().int().min(0).max(2)}).strict(),
+          z.object({draftAction:z.literal('resume'),version}).strict()]),q.body);
+        return r.set('Cache-Control','no-store').json(await practice.draft(scope(q),request));
+      }
+      const body=parse(z.union([z.object({url:z.string().min(1).max(500),requestId:z.uuid()}).strict(),z.object({links:links.min(1),version,requestId:z.uuid()}).strict()]),q.body);
+      r.status(202).json(await practice.save(scope(q),body));
+    }));
   }
   router.get('/homework',route(async(q,r)=>r.json({ok:true,...(homework?await homework.status(scope(q)):{status:'not_applicable'})})));
   router.put('/draft',route(async(q,r)=>{

@@ -1,0 +1,33 @@
+import {readChain,resumeText,revise} from '../src/share-chain.mjs';
+import assert from 'node:assert/strict';
+import test from 'node:test';
+let id=0;
+const user=text=>({id:String(++id),role:'user',text});
+const tutor=text=>({id:String(++id),role:'assistant',text});
+const raw=[user('Hướng dẫn gốc\n'.repeat(30)),tutor('Hãy chọn ý cho thân thứ nhất'),user('Địa vị và quảng cáo'),tutor('Hãy phân tích các bên bị ảnh hưởng.')];
+const scope=['writing','v1','a'];
+test('Preserve opening, discard resume and repeated question, reject missing work or changed scope',async()=>{
+ const turn=resumeText(raw,scope);
+ assert.ok(turn.message.includes(raw[0].text));
+ const a={messages:raw},b={messages:[user(turn.message),tutor('Hãy phân tích các bên bị ảnh hưởng.')]};
+ const read=async k=>({a,b})[k];
+ assert.equal(await readChain(['a'],read,scope),a);
+ await assert.rejects(readChain(['a','b'],read,scope));
+ b.messages.push(user('Lãng phí tài nguyên'),tutor('Hãy tự chốt lập trường.'));
+ const pair=await readChain(['a','b'],read,scope);
+ assert.equal(pair.messages.length,6);
+ assert.equal(pair.messages[4].text,'Lãng phí tài nguyên');
+ await assert.rejects(readChain(['b','a'],read,scope));
+ await assert.rejects(readChain(['a','b'],read,['wrong']));
+ const third=resumeText(pair.messages,scope);
+ const c={messages:[user(third.message),tutor('Hãy tự chốt lập trường.'),user('Tiêu cực'),tutor('Đã nhận')]};
+ const all=await readChain(['a','b','c'],async k=>({a,b,c})[k],scope);
+ assert.equal(all.messages.length,8);assert.equal(all.messages[0].text,raw[0].text);
+ assert.equal(all.messages.filter(m=>m.text.includes('IZONE •')).length,0);
+ b.messages[0].text+=' đã chốt';await assert.rejects(readChain(['a','b'],read,scope));
+});
+test('Draft compare and swap and duplicate links',()=>{
+ const save=(v,links)=>revise({version:1},{links,saved:0,version:v},x=>x);
+ assert.throws(()=>save(0,['a']));assert.throws(()=>save(1,['A','a']));
+ assert.equal(save(1,['a','b']).version,2);
+});

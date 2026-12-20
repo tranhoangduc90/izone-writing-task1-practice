@@ -1,3 +1,4 @@
+import {sources,readChain,resumeText,revise} from './share-chain.mjs';
 import {LIVING_IDEAS,LIVING_OUTLINE,livingIdeas,livingStages} from './writing-practice02-share.mjs';
 import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import {parseAiResult} from './processor.mjs';
@@ -162,7 +163,7 @@ export function lesson6Progress(session, sharePolicy) {
   return {ref:session.ref,version:session.version,accepted,bodies,relation,completed:relation==='passed'};
 }
 
-export function createService({store, roster, secret, clock=Date.now, leaseMs=300000, sessionMs=43200000, maxLeases=null, maxJobMs=1800000, retryDelays=[0,0,0], renderJob, lesson5HomeworkImport=false, lesson7HomeworkImport=false, lesson7CanOpen=false, fashionHomeworkImport=false, legacyFashionClasses=null, q51GuidedClasses=[], promptVersion='lesson5-rubric-v3',lessons={lesson5:{...LEGACY_LESSON5,promptVersion}}}) {
+export function createService({store, roster, secret, practiceReader, clock=Date.now, leaseMs=300000, sessionMs=43200000, maxLeases=null, maxJobMs=1800000, retryDelays=[0,0,0], renderJob, lesson5HomeworkImport=false, lesson7HomeworkImport=false, lesson7CanOpen=false, fashionHomeworkImport=false, legacyFashionClasses=null, q51GuidedClasses=[], promptVersion='lesson5-rubric-v3',lessons={lesson5:{...LEGACY_LESSON5,promptVersion}}}) {
   if (typeof secret!=='string' || secret.length<32 || leaseMs<=180000) fail('CONFIG_INVALID');
   if(maxLeases!==null&&(!Number.isSafeInteger(maxLeases)||maxLeases<1))fail('CONFIG_INVALID');
   if(!Number.isSafeInteger(maxJobMs)||maxJobMs<leaseMs*3||retryDelays.length!==3||retryDelays.some(v=>!Number.isSafeInteger(v)||v<0))fail('CONFIG_INVALID');
@@ -1085,10 +1086,37 @@ export function createService({store, roster, secret, clock=Date.now, leaseMs=30
       return practiceStatus(s.practice);
     },
     async savePractice(ref,token,input){
+      if(input?.draftAction){
+        authorize(ref,token);
+        const session=await store.read(ref);
+        if(!session||!usesShare(session)||!shareEnabled(lessonFor(session.activity)))fail('PRACTICE_NOT_FOUND',404);
+        const policy=lessonFor(session.activity).sharePolicy;
+        const state=s=>s.chatDraft?.policy===policy?s.chatDraft:{version:0,links:[],saved:0};
+        const draft=state(session);
+        if(input.draftAction==='read')return {draft};
+        if(input.draftAction==='resume'){
+          if(!practiceReader||!draft.links.length||draft.links.length>2||draft.version!==input.version)fail('SHARE_DRAFT_CONFLICT',409);
+          const scope=[session.activity,policy,session.ref];
+          const data=await readChain(draft.links,link=>practiceReader(session.activity,link),scope);
+          const result=resumeText(data.messages,scope);
+          return edit(ref,token,s=>{
+            if(state(s).version!==draft.version)fail('SHARE_DRAFT_CONFLICT',409);
+            s.chatDraft={...draft,saved:draft.links.length,version:draft.version+1,policy};
+            return {draft:s.chatDraft,...result};
+          },undefined,true);
+        }
+        if(input.draftAction!=='save')fail('SHARE_REQUEST_INVALID');
+        return edit(ref,token,s=>{
+          s.chatDraft={...revise(state(s),input,normalizeLesson4Share),policy};
+          return {draft:s.chatDraft};
+        },undefined,true);
+      }
       if(!object(input)||!id(input.requestId))fail('SHARE_REQUEST_INVALID');
-      const url=normalizeLesson4Share(input.url);
+      const url=input.links?sources(input.links,normalizeLesson4Share).join(' '):normalizeLesson4Share(input.url);
+      if(!url)fail('SHARE_URL_INVALID',422);
       return edit(ref,token,s=>{
         if(!usesShare(s)||!shareEnabled(lessonFor(s.activity)))fail('PRACTICE_NOT_FOUND',404);
+        if(input.links&&(s.chatDraft?.version!==input.version||s.chatDraft.links.join(' ')!==url||s.chatDraft.policy!==lessonFor(s.activity).sharePolicy))fail('SHARE_DRAFT_CONFLICT',409);
         const previousPractice=s.practice?.id;
         const outcome=queueLesson4Share(s,{url,requestId:input.requestId,policy:lessonFor(s.activity).sharePolicy},clock());
         if((isFashionIdeas(s)||isPractice01Ideas(s))&&previousPractice!==s.practice.id){

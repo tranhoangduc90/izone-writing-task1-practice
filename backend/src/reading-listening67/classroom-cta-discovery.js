@@ -281,7 +281,20 @@ export function createClassroomCtaDiscovery({ get, maxPages = 100 }) {
 // Read a new course snapshot for each scan. An absent or ambiguous row changes nothing.
 // Private, operator-confirmed withdrawals only. Never create an identity binding.
 // The registration timestamp pins the confirmation to a single enrollment event.
-export function createPausedLearnerReader(pool, withdrawals = JSON.parse(process.env.K67_CTA_CONFIRMED_WITHDRAWALS || '[]')) {
+export function createPausedLearnerReader(pool, withdrawals = JSON.parse(process.env.K67_CTA_CONFIRMED_WITHDRAWALS || '[]'),
+  teacherAccounts = JSON.parse(process.env.K67_CTA_CONFIRMED_TEACHER_ACCOUNTS || '[]')) {
+  // Explicit, course-scoped delivery exclusions only. No name/email matching,
+  // Google role changes or ERP grants. Keep the full inventory for audit.
+  requireSource(Array.isArray(teacherAccounts), 'CTA_TEACHER_ACCOUNT_CONFIG_INVALID');
+  const teachersByCourse = new Map();
+  for (const item of teacherAccounts) {
+    requireSource(item && numericId(item.course) && typeof item.student==='string' &&
+      /^[1-9][0-9]{0,24}$/.test(item.student), 'CTA_TEACHER_ACCOUNT_CONFIG_INVALID');
+    const ids=teachersByCourse.get(item.course)??new Set();
+    requireSource(!ids.has(item.student),'CTA_TEACHER_ACCOUNT_CONFLICT');
+    ids.add(item.student);
+    teachersByCourse.set(item.course,ids);
+  }
   requireSource(Array.isArray(withdrawals) && withdrawals.every(x => x &&
     [x.course,x.class,x.contact].every(numericId) && typeof x.student==='string' && /^[1-9][0-9]{0,24}$/.test(x.student) && typeof x.stamp==='string' && x.stamp.length>0),
     'CTA_WITHDRAWAL_CONFIG_INVALID');
@@ -335,6 +348,12 @@ export function createPausedLearnerReader(pool, withdrawals = JSON.parse(process
         excluded.add(item.student);
       }
     }
-    return Object.assign(excluded, { transferred, dropped });
+    const teachers=new Set();
+    for(const id of teachersByCourse.get(courseId)??[]){
+      if(excluded.has(id))continue;
+      excluded.add(id);
+      teachers.add(id);
+    }
+    return Object.assign(excluded, { transferred, dropped, teachers });
   };
 }

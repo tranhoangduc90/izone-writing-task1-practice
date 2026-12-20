@@ -150,8 +150,40 @@ test('mini distinguishes evidence errors and confirms only verified parts',()=>{
     return message;
   }
   assert.match(retry(['A1']),/thêm/);
-  assert.match(retry(['A1','A2','A3']),/bỏ bớt/i);
+  for(const ids of [['A1','A2','A3'],['A3','A2','A1']]){
+    assert.ok(suggestsRemovingExtra(retry(ids)), 'guide removal of irrelevant evidence');
+  }
   assert.match(retry(['A1','A3']),/thay/i);
   assert.match(retry(['A3'],'FALSE'),/chọn lại.*nhãn/i);
   assert.match(retry(['A1','A2'],'FALSE'),/dẫn chứng.*đúng.*nhãn/i);
+});
+
+// A focused language check for this exercise, not a general semantic grader.
+// Exclude the separate lesson hint so it cannot mask an incorrect instruction.
+function suggestsRemovingExtra(message) {
+  const hint=message.split(pack.mini[0].hint)[0].normalize('NFC').toLowerCase();
+  return !/(đừng|không nên|không cần (?:phải )?(?:bỏ|loại|xóa)|giữ (?:nguyên|lại tất cả)|tìm thêm)/u.test(hint)
+    && /(?:bỏ bớt|bỏ|loại bỏ|loại|xóa) (?:các )?câu (?:không cần thiết|thừa|không liên quan)/u.test(hint);
+}
+
+test('extra evidence guidance accepts paraphrases and rejects contradictory advice',()=>{
+  for(const text of ['Em đã tìm đủ dẫn chứng. Hãy loại câu không liên quan.', 'Bỏ câu thừa.']){
+    assert.ok(suggestsRemovingExtra(text));
+  }
+  for(const text of ['Đừng bỏ bớt câu nào.', 'Đừng bỏ bớt câu thừa.', 'Hãy tìm thêm. Recheck the line. Bỏ câu thừa.']){
+    assert.equal(suggestsRemovingExtra(text),false);
+  }
+});
+
+test('a learner can repair surplus evidence in either order on the same attempt',()=>{
+  for(const fixed of [['A2','A1'],['A1','A2']]){
+    const p=emptyProgress(),input=state();
+    input.selections[0].ref[0].evidence=['A1','A2','A3'];
+    assert.ok(suggestsRemovingExtra(run(p,'mini',0,input)));
+    assert.equal(show(p).mini,0);
+    assert.equal(show(p).explanations.mini[0],null);
+    input.selections[0].ref[0].evidence=fixed;
+    assert.equal(run(p,'mini',0,input),'');
+    assert.equal(show(p).mini,1);
+  }
 });

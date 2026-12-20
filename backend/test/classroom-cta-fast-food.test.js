@@ -701,3 +701,31 @@ test('no old write after a lost acknowledgement, separate fences and read-only c
   assert.equal(result.status,'partial');
   assert.deepEqual(calls,['register_writing','register_writing_copy']);
 });
+
+test('Fast Food local cap at copy step keeps another subject on the same Docs available', async()=>{
+  const f=fixture();f.makeCopy();
+  let now=1000,deadline=0,attempts=0;
+  const links=new Set(), postponed=[];
+  const submit=async event=>{
+    if(event.operation)return f.submit(event);
+    if(++attempts===1)throw Object.assign(Error('local'),{code:'GOOGLE_RATE_LIMITED',status:503});
+    links.add('writing');
+    return f.submit(event);
+  };
+  const make=()=>createAutomaticClassroomCtaScan({...f,clock:()=>now,
+    quotaRetry:{async due(){return []},async writingUntil(){return deadline},async pauseWriting(at){deadline=at},
+      async postpone(...args){postponed.push(args)}},
+    adapters:[createFastFoodCtaAdapter({submit,readOnly:false}),{
+      name:'reading_homework',readOnly:false,findCode:()=> 'qa-reading-k67',
+      async registerAssignment(){return {ok:true,status:'registered',created:false,className}},
+      async registerCopy(event){assert.equal(event.doc_id,copy);links.add('reading');return {documentId:copy,status:'verified'}}
+    }]});
+  const initial=await make()({runId:'first'});
+  assert.notEqual(initial.rateLimited,true);
+  assert.deepEqual(postponed,[[courseId,courseWorkId,61000]]);
+  assert.deepEqual([...links],['reading']);
+  now=61001;
+  await make()({runId:'restart'});
+  assert.equal(attempts,2);
+  assert.deepEqual([...links],['reading','writing']);
+});

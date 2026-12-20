@@ -95,3 +95,37 @@ test('the next scanner process reopens the exact deferred coursework after its d
   assert.equal(record, undefined);
   assert.deepEqual(registered, ['100201', '100201', '100101']);
 });
+
+test('Writing local capacity survives restart without freezing Reading on the same work',async()=>{
+  let now=1000, deadline=0, calls=0, other=0;
+  const queue=new Map();
+  const quotaRetry={
+    async writingUntil(){return deadline},
+    async pauseWriting(at){deadline=Math.max(deadline,at)},
+    async postpone(courseId,courseWorkId,nextAt){queue.set(courseWorkId,{courseId,courseWorkId,nextAt})},
+    async due(){return [...queue.values()].filter(x=>x.nextAt<=now)},
+    async settle(id,key){queue.delete(key)}
+  };
+  const make=()=>createAutomaticClassroomCtaScan({
+    get:forCourse('1001'),clock:()=>now,quotaRetry,
+    docs:{async read(documentId){return {documentId,body:{content:[]}}}},
+    adapters:['writing_homework','reading_homework'].map(name=>({
+      name,findCode:()=>name,async registerAssignment({course}){
+        if(name==='writing_homework'){
+          if(++calls===1)throw Object.assign(Error('busy'),{status:503,code:'GOOGLE_RATE_LIMITED',retryAfter:'55'});
+        }else other++;
+        return {ok:true,status:'eligible',className:course.classroomName}
+      }
+    }))
+  });
+  const first=await make()({runId:'local-1'});
+  assert.notEqual(first.rateLimited,true);
+  assert.equal(other,1);
+  assert.equal(deadline,56000);
+  now=50000;
+  await make()({runId:'local-2'});
+  assert.equal(calls,1);assert.equal(other,2);
+  now=56001;
+  await make()({runId:'local-3'});
+  assert.equal(calls,2);assert.equal(queue.size,0);
+});

@@ -296,6 +296,12 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
       if (receipt) failures.push(receipt);
     };
     const managed = new Map(),catalog=new Set(),duplicates=new Set(),conflicts=new Set();
+    // Only the Writing backend's own budget is shared across these adapters.
+    // Provider limits and unclassified errors keep their original scope.
+    const writing = product => product.family === 'writing_homework' ||
+      ['writing_homework','writing_fast_food'].includes(product.name);
+    let writingUntil = quotaRetry?.writingUntil && products.some(writing)
+      ? await quotaRetry.writingUntil() : 0;
     const recordRateLimit = error => {
       if (scopedQuota(error)) {
         result.quotaDeferred = (result.quotaDeferred ?? 0) + 1;
@@ -314,7 +320,17 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
         if (!stored.has(item.courseId)) stored.set(item.courseId, item);
       }
     }
-    const postpone = async (error, courseId, courseWorkId = null) => {
+    const postpone = async (error, courseId, courseWorkId = null, product) => {
+      if (product && writing(product) && quotaRetry?.pauseWriting &&
+          error?.code === 'GOOGLE_RATE_LIMITED' && error.status === 503) {
+        const now = clock();
+        const retry = googleRetryAfterAt(error.retryAfter, now);
+        const until = Math.max(writingUntil, retry ?? 0, error.retryAtMs ?? 0);
+        writingUntil = Number.isSafeInteger(until) && until > now ? until : now + 60_000;
+        await quotaRetry.pauseWriting(writingUntil);
+        error = { scopedGoogleQuota: true, retryAt: writingUntil };
+        emit('writing_budget_wait', runId, { product: product.name, retryAt: writingUntil });
+      }
       if (scopedQuota(error) && quotaRetry) {
         const nextAt = error.retryAt;
         if (!Number.isFinite(nextAt)) throw Error('CTA_GOOGLE_RETRY_TIME_INVALID');
@@ -554,6 +570,11 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
           let countedInventory = false;
           for (const match of matches) {
             const logScope = {...productScope,assignmentCode:match.code,templateAccountIndex:match.templateAccountIndex};
+            if (writing(product) && writingUntil > clock()) {
+              await postpone({scopedGoogleQuota:true,retryAt:writingUntil}, courseId, courseworkId);
+              result.status = 'partial';
+              continue;
+            }
             let assignmentStep = 'register_assignment';
             try {
               if (!product.readOnly && beforeRollout) logScope.writeDeferred = 'before_rollout';
@@ -643,7 +664,7 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
                   else {
                     result.status = 'partial';
                     recordFailure('automatic_classroom_copy', readOnly ? 'inspect_copy' : 'register_copy', {...logScope,sourceTag}, error);
-                    if (throttled(error))return await postpone(error,courseId,courseworkId)?'stop':'defer';
+                    if (throttled(error))return await postpone(error,courseId,courseworkId,product)?'stop':'defer';
                   }
                 }
               };
@@ -677,7 +698,7 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
               result.status = 'partial';
               if(visit&&!readOnly)await visit.error(product.name,match.code,error);
               recordFailure('automatic_classroom_assignment', match.errorCode ? 'match_source' : assignmentStep, {...logScope,readOnly}, error);
-              if (throttled(error) && await postpone(error, courseId, courseworkId)) break scan;
+              if (throttled(error) && await postpone(error, courseId, courseworkId, product)) break scan;
             }
           }
         }

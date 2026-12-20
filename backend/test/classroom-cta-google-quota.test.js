@@ -83,6 +83,10 @@ test('project and account windows, foreground reserve, and pending coursework pe
   const pool = { query, async connect() { return { query, release() {} }; } };
   const one = createCtaGoogleQuotaStore({ pool });
   const two = createCtaGoogleQuotaStore({ pool });
+  const deadline = Date.now() + 59000;
+  await one.pauseWriting(deadline);
+  await two.pauseWriting(deadline - 5000);
+  assert.equal(await two.writingUntil(),deadline);
   const permit = (store, identity, foreground = false) => {
     const { apiScope, projectScope, accountScope } = read(identity);
     return store.admit({ scopes: [apiScope, projectScope, accountScope], foreground, buckets: [

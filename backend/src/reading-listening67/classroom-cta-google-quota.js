@@ -209,6 +209,13 @@ export function createCtaGoogleQuotaStore({ pool }) {
 
   return {
     admit,
+    async writingUntil() {
+      const wait = await cooldown(pool.query.bind(pool), ['internal:writing:background']);
+      return wait.retryAt ?? 0;
+    },
+    async pauseWriting(until) {
+      await this.pause('internal:writing:background', until);
+    },
     async ready() {
       await pool.query(`SELECT scope_key FROM ${state} LIMIT 0`);
       await pool.query(`SELECT course_id FROM ${retry} LIMIT 0`);

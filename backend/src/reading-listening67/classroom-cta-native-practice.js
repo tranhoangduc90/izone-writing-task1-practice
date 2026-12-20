@@ -51,7 +51,7 @@ function historicalPracticeLayout(document,code){
     if(/67-practice-|NHẤN VÀO ĐÂY ĐỂ LUYỆN TẬP (READING|LISTENING)|TÌNH TRẠNG NỘP BÀI (READING|THỰC CHIẾN)/iu.test(line))return false;
   for(const url of links)if(/67-practice-|\/(reading|listening)-practice\//i.test(url))return false;
   if(code==='67-practice-listening_c20_t3_p4_inclusive_design')
-    return lines.has('LISTENING SKILL-BUILDING EXERCISE')&&lines.has('hw-writing-67-handout-lesson-9');
+    return lines.has('LISTENING SKILL-BUILDING EXERCISE')&&lines.has('LISTENING');
   return (code==='67-practice-reading_c21_t1_full_test'||code==='67-practice-listening_c19_t4_p4_tree_planting')&&
     lines.has('READING')&&['7297','7311'].every(id=>links.has('https://youpass.vn/practice/reading/'+id));
 }

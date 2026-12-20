@@ -760,13 +760,14 @@ test('Shared and legacy practice receipts must agree with current owner and lear
 
 test('Pre-rollout snapshots require positive historical evidence and never authorize practice writes',async()=>{
   const reading='67-practice-reading_c21_t1_full_test', listening='67-practice-listening_c19_t4_p4_tree_planting';
-  const old10=['READING','7297','7311'],old9=['LISTENING SKILL-BUILDING EXERCISE','hw-writing-67-handout-lesson-9'];
+  const old10=['READING','7297','7311'],old9=['LISTENING SKILL-BUILDING EXERCISE','LISTENING'];
   for(const [name,code,lines,expected] of [
     ['reading_practice',reading,old10,true],['listening_practice',listening,old10,true],
     ['listening_practice',codes.listening_practice,old9,true],
     ['reading_practice',reading,old10.slice(0,2),false],
     ['reading_practice',reading,[...old10,codes.reading_practice],false],
     ['listening_practice',codes.listening_practice,[],false],
+    ['listening_practice',codes.listening_practice,old9.slice(0,1),false],
     ['listening_practice',codes.listening_practice,[...old9,'NHẤN VÀO ĐÂY ĐỂ LUYỆN TẬP LISTENING'],false]
   ]){
     const f=fixture(),events=[];

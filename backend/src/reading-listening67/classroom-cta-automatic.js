@@ -1,4 +1,4 @@
-import { createInventoryMemo } from './classroom-cta-cadence.js';
+import { createInventoryMemo, createTemplateReads, createInspectionDelay } from './classroom-cta-cadence.js';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 
@@ -94,7 +94,7 @@ function productScope(adapter) {
 
 export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallbackDocs, adapters,
   maxCourses = 12, maxAssignments = 12, maxCopies = 4, maxScheduleCourses = 0,
-  log = () => {}, clock = Date.now, classroomSchedules, quotaRetry, isolateWriting=true, activation, cadence, readScope, readPaused,
+  log = () => {}, clock = Date.now, classroomSchedules, quotaRetry, isolateWriting=true, reduceReads=false, activation, cadence, readScope, readPaused,
   withReason=(_details,action)=>action() }) {
   if ((fallbackGet !== undefined && typeof fallbackGet !== 'function') ||
       (fallbackDocs !== undefined && (typeof fallbackGet !== 'function' || typeof fallbackDocs?.read !== 'function')) ||
@@ -121,6 +121,7 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
     return {accountIndex,readClassroom:accountGet,docs:accountIndex===1&&fallbackDocs?fallbackDocs:docs,
       inventory:createClassroomCtaInventory({get:read}),discover:createClassroomCtaDiscovery({get:read})};
   });
+  const sharedTemplates=createTemplateReads(), inspectionDelay=createInspectionDelay(clock);
   const offset = new Map(), latestCoursework = new Map(), templates = new Map(), copyOffsets = new Map();
   let lastCourseId, lastScheduleCourseId, lastPriorityScheduleCourseId;
   let knownCourses;
@@ -143,8 +144,12 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
     for (const id of ids) {
       const cacheKey = reader.accountIndex + ':' + id;
       let memo = templates.get(cacheKey);
-      if (!memo || clock() - memo.readAt >= maxAge) {
-        const {document:doc,accountIndex:templateAccountIndex}=await readWithTeacher(reader,id);
+      const version=reduceReads && context.sourceVersion ? JSON.stringify([context.courseId,
+        context.courseworkId??context.courseWorkId,context.sourceVersion]) : null;
+      if (!memo || clock() - memo.readAt >= maxAge || (reduceReads && (!version || memo.version!==version))) {
+        const fetchTemplate=()=>readWithTeacher(reader,id);
+        const {document:doc,accountIndex:templateAccountIndex}=await (version?
+          sharedTemplates(JSON.stringify([cacheKey,version]),fetchTemplate):fetchTemplate());
         if (doc === null) {
           memo = { markers: new Map(), readAt: clock() };
         } else {
@@ -161,7 +166,9 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
           memo = { markers, templateAccountIndex, unknown:unregisteredK67Codes(doc,markers), readAt: clock() };
         }
         if (templates.size >= 512) templates.delete(templates.keys().next().value);
-        templates.set(cacheKey, memo);
+        memo.version=version;
+        if(!reduceReads || (doc && ![...memo.markers.values()].some(m=>m.errorCode)))templates.set(cacheKey, memo);
+        else templates.delete(cacheKey);
       }
       const marker = memo.markers.get(product.name);
       if (marker?.errorCode) throw Object.assign(Error(marker.errorCode), {code:marker.errorCode});
@@ -633,13 +640,21 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
               if (copyAction) result.deferred += copies.length - batch.length;
               let attemptedCopies=0;
               const processCopy=async(index,source)=>{
-                attemptedCopies++;
+
                 const { documentId, classroom } = source;
                 const sourceTag = createHash('sha256').update(classroomSourceKey(source)).digest('hex').slice(0, 24);
                 // Advance per copy so a limited or conflicted document cannot starve the rest of the class.
                 copyOffsets.delete(key);
                 if (copyOffsets.size >= 2048) copyOffsets.delete(copyOffsets.keys().next().value);
                 copyOffsets.set(key, cursor + index + 1);
+                const delayKey=reduceReads&&readOnly&&!target?JSON.stringify([key,accountIndex,sourceTag]):null;
+                const version=classroom.sourceVersion&&JSON.stringify([sourceVersion,classroom.sourceVersion,source.submissionState,match.id]);
+                if(delayKey&&inspectionDelay.waiting(delayKey,version)){
+                  result.deferred++;result.status='partial';
+                  emit('automatic_classroom_copy',runId,{...logScope,sourceTag,status:'deferred',reason:'stable_inspection'});
+                  return;
+                }
+                attemptedCopies++;
                 try {
                   const event={doc_id:documentId,classroom_course_id:courseId,coursework_id:courseworkId,
                     submission_id:classroom.submissionId,student_id:classroom.studentId,class_name:receipt.className};
@@ -657,6 +672,7 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
                   if (proof?.documentId !== documentId || !permitted.includes(proof.status)) {
                     throw Object.assign(Error('CTA_DOC_RECEIPT_UNVERIFIED'), { code: 'CTA_DOC_RECEIPT_UNVERIFIED' });
                   }
+                  if(delayKey)inspectionDelay.record(delayKey,version,null);
                   if(observation&&proof.status==='verified')delete observation.check;
                   result[proof.status] = (result[proof.status] ?? 0) + 1;
                   if (proof.status === 'review') result.status = 'partial';
@@ -673,6 +689,7 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
                     ...(linkStatus ? {linkStatus} : {}) });
                 } catch (error) {
                   const errorId = automaticCtaErrorCode(error);
+                  if(delayKey)inspectionDelay.record(delayKey,version,errorId);
                   if (errorId === 'CTA_PENDING') result.pending++;
                   else {
                     result.status = 'partial';

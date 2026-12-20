@@ -43,6 +43,7 @@ export function createK67CtaRuntime({ nativeStore, listScope, resolveSpeakingCou
       course.speaking.push(scope);
     }
     const results = [];
+    const partialReasons=[];
     for (const course of byCourse.values()) {
       if (trigger==='schedule' && cadence && !cadence.mainDue(course.courseId,slotTime)) continue;
       let wakeWorker = false;
@@ -77,6 +78,15 @@ export function createK67CtaRuntime({ nativeStore, listScope, resolveSpeakingCou
           requireRuntime(registry, 'SPEAKING_SNAPSHOT_IDENTITY_MISMATCH');
           const result = await reconcileSpeaking(registry, snapshot, epoch);
           speech.push(result.status);
+          if(result.status==='partial'){
+            const counts={};
+            for(const value of result.errors??[]){
+              const reason=codeOf({code:value},'CTA_SPEAKING_FAILED');
+              counts[reason]=(counts[reason]??0)+1;
+            }
+            partialReasons.push({classCode:course.classCode,product:'speaking',step:'reconcile',counts,
+              affected:result.errors?.length??null});
+          }
         }
         results.push({ classCode: course.classCode, status: speech.includes('partial') ? 'partial' : 'done',
           scanId: scan.runId, discovered: scan.discovered, published: scan.published, counts: scan.counts });
@@ -88,7 +98,11 @@ export function createK67CtaRuntime({ nativeStore, listScope, resolveSpeakingCou
       }
     }
     const status = missing.length || results.some(r => !['done', 'legacy_owner'].includes(r.status)) ? 'partial' : 'done';
-    log({ stage: 'scheduler', runId, trigger, status, portalClasses: main.portalClasses, missing, results });
+    for(const item of results){
+      if(!['done','legacy_owner'].includes(item.status)&&!partialReasons.some(p=>p.classCode===item.classCode))
+        partialReasons.push({classCode:item.classCode,step:'scan',reason:item.errorCode??item.status,affected:null});
+    }
+    log({ stage: 'scheduler', runId, trigger, status, partialReasons, portalClasses: main.portalClasses, missing, results });
     return { runId, trigger, status, portalClasses: main.portalClasses, missing, results };
   }
 

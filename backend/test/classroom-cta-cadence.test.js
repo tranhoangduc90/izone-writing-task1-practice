@@ -229,3 +229,32 @@ test('request attempts are reported separately without leaking retry metadata',a
   for(const attempt of [0,1,2])await get('https://classroom.googleapis.com/v1/courses',{},attempt);
   assert.deepEqual(logs.map(x=>x.retry),[0,1,2]);
 });
+
+test('template reads only share an in-flight version, rejected promises expire',async()=>{
+  const {createTemplateReads}=await import('../src/reading-listening67/classroom-cta-cadence.js');
+  const read=createTemplateReads();
+  let calls=0;
+  const fetch=async()=>++calls;
+  const values=await Promise.all(['a:1','a:1','b:1','a:2'].map(key=>read(key,fetch)));
+  assert.deepEqual(values,[1,1,2,3]);
+  await assert.rejects(read('a:1',async()=>{throw Error('denied')}));
+  assert.equal(await read('a:1',fetch),4);
+});
+
+test('stable copy errors wait 5,15,30 minutes at most, changes wake immediately',async()=>{
+  const {createInspectionDelay}=await import('../src/reading-listening67/classroom-cta-cadence.js');
+  let now=0;
+  const d=createInspectionDelay(()=>now);
+  for(const minutes of [5,15,30,30]){
+    d.record('a','1','CTA_OWNER_CHANGED');
+    now+=minutes*60000-1;
+    assert.equal(d.waiting('a','1'),true);
+    assert.equal(d.waiting('b','1'),false);
+    now++;
+    assert.equal(d.waiting('a','1'),false);
+  }
+  d.record('a','1','DOC_CODE_MISMATCH');
+  assert.equal(d.waiting('a','2'),false);
+  d.record('a','2','CTA_PENDING');
+  assert.equal(d.waiting('a','2'),false);
+});

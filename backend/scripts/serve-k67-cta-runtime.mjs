@@ -299,7 +299,7 @@ const practiceVerifier=Object.keys(practiceProducts).length?createPracticeVerifi
 const runAutomatic = autoAdapters.length ? createAutomaticClassroomCtaScan({
   get:classroomGet,fallbackGet:classroomFallbackGet,docs:templateDocs,fallbackDocs:fallbackTemplateDocs,
   adapters:autoAdapters,log,classroomSchedules:practiceReleaseObservation,maxScheduleCourses:config.practiceClassroomScheduleCourses ?? 0,
-  ...automaticScan, isolateWriting:process.env.K67_CTA_ISOLATE_WRITING!=='0', readPaused, quotaRetry: quotaStore, activation, cadence, withReason,
+  ...automaticScan, reduceReads:process.env.K67_CTA_REDUCE_READS==='1', isolateWriting:process.env.K67_CTA_ISOLATE_WRITING!=='0', readPaused, quotaRetry: quotaStore, activation, cadence, withReason,
   readScope:createAutomaticCtaScope({read67:readClasses,read56:createK56ClassReader(mappingPool)}),
 }) : undefined;
 const scanAutomatic = runAutomatic && (input => withReason({automatic:true,runId:input.runId,requestReason:'rotation'},()=>runAutomatic(input)));

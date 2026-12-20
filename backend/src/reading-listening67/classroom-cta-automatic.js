@@ -1,4 +1,4 @@
-import { createInventoryMemo } from './classroom-cta-cadence.js';
+import { createInventoryMemo, createTemplateReads, createInspectionDelay } from './classroom-cta-cadence.js';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 
@@ -92,9 +92,18 @@ function productScope(adapter) {
   };
 }
 
+export function writingIsolationMode(mode='0'){
+  if(mode==='0')return false;
+  if(mode==='1')return true;
+  if(!/^pilot:[1-9][0-9]{0,19}(,[1-9][0-9]{0,19}){0,19}$/.test(mode))
+    throw Error('CTA_WRITING_ISOLATION_INVALID');
+  const ids=new Set(mode.slice(6).split(','));
+  return id=>ids.has(id);
+}
+
 export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallbackDocs, adapters,
   maxCourses = 12, maxAssignments = 12, maxCopies = 4, maxScheduleCourses = 0,
-  log = () => {}, clock = Date.now, classroomSchedules, quotaRetry, activation, cadence, readScope, readPaused,
+  log = () => {}, clock = Date.now, classroomSchedules, quotaRetry, isolateWriting=true, reduceReads=false, activation, cadence, readScope, readPaused,
   withReason=(_details,action)=>action() }) {
   if ((fallbackGet !== undefined && typeof fallbackGet !== 'function') ||
       (fallbackDocs !== undefined && (typeof fallbackGet !== 'function' || typeof fallbackDocs?.read !== 'function')) ||
@@ -121,6 +130,7 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
     return {accountIndex,readClassroom:accountGet,docs:accountIndex===1&&fallbackDocs?fallbackDocs:docs,
       inventory:createClassroomCtaInventory({get:read}),discover:createClassroomCtaDiscovery({get:read})};
   });
+  const sharedTemplates=createTemplateReads(), inspectionDelay=createInspectionDelay(clock);
   const offset = new Map(), latestCoursework = new Map(), templates = new Map(), copyOffsets = new Map();
   let lastCourseId, lastScheduleCourseId, lastPriorityScheduleCourseId;
   let knownCourses;
@@ -143,8 +153,12 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
     for (const id of ids) {
       const cacheKey = reader.accountIndex + ':' + id;
       let memo = templates.get(cacheKey);
-      if (!memo || clock() - memo.readAt >= maxAge) {
-        const {document:doc,accountIndex:templateAccountIndex}=await readWithTeacher(reader,id);
+      const version=reduceReads && context.sourceVersion ? JSON.stringify([context.courseId,
+        context.courseworkId??context.courseWorkId,context.sourceVersion]) : null;
+      if (!memo || clock() - memo.readAt >= maxAge || (reduceReads && (!version || memo.version!==version))) {
+        const fetchTemplate=()=>readWithTeacher(reader,id);
+        const {document:doc,accountIndex:templateAccountIndex}=await (version?
+          sharedTemplates(JSON.stringify([cacheKey,version]),fetchTemplate):fetchTemplate());
         if (doc === null) {
           memo = { markers: new Map(), readAt: clock() };
         } else {
@@ -161,7 +175,9 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
           memo = { markers, templateAccountIndex, unknown:unregisteredK67Codes(doc,markers), readAt: clock() };
         }
         if (templates.size >= 512) templates.delete(templates.keys().next().value);
-        templates.set(cacheKey, memo);
+        memo.version=version;
+        if(!reduceReads || (doc && ![...memo.markers.values()].some(m=>m.errorCode)))templates.set(cacheKey, memo);
+        else templates.delete(cacheKey);
       }
       const marker = memo.markers.get(product.name);
       if (marker?.errorCode) throw Object.assign(Error(marker.errorCode), {code:marker.errorCode});
@@ -296,6 +312,15 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
       if (receipt) failures.push(receipt);
     };
     const managed = new Map(),catalog=new Set(),duplicates=new Set(),conflicts=new Set();
+    // Only the Writing backend's own budget is shared across these adapters.
+    // Provider limits and unclassified errors keep their original scope.
+    const writing = product => product.family === 'writing_homework' ||
+      ['writing_homework','writing_fast_food'].includes(product.name);
+    const isolateCourse=id=>typeof isolateWriting==='function'?isolateWriting(id):isolateWriting;
+    let writingUntil = isolateWriting && quotaRetry?.writingUntil && products.some(writing)
+      ? await quotaRetry.writingUntil() : 0;
+    let writesUntil = isolateWriting && quotaRetry?.writingUntil && products.some(writing)
+      ? await quotaRetry.writingUntil('docs_write') : 0;
     const recordRateLimit = error => {
       if (scopedQuota(error)) {
         result.quotaDeferred = (result.quotaDeferred ?? 0) + 1;
@@ -314,7 +339,27 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
         if (!stored.has(item.courseId)) stored.set(item.courseId, item);
       }
     }
-    const postpone = async (error, courseId, courseWorkId = null) => {
+    const postpone = async (error, courseId, courseWorkId = null, product) => {
+      if (isolateCourse(courseId) && product && writing(product) && quotaRetry?.pauseWriting &&
+          error?.code === 'GOOGLE_RATE_LIMITED' && error.status === 503) {
+        const now = clock();
+        const retry = googleRetryAfterAt(error.retryAfter, now);
+        const scope=error.budgetScope ?? 'background';
+        const until=Math.max(retry ?? 0,Number.isSafeInteger(error.retryAtMs)?error.retryAtMs:0);
+        let retryAt=Number.isSafeInteger(until)&&until>now?until:now+60_000;
+        if(scope!=='docs_write'){
+          writingUntil=Math.max(writingUntil,retryAt);
+          await quotaRetry.pauseWriting(writingUntil);
+          retryAt=writingUntil;
+        }
+        if(scope!=='background'){
+          writesUntil=Math.max(writesUntil,retryAt);
+          await quotaRetry.pauseWriting(writesUntil,'docs_write');
+          retryAt=writesUntil;
+        }
+        error = { scopedGoogleQuota: true, retryAt };
+        emit('writing_budget_wait', runId, { product: product.name, scope, retryAt });
+      }
       if (scopedQuota(error) && quotaRetry) {
         const nextAt = error.retryAt;
         if (!Number.isFinite(nextAt)) throw Error('CTA_GOOGLE_RETRY_TIME_INVALID');
@@ -554,6 +599,12 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
           let countedInventory = false;
           for (const match of matches) {
             const logScope = {...productScope,assignmentCode:match.code,templateAccountIndex:match.templateAccountIndex};
+            const blockedUntil=Math.max(writingUntil,readOnly?0:writesUntil);
+            if (isolateCourse(courseId) && writing(product) && blockedUntil > clock()) {
+              await postpone({scopedGoogleQuota:true,retryAt:blockedUntil}, courseId, courseworkId);
+              result.status = 'partial';
+              continue;
+            }
             let assignmentStep = 'register_assignment';
             try {
               if (!product.readOnly && beforeRollout) logScope.writeDeferred = 'before_rollout';
@@ -599,13 +650,21 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
               if (copyAction) result.deferred += copies.length - batch.length;
               let attemptedCopies=0;
               const processCopy=async(index,source)=>{
-                attemptedCopies++;
+
                 const { documentId, classroom } = source;
                 const sourceTag = createHash('sha256').update(classroomSourceKey(source)).digest('hex').slice(0, 24);
                 // Advance per copy so a limited or conflicted document cannot starve the rest of the class.
                 copyOffsets.delete(key);
                 if (copyOffsets.size >= 2048) copyOffsets.delete(copyOffsets.keys().next().value);
                 copyOffsets.set(key, cursor + index + 1);
+                const delayKey=reduceReads&&readOnly&&!target?JSON.stringify([key,accountIndex,sourceTag]):null;
+                const version=classroom.sourceVersion&&JSON.stringify([sourceVersion,classroom.sourceVersion,source.submissionState,match.id]);
+                if(delayKey&&inspectionDelay.waiting(delayKey,version)){
+                  result.deferred++;result.status='partial';
+                  emit('automatic_classroom_copy',runId,{...logScope,sourceTag,status:'deferred',reason:'stable_inspection'});
+                  return;
+                }
+                attemptedCopies++;
                 try {
                   const event={doc_id:documentId,classroom_course_id:courseId,coursework_id:courseworkId,
                     submission_id:classroom.submissionId,student_id:classroom.studentId,class_name:receipt.className};
@@ -623,6 +682,7 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
                   if (proof?.documentId !== documentId || !permitted.includes(proof.status)) {
                     throw Object.assign(Error('CTA_DOC_RECEIPT_UNVERIFIED'), { code: 'CTA_DOC_RECEIPT_UNVERIFIED' });
                   }
+                  if(delayKey)inspectionDelay.record(delayKey,version,null);
                   if(observation&&proof.status==='verified')delete observation.check;
                   result[proof.status] = (result[proof.status] ?? 0) + 1;
                   if (proof.status === 'review') result.status = 'partial';
@@ -639,11 +699,12 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
                     ...(linkStatus ? {linkStatus} : {}) });
                 } catch (error) {
                   const errorId = automaticCtaErrorCode(error);
+                  if(delayKey)inspectionDelay.record(delayKey,version,errorId);
                   if (errorId === 'CTA_PENDING') result.pending++;
                   else {
                     result.status = 'partial';
                     recordFailure('automatic_classroom_copy', readOnly ? 'inspect_copy' : 'register_copy', {...logScope,sourceTag}, error);
-                    if (throttled(error))return await postpone(error,courseId,courseworkId)?'stop':'defer';
+                    if (throttled(error))return await postpone(error,courseId,courseworkId,product)?'stop':'defer';
                   }
                 }
               };
@@ -677,7 +738,7 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
               result.status = 'partial';
               if(visit&&!readOnly)await visit.error(product.name,match.code,error);
               recordFailure('automatic_classroom_assignment', match.errorCode ? 'match_source' : assignmentStep, {...logScope,readOnly}, error);
-              if (throttled(error) && await postpone(error, courseId, courseworkId)) break scan;
+              if (throttled(error) && await postpone(error, courseId, courseworkId, product)) break scan;
             }
           }
         }

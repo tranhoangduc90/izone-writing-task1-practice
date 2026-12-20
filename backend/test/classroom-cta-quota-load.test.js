@@ -7,11 +7,11 @@ const products = ['writing_fast_food', 'reading_homework', 'listening_homework',
 const since = '2026-12-08T01:00:00.000Z';
 const minute = 60_000;
 
-function replay({ scale, groups, maxCourses, maxCopies }) {
+function replay({ scale, groups, maxCourses, maxCopies, lostAck=false }) {
   const reads = [0, 0];
   const inventory = [];
   const actualWrites = new Map();
-  const receipts = new Map();
+  const receipts = new Map(), applied=new Set();
   let clock = 0, limitedUntil = 0;
   const peak = Math.ceil(245 * scale);
   for (const [index, product] of products.entries()) {
@@ -70,7 +70,11 @@ function replay({ scale, groups, maxCourses, maxCopies }) {
       assert.equal(event.submission_id, copy.submission);
       const key = [assignmentCode, event.doc_id].join(':');
       if (!receipts.has(key)) {
-        actualWrites.set(key, (actualWrites.get(key) ?? 0) + 1);
+        if(!applied.has(key)){
+          actualWrites.set(key, (actualWrites.get(key) ?? 0) + 1);
+          applied.add(key);
+          if(lostAck&&applied.size===1)throw Object.assign(Error('lost'),{code:'CTA_PENDING'});
+        }
         receipts.set(key, { clock, product });
       }
       return { documentId: event.doc_id, status: 'verified' };
@@ -98,7 +102,11 @@ function replay({ scale, groups, maxCourses, maxCopies }) {
     assert.equal(receipts.size, expected);
     assert.deepEqual([...new Set([...receipts.values()].map(row => row.product))].sort(), [...products].sort());
     assert.ok([...actualWrites.values()].every(count => count === 1));
-    return { peak, firstAvailable, whilePaused, p95EligibleMinutes, receipts: receipts.size };
+    const bySubject=Object.fromEntries(products.map(product=>{
+      const group=[...receipts.values()].filter(r=>r.product===product).map(r=>r.clock/minute).sort((a,b)=>a-b);
+      return [product,group[Math.ceil(group.length*.95)-1]];
+    }));
+    return { peak, firstAvailable, whilePaused, p95EligibleMinutes, receipts: receipts.size, bySubject };
   };
 }
 
@@ -113,5 +121,15 @@ for (const scale of [1, 1.5]) {
     assert.ok(moreCopies.p95EligibleMinutes <= guarded.p95EligibleMinutes);
     assert.ok(moreCourses.p95EligibleMinutes <= guarded.p95EligibleMinutes);
     console.log('CTA_QUOTA_REPLAY ' + JSON.stringify({ scale, base, guarded, moreCopies, moreCourses }));
+  });
+}
+
+for(const scale of [1,1.5]){
+  test('ordinary copy width under 429 and lost acknowledgement '+scale,async()=>{
+    const settings={scale,groups:true,maxCourses:6,lostAck:true};
+    const one=await replay({...settings,maxCopies:1})();
+    const two=await replay({...settings,maxCopies:2})();
+    assert.equal(one.receipts,two.receipts);
+    console.log('COPY_REPLAY',JSON.stringify({scale,one,two}));
   });
 }

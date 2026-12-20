@@ -57,7 +57,7 @@ function waitError(code, retryAt, providerStatus) {
 // With no limits supplied, only a previously recorded Google cooldown can defer a request.
 export function createCtaGoogleFetch({ identity, quota, limits = {}, priority = () => false,
   log = () => {}, fetcher = fetch, clock = Date.now, random = Math.random, fallbackWaitMs = 180_000,
-  enforce = true, product, accountLabel, flow = () => 'unclassified', softPercent = 100, context = () => ({}) }) {
+  observeWrite, enforce = true, product, accountLabel, flow = () => 'unclassified', softPercent = 100, context = () => ({}) }) {
   const backoff = new Map();
   return async (address, options = {}, attempt = 0) => {
     const url = new URL(address);
@@ -89,6 +89,7 @@ export function createCtaGoogleFetch({ identity, quota, limits = {}, priority = 
     const elapsed = () => Math.max(0, clock() - startedAt);
     let response;
     try {
+      if(api==='docs'&&operation==='write'&&!options.signal?.aborted)observeWrite?.(group,priority(metadata));
       response = await fetcher(address, { ...options, redirect: 'error' });
     } catch (error) {
       log({ ...metadata, quotaOutcome: 'transport_error', elapsedMs: elapsed() });
@@ -209,6 +210,13 @@ export function createCtaGoogleQuotaStore({ pool }) {
 
   return {
     admit,
+    async writingUntil(scope='background') {
+      const wait = await cooldown(pool.query.bind(pool), ['internal:writing:'+(scope==='docs_write'?'docs_write':'background')]);
+      return wait.retryAt ?? 0;
+    },
+    async pauseWriting(until,scope='background') {
+      await this.pause('internal:writing:'+(scope==='docs_write'?'docs_write':'background'), until);
+    },
     async ready() {
       await pool.query(`SELECT scope_key FROM ${state} LIMIT 0`);
       await pool.query(`SELECT course_id FROM ${retry} LIMIT 0`);

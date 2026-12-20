@@ -95,3 +95,60 @@ test('the next scanner process reopens the exact deferred coursework after its d
   assert.equal(record, undefined);
   assert.deepEqual(registered, ['100201', '100201', '100101']);
 });
+
+test('Writing local capacity survives restart without freezing Reading on the same work',async()=>{
+  let now=1000, deadline=0, calls=0, other=0;
+  const queue=new Map();
+  const quotaRetry={
+    async writingUntil(){return deadline},
+    async pauseWriting(at){deadline=Math.max(deadline,at)},
+    async postpone(courseId,courseWorkId,nextAt){queue.set(courseWorkId,{courseId,courseWorkId,nextAt})},
+    async due(){return [...queue.values()].filter(x=>x.nextAt<=now)},
+    async settle(id,key){queue.delete(key)}
+  };
+  const make=()=>createAutomaticClassroomCtaScan({
+    get:forCourse('1001'),clock:()=>now,quotaRetry,
+    docs:{async read(documentId){return {documentId,body:{content:[]}}}},
+    adapters:['writing_homework','reading_homework'].map(name=>({
+      name,findCode:()=>name,async registerAssignment({course}){
+        if(name==='writing_homework'){
+          if(++calls===1)throw Object.assign(Error('busy'),{status:503,code:'GOOGLE_RATE_LIMITED',retryAfter:'55'});
+        }else other++;
+        return {ok:true,status:'eligible',className:course.classroomName}
+      }
+    }))
+  });
+  const first=await make()({runId:'local-1'});
+  assert.notEqual(first.rateLimited,true);
+  assert.equal(other,1);
+  assert.equal(deadline,56000);
+  now=50000;
+  await make()({runId:'local-2'});
+  assert.equal(calls,1);assert.equal(other,2);
+  now=56001;
+  await make()({runId:'local-3'});
+  assert.equal(calls,2);assert.equal(queue.size,0);
+});
+
+test('internal client forwards typed Writing waits only for a matching response',async()=>{
+  const {createK67InternalClient}=await import('../src/reading-listening67/classroom-cta-clients.js');
+  const budget={source:'writing_internal',scope:'docs_write',retryAtMs:90001};
+  for(const [status,code,info,typed] of [[503,'GOOGLE_RATE_LIMITED',budget,true],
+    [503,'GOOGLE_RATE_LIMITED',null,false],[503,'UNAVAILABLE',budget,false],[429,'GOOGLE_HTTP_429',budget,false]]){
+    const call=createK67InternalClient({origin:'http://localhost',token:'a'.repeat(32),
+      fetcher:async()=>Response.json({code,budget:info},{status,headers:{'Retry-After':'30'}})});
+    await assert.rejects(call('/register',{}),err=>err.code===code&&err.status===status&&
+      err.retryAfter==='30'&&err.budgetScope===(typed?'docs_write':undefined)&&
+      err.retryAtMs===(typed?90001:undefined));
+  }
+});
+
+test('Writing isolation is opt-in per rollout and rejects ambiguous class selectors',async()=>{
+  const {writingIsolationMode}=await import('../src/reading-listening67/classroom-cta-automatic.js');
+  assert.equal(writingIsolationMode(),false);
+  assert.equal(writingIsolationMode('1'),true);
+  const includes=writingIsolationMode('pilot:100,200');
+  assert.equal(includes('100'),true);
+  assert.equal(includes('10'),false);
+  for(const invalid of ['pilot:','pilot:100,','all','pilot:01'])assert.throws(()=>writingIsolationMode(invalid));
+});

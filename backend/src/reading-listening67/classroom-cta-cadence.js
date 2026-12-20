@@ -79,3 +79,35 @@ export function createScheduleLedger(cadence,state,clock){
   function sawDraft(id){draft[id]={at:slot,round:tick(now,id,3)};}
   return {includes,headDue,sawHead,drafts,sawDraft,mode:cadence.mode};
 }
+
+// A reader belongs to one immutable credential and permission scope. Never
+// retain a completed response or share a personal copy or a write preflight.
+export function createTemplateReads(){
+  const pending=new Map();
+  return (key,read)=>{
+    if(pending.has(key))return pending.get(key);
+    if(pending.size>=128)return read();
+    const task=Promise.resolve().then(read).finally(()=>pending.delete(key));
+    pending.set(key,task);
+    return task;
+  };
+}
+
+export function createInspectionDelay(clock){
+  const entries=new Map();
+  return {
+    waiting(key,version){
+      const item=entries.get(key);
+      if(!version||item?.version!==version){entries.delete(key);return false;}
+      return item.until>clock();
+    },
+    record(key,version,reason){
+      const item=entries.get(key);
+      entries.delete(key);
+      if(!version||!['DOC_CODE_MISMATCH','DOCUMENT_OWNER_MISMATCH','CTA_OWNER_CHANGED','CTA_PRACTICE_CODE_MISMATCH'].includes(reason))return;
+      const step=item?.version===version&&item.reason===reason?Math.min(2,item.step+1):0;
+      if(entries.size>=4096)entries.delete(entries.keys().next().value);
+      entries.set(key,{version,reason,step,until:clock()+[5,15,30][step]*minute});
+    }
+  };
+}

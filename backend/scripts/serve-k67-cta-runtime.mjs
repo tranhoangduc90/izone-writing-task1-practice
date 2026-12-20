@@ -4,6 +4,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { OAuth2Client } from 'google-auth-library';
 import { Pool } from 'pg';
 import { createClassroomReadOnlyClient, createGoogleDocsReadOnlyAuth } from '../src/reading-listening67/classroom-cta-google.js';
+import { startBudgetObserver } from '../src/reading-listening67/google-shared-budget.js';
 import { createCtaGoogleFetch, createCtaGoogleQuotaStore, ctaGoogleIdentity } from '../src/reading-listening67/classroom-cta-google-quota.js';
 import { createK67InternalClient, createK67MappingReader, createK67PortalClient, createK67SpeakingClient, createK67WritingSocketClient } from '../src/reading-listening67/classroom-cta-clients.js';
 import { createAutomaticCtaScope } from '../src/reading-listening67/classroom-cta-cohorts.js';
@@ -15,7 +16,7 @@ import { createCtaCadence } from '../src/reading-listening67/classroom-cta-caden
 import { createCtaActivation } from '../src/reading-listening67/classroom-cta-activation.js';
 import { createCtaActivationStore } from '../src/reading-listening67/classroom-cta-activation-store.js';
 import { createK67NativeStore } from '../src/reading-listening67/classroom-cta-native-store.js';
-import { createAutomaticClassroomCtaScan } from '../src/reading-listening67/classroom-cta-automatic.js';
+import { createAutomaticClassroomCtaScan, writingIsolationMode } from '../src/reading-listening67/classroom-cta-automatic.js';
 import { createWritingHomeworkCatalog } from '../src/reading-listening67/classroom-cta-writing-homework.js';
 import { createSpeakingCtaInventoryAdapter } from '../src/reading-listening67/classroom-cta-speaking-inventory.js';
 import { createClassroomMappingAuthority } from '../src/reading-listening67/classroom-mapping-authority.js';
@@ -106,9 +107,12 @@ const traceGoogle = (url, options) => {
   log({ stage: 'google', product: parsed.hostname, method: options?.method || 'GET' });
   return fetch(url, { ...options, redirect: 'error' });
 };
+const sharedObserver=config.enabled&&quotaStore&&process.env.K67_SHARED_DOCS_SOCKET?
+  await startBudgetObserver({pool,log,socketPath:process.env.K67_SHARED_DOCS_SOCKET,
+    token:secret(process.env.K67_SHARED_DOCS_KEY_FILE)}):null;
 const quotaTransport = (file, account, labels = {}) => quotaMode === 'off' ? traceGoogle : createCtaGoogleFetch({
   identity: ctaGoogleIdentity(JSON.parse(secret(file)), account),
-  quota: quotaStore, limits: config.googleQuotaLimits??(activationEnabled?{
+  observeWrite:sharedObserver?.observe, quota: quotaStore, limits: config.googleQuotaLimits??(activationEnabled?{
     classroom:{read:{project:{limit:450},account:{limit:330}}},
     docs:{read:{project:{limit:200},account:{limit:48}},write:{project:{limit:100},account:{limit:30}}},
     drive:{read:{project:{limit:240},account:{limit:120}}},
@@ -299,7 +303,7 @@ const practiceVerifier=Object.keys(practiceProducts).length?createPracticeVerifi
 const runAutomatic = autoAdapters.length ? createAutomaticClassroomCtaScan({
   get:classroomGet,fallbackGet:classroomFallbackGet,docs:templateDocs,fallbackDocs:fallbackTemplateDocs,
   adapters:autoAdapters,log,classroomSchedules:practiceReleaseObservation,maxScheduleCourses:config.practiceClassroomScheduleCourses ?? 0,
-  ...automaticScan, readPaused, quotaRetry: quotaStore, activation, cadence, withReason,
+  ...automaticScan, reduceReads:process.env.K67_CTA_REDUCE_READS==='1', isolateWriting:writingIsolationMode(process.env.K67_CTA_ISOLATE_WRITING), readPaused, quotaRetry: quotaStore, activation, cadence, withReason,
   readScope:createAutomaticCtaScope({read67:readClasses,read56:createK56ClassReader(mappingPool)}),
 }) : undefined;
 const scanAutomatic = runAutomatic && (input => withReason({automatic:true,runId:input.runId,requestReason:'rotation'},()=>runAutomatic(input)));
@@ -358,13 +362,15 @@ if (config.enabled && config.manualPage?.enabled === true) {
 }
 const server = createK67CtaHttp({ runtime: activeRuntime, manualDocuments: config.enabled ? manualDocuments : undefined,
   manualPage, practiceVerifier, token: secret(config.operatorTokenFile), ready, log });
-server.listen(config.listenPort, config.listenHost, () => log({ stage: 'runtime', mode: config.enabled ? 'active' : 'standby', quotaMode, shedBackground, writingRollout:writingRollout.split(':')[0], cadence:cadence?.mode??'off' }));
+server.listen(config.listenPort, config.listenHost, () => log({ stage: 'runtime', mode: config.enabled ? 'active' : 'standby', quotaMode, shedBackground, isolatedWriting:(process.env.K67_CTA_ISOLATE_WRITING??'0').split(':')[0],
+  reduceReads:process.env.K67_CTA_REDUCE_READS==='1',sharedDocsShadow:Boolean(sharedObserver),writingRollout:writingRollout.split(':')[0], cadence:cadence?.mode??'off' }));
 const stop = config.enabled ? startK67CtaLoops({ runtime, workSignal, log }) : async () => {};
 let closing = false;
 async function shutdown() {
   if (closing) return;
   closing = true;
   await Promise.all([stop(), new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()))]);
+  await sharedObserver?.close();
   await Promise.all([pool.end(), mappingPool.end(), writingPool?.end()]);
 }
 for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => shutdown().catch(() => {

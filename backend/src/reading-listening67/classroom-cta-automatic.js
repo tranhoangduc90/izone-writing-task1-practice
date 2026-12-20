@@ -94,7 +94,7 @@ function productScope(adapter) {
 
 export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallbackDocs, adapters,
   maxCourses = 12, maxAssignments = 12, maxCopies = 4, maxScheduleCourses = 0,
-  log = () => {}, clock = Date.now, classroomSchedules, quotaRetry, activation, cadence, readScope, readPaused,
+  log = () => {}, clock = Date.now, classroomSchedules, quotaRetry, isolateWriting=true, activation, cadence, readScope, readPaused,
   withReason=(_details,action)=>action() }) {
   if ((fallbackGet !== undefined && typeof fallbackGet !== 'function') ||
       (fallbackDocs !== undefined && (typeof fallbackGet !== 'function' || typeof fallbackDocs?.read !== 'function')) ||
@@ -300,8 +300,10 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
     // Provider limits and unclassified errors keep their original scope.
     const writing = product => product.family === 'writing_homework' ||
       ['writing_homework','writing_fast_food'].includes(product.name);
-    let writingUntil = quotaRetry?.writingUntil && products.some(writing)
+    let writingUntil = isolateWriting && quotaRetry?.writingUntil && products.some(writing)
       ? await quotaRetry.writingUntil() : 0;
+    let writesUntil = isolateWriting && quotaRetry?.writingUntil && products.some(writing)
+      ? await quotaRetry.writingUntil('docs_write') : 0;
     const recordRateLimit = error => {
       if (scopedQuota(error)) {
         result.quotaDeferred = (result.quotaDeferred ?? 0) + 1;
@@ -321,15 +323,25 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
       }
     }
     const postpone = async (error, courseId, courseWorkId = null, product) => {
-      if (product && writing(product) && quotaRetry?.pauseWriting &&
+      if (isolateWriting && product && writing(product) && quotaRetry?.pauseWriting &&
           error?.code === 'GOOGLE_RATE_LIMITED' && error.status === 503) {
         const now = clock();
         const retry = googleRetryAfterAt(error.retryAfter, now);
-        const until = Math.max(writingUntil, retry ?? 0, error.retryAtMs ?? 0);
-        writingUntil = Number.isSafeInteger(until) && until > now ? until : now + 60_000;
-        await quotaRetry.pauseWriting(writingUntil);
-        error = { scopedGoogleQuota: true, retryAt: writingUntil };
-        emit('writing_budget_wait', runId, { product: product.name, retryAt: writingUntil });
+        const scope=error.budgetScope ?? 'background';
+        const until=Math.max(retry ?? 0,Number.isSafeInteger(error.retryAtMs)?error.retryAtMs:0);
+        let retryAt=Number.isSafeInteger(until)&&until>now?until:now+60_000;
+        if(scope!=='docs_write'){
+          writingUntil=Math.max(writingUntil,retryAt);
+          await quotaRetry.pauseWriting(writingUntil);
+          retryAt=writingUntil;
+        }
+        if(scope!=='background'){
+          writesUntil=Math.max(writesUntil,retryAt);
+          await quotaRetry.pauseWriting(writesUntil,'docs_write');
+          retryAt=writesUntil;
+        }
+        error = { scopedGoogleQuota: true, retryAt };
+        emit('writing_budget_wait', runId, { product: product.name, scope, retryAt });
       }
       if (scopedQuota(error) && quotaRetry) {
         const nextAt = error.retryAt;
@@ -570,8 +582,9 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
           let countedInventory = false;
           for (const match of matches) {
             const logScope = {...productScope,assignmentCode:match.code,templateAccountIndex:match.templateAccountIndex};
-            if (writing(product) && writingUntil > clock()) {
-              await postpone({scopedGoogleQuota:true,retryAt:writingUntil}, courseId, courseworkId);
+            const blockedUntil=Math.max(writingUntil,readOnly?0:writesUntil);
+            if (writing(product) && blockedUntil > clock()) {
+              await postpone({scopedGoogleQuota:true,retryAt:blockedUntil}, courseId, courseworkId);
               result.status = 'partial';
               continue;
             }

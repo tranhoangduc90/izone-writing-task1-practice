@@ -129,3 +129,16 @@ test('Writing local capacity survives restart without freezing Reading on the sa
   await make()({runId:'local-3'});
   assert.equal(calls,2);assert.equal(queue.size,0);
 });
+
+test('internal client forwards typed Writing waits only for a matching response',async()=>{
+  const {createK67InternalClient}=await import('../src/reading-listening67/classroom-cta-clients.js');
+  const budget={source:'writing_internal',scope:'docs_write',retryAtMs:90001};
+  for(const [status,code,info,typed] of [[503,'GOOGLE_RATE_LIMITED',budget,true],
+    [503,'GOOGLE_RATE_LIMITED',null,false],[503,'UNAVAILABLE',budget,false],[429,'GOOGLE_HTTP_429',budget,false]]){
+    const call=createK67InternalClient({origin:'http://localhost',token:'a'.repeat(32),
+      fetcher:async()=>Response.json({code,budget:info},{status,headers:{'Retry-After':'30'}})});
+    await assert.rejects(call('/register',{}),err=>err.code===code&&err.status===status&&
+      err.retryAfter==='30'&&err.budgetScope===(typed?'docs_write':undefined)&&
+      err.retryAtMs===(typed?90001:undefined));
+  }
+});

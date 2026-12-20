@@ -87,6 +87,10 @@ test('project and account windows, foreground reserve, and pending coursework pe
   await one.pauseWriting(deadline);
   await two.pauseWriting(deadline - 5000);
   assert.equal(await two.writingUntil(),deadline);
+  assert.equal(await two.writingUntil("docs_write"),0);
+  await two.pauseWriting(deadline+8000,"docs_write");
+  assert.equal(await one.writingUntil("docs_write"),deadline+8000);
+  assert.equal(await one.writingUntil(),deadline);
   const permit = (store, identity, foreground = false) => {
     const { apiScope, projectScope, accountScope } = read(identity);
     return store.admit({ scopes: [apiScope, projectScope, accountScope], foreground, buckets: [

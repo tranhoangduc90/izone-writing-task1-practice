@@ -44,7 +44,12 @@ export function createK67InternalClient({ origin, token, credentialHeader = 'aut
         ...(payload?.error?.ctaDiagnostic ?? payload?.ctaDiagnostic),
         requestId: payload?.error?.requestId ?? payload?.requestId, httpStatus: response.status,
       });
+      const budget=payload?.budget;
+      const internal=code==='GOOGLE_RATE_LIMITED' && response.status===503 &&
+        budget?.source==='writing_internal' && ['background','docs_write','background_and_write'].includes(budget.scope)
+        && Number.isSafeInteger(budget.retryAtMs);
       throw Object.assign(new Error(code), { code, status: response.status,
+        ...(internal?{budgetScope:budget.scope,retryAtMs:budget.retryAtMs}:{}),
         retryAfter: response.headers?.get('Retry-After'), ctaDiagnostic });
     }
     requireClient(payload && typeof payload === 'object' && !Array.isArray(payload), 'CTA_NATIVE_HTTP_RESPONSE_INVALID');

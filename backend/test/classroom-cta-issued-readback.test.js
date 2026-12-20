@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
+import {createPausedLearnerReader} from '../src/reading-listening67/classroom-cta-discovery.js';
 import {createAutomaticClassroomCtaScan} from '../test-support/classroom-inventory-fixture.js';
 import {createNativeHomeworkCtaAdapter} from '../src/reading-listening67/classroom-cta-native-homework.js';
 
@@ -74,7 +75,7 @@ function simulate([name,code,route,page],options={}){
   };
   const adapter=createNativeHomeworkCtaAdapter({name,request,resolveLegacyOwner,inspectConfirmation:options.confirm,
     settings:{lessons:[{code,route}],readOnly:options.readOnly??false,writeNotBefore:cutoff,writeAllScopes:true}});
-  const scan=createAutomaticClassroomCtaScan({get,fallbackGet:get,adapters:[adapter],docs:reader(0),fallbackDocs:reader(1),
+  const scan=createAutomaticClassroomCtaScan({get,readPaused:options.readPaused,fallbackGet:get,adapters:[adapter],docs:reader(0),fallbackDocs:reader(1),
     log:e=>logs.push(e),clock:()=>Date.parse(cutoff)+60000});
   return async()=>{
     const result=await scan({runId:'fixture'});
@@ -194,5 +195,21 @@ test('Historical Homework layouts have no issued link proof and cannot register 
     assert.deepEqual(calls,['classroom-assignment']);
     if(ok)assert.equal(copy.reason,'CTA_HOMEWORK_HISTORICAL_LAYOUT');
     else assert.equal(copy.errorCode,'DOC_CODE_MISMATCH');
+  }
+});
+
+test('Automatic Green Roofs skips a confirmed teacher before reading or registering the individual copy',async()=>{
+  const setup=['reading_homework','67-reading-green-roofs','/green-roofs','reading-skills67/green-roofs/'];
+  const readPaused=createPausedLearnerReader({query:async()=>({rows:[]})},[],[{course:'601',student:'301'}]);
+  for(const stamp of [published,cutoff]){
+    const {result,reads,calls,logs}=await simulate(setup,{published:stamp,readOnly:true,readPaused})();
+    assert.equal(result.status,'done',JSON.stringify(result));
+    assert.deepEqual(calls,['classroom-assignment']);
+    assert.deepEqual(reads,[]);
+    const row=logs.find(e=>e.stage==='automatic_classroom_assignment');
+    assert.equal(row.teacherCopies,1);
+    assert.equal(row.copyCount,1);
+    assert.equal(row.pausedCopies,0);
+    assert.equal(row.attemptedCopies,0);
   }
 });

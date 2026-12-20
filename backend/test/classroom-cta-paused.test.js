@@ -132,3 +132,33 @@ test('Confirmed withdrawal requires same class, exact event and a single current
   assert.throws(()=>createPausedLearnerReader({},[item,{...item,student:'402'}]),/CONFLICT/);
   assert.throws(()=>createPausedLearnerReader({},[{...item,student:''}]),/INVALID/);
 });
+
+test('Confirmed teacher alias is excluded only in the selected course across shared and Writing delivery',async()=>{
+  const item={course:'100',student:'110000000000000000001'};
+  const pool={query:async()=>({rows:[]})};
+  const readPaused=createPausedLearnerReader(pool,[],[item]);
+  const aliases=await readPaused('100');
+  assert.equal(aliases.has(item.student),true);
+  assert.equal(aliases.teachers.has(item.student),true);
+  assert.equal((await readPaused('101')).has(item.student),false);
+  assert.equal((await createPausedLearnerReader(pool,[],[])('100')).has(item.student),false);
+  const roster=[item.student,...Array.from({length:20},(_,i)=>String(i+400))];
+  const delivered=[],writing=[],logs=[];
+  const run=createClassroomCtaProducer({readPaused,ownsScope:async()=>true,withScanLock:f=>f(),log:x=>logs.push(x),
+    discover:async()=>({courseId:'100',sources:roster.map(source),counts:{},speaking:[]}),
+    store:{async sourceBatch({sources}){
+      delivered.push(...sources.map(s=>s.classroom.studentId));
+      return {sources:sources.map(s=>({...s.classroom,documentId:s.documentId,saved:true,ctaNeeded:false}))};
+    }},recordOtherSources:async(_,sources)=>writing.push(...sources.map(s=>s.classroom.studentId))});
+  const result=await run(scope);
+  assert.deepEqual(delivered,roster.slice(1));
+  assert.deepEqual(writing,delivered);
+  assert.equal(result.counts.teacherCopies,1);
+  assert.equal(result.counts.pausedCopies,undefined);
+  assert.equal(logs.filter(e=>e.outcome==='teacher_account').length,1);
+  assert.ok(!JSON.stringify(logs).includes(item.student));
+  assert.throws(()=>createPausedLearnerReader(pool,[],[item,item]),/CONFLICT/);
+  for(const bad of [null,{},[{course:'*',student:'400'}],[{course:'100',student:400}]]){
+    assert.throws(()=>createPausedLearnerReader(pool,[],bad),/INVALID/);
+  }
+});

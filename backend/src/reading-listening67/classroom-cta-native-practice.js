@@ -21,11 +21,15 @@ const docsAccessError=/^(?:CTA_TEMPLATE|DOC)_HTTP_(403|404)$/;
 const documentMime='application/vnd.google-apps.document';
 const fail=code=>{throw Object.assign(new Error(code),{code});};
 
-function *markers(tabs,pattern) {
+function *markers(tabs,pattern,links) {
   function *paragraphs(elements) {
     for(const node of elements||[]) {
       if(node.paragraph) {
         const text=(node.paragraph.elements||[]).map(run=>run.textRun?.content||'').join('').trim();
+        if(links)for(const run of node.paragraph.elements||[]){
+          const url=run.textRun?.textStyle?.link?.url;
+          if(url)links.add(url);
+        }
         if(pattern.test(text))yield text;
       }
       for(const row of node.table?.tableRows||[])
@@ -34,8 +38,22 @@ function *markers(tabs,pattern) {
   }
   for(const tab of tabs||[]) {
     for(const code of paragraphs(tab.documentTab?.body?.content))yield {code,tabId:tab.tabProperties?.tabId};
-    yield* markers(tab.childTabs,pattern);
+    yield* markers(tab.childTabs,pattern,links);
   }
+}
+
+// Classroom copies are snapshots. A later edit to the shared template does
+// not retroactively assign a native practice exercise to an older copy.
+function historicalPracticeLayout(document,code){
+  const links=new Set();
+  const lines=new Set([...markers(document.tabs,/.*/,links)].map(row=>row.code));
+  for(const line of lines)
+    if(/67-practice-|NHẤN VÀO ĐÂY ĐỂ LUYỆN TẬP (READING|LISTENING)|TÌNH TRẠNG NỘP BÀI (READING|THỰC CHIẾN)/iu.test(line))return false;
+  for(const url of links)if(/67-practice-|\/(reading|listening)-practice\//i.test(url))return false;
+  if(code==='67-practice-listening_c20_t3_p4_inclusive_design')
+    return lines.has('LISTENING SKILL-BUILDING EXERCISE')&&lines.has('LISTENING');
+  return (code==='67-practice-reading_c21_t1_full_test'||code==='67-practice-listening_c19_t4_p4_tree_planting')&&
+    lines.has('READING')&&['7297','7311'].every(id=>links.has('https://youpass.vn/practice/reading/'+id));
 }
 
 function locate(document,contract,expected) {
@@ -144,7 +162,7 @@ export function createPracticeCtaInventoryAdapter({name,request,docs,fallbackDoc
     return course.ownerId;
   }
 
-  async function attest(event,code,assignment,readClassroom,{account,accountIndex,forWrite=false,submittedEntry,readback=false}={}){
+  async function attest(event,code,assignment,readClassroom,{account,accountIndex,forWrite=false,submittedEntry,readback=false,historicalInspection=false}={}){
     const {doc_id:documentId,classroom_course_id:courseId,coursework_id:courseWorkId,
       submission_id:submissionId,student_id:googleUserId}=event;
     if(!contract.code.test(code)||!fileId.test(documentId)||!/^[A-Za-z0-9_-]{1,200}$/.test(submissionId)||
@@ -191,6 +209,8 @@ export function createPracticeCtaInventoryAdapter({name,request,docs,fallbackDoc
       }
       const document=await reader.read(documentId);
       const target=locate(document,contract,code);
+      if(!target&&historicalInspection&&!transferred&&attachments.length===1&&
+        document?.documentId===documentId&&historicalPracticeLayout(document,code))return {document,target:null};
       if(document?.documentId!==documentId||target?.code!==code)fail('CTA_PRACTICE_CODE_MISMATCH');
       // For readback, readVerifiedCopy verifies the observed link after resolving
       // the current owner below. Interactive reopen always supplies its pinned input.
@@ -208,6 +228,7 @@ export function createPracticeCtaInventoryAdapter({name,request,docs,fallbackDoc
       authority=await authorizeSource({courseId,googleUserId,email});
       if(!['mapped','unmapped'].includes(authority?.state))fail('CTA_PRACTICE_ERP_REVIEW_REQUIRED');
     }
+    if(!target&&historicalInspection)return {historical:true};
     return {document,tabId:target.tabId,heading:target.status,name:student.profile.name?.fullName,authority};
   }
 
@@ -388,8 +409,10 @@ export function createPracticeCtaInventoryAdapter({name,request,docs,fallbackDoc
       if(confirmation)return confirmation;
       return {documentId:event.doc_id,status:'verified',assignmentCode:code,version:assignment.version};
     },
-    async inspectCopy(event,code,assignment,{readClassroom,accountIndex}) {
-      const proof=await attest(event,code,assignment,readClassroom,{accountIndex});
+    async inspectCopy(event,code,assignment,{readClassroom,accountIndex,beforeRollout=false}) {
+      const historicalInspection=beforeRollout===true&&Date.parse(assignment.observedSourceVersion)<Date.parse(writeNotBefore);
+      const proof=await attest(event,code,assignment,readClassroom,{accountIndex,historicalInspection});
+      if(proof.historical)return {documentId:event.doc_id,status:'historical',assignmentCode:code};
       return {documentId:event.doc_id,status:'eligible',tabId:proof.tabId,revisionId:proof.document.revisionId??null,
         assignmentCode:code,version:assignment.version,classroomReleaseAt:assignment.classroomReleaseAt};
     },

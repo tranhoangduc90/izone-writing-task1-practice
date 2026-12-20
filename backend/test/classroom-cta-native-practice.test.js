@@ -757,3 +757,47 @@ test('Shared and legacy practice receipts must agree with current owner and lear
     assert.equal(reads,8);
   }
 });
+
+test('Pre-rollout snapshots require positive historical evidence and never authorize practice writes',async()=>{
+  const reading='67-practice-reading_c21_t1_full_test', listening='67-practice-listening_c19_t4_p4_tree_planting';
+  const old10=['READING','7297','7311'],old9=['LISTENING SKILL-BUILDING EXERCISE','LISTENING'];
+  for(const [name,code,lines,expected] of [
+    ['reading_practice',reading,old10,true],['listening_practice',listening,old10,true],
+    ['listening_practice',codes.listening_practice,old9,true],
+    ['reading_practice',reading,old10.slice(0,2),false],
+    ['reading_practice',reading,[...old10,codes.reading_practice],false],
+    ['listening_practice',codes.listening_practice,[],false],
+    ['listening_practice',codes.listening_practice,old9.slice(0,1),false],
+    ['listening_practice',codes.listening_practice,[...old9,'NHẤN VÀO ĐÂY ĐỂ LUYỆN TẬP LISTENING'],false]
+  ]){
+    const f=fixture(),events=[];
+    f.state.docs.set(templateId,doc(templateId,{[name]:code}));
+    const copy=doc(docId,{});
+    copy.tabs[0].documentTab.body.content=lines.map(value=>({paragraph:{elements:[{textRun:{
+      content:value+'\n',textStyle:/^7/.test(value)?{link:{url:'https://youpass.vn/practice/reading/'+value}}:{}
+    }}]}}));
+    f.state.docs.set(docId,copy);
+    const adapter=createPracticeCtaInventoryAdapter({name,docs:f.docs,readOnly:false,writeAllScopes:true,
+      writeNotBefore:'2026-12-05T12:01:00.001Z',pageBase:'https://pages.example.test/'+name.replace('_','-')+'/',
+      lockDocument:()=>assert.fail('write lock'),sharedWriter:()=>assert.fail('unexpected write'),
+      authorizeSource:()=>({state:'unmapped'}),request:async(path,input)=>{
+        assert.equal(input.checkOnly,true);
+        return {...input,ok:true,status:'eligible',created:false,version:'approved-v1',digest:'a'.repeat(64)};
+      }});
+    const scan=createAutomaticClassroomCtaScan({get:f.get,docs:f.docs,adapters:[adapter],log:e=>events.push(e)});
+    const r=await scan({runId:'legacy-inventory'});
+    assert.equal(r.status,expected?'done':'partial',JSON.stringify(r));
+    assert.equal(r.historicalPractice??0,expected?1:0);
+    assert.equal(r.created,0);
+    assert.equal(r.eligible??0,0);
+    assert.ok(events.some(e=>expected?e.reason==='CTA_PRACTICE_HISTORICAL_LAYOUT':e.errorCode==='CTA_PRACTICE_CODE_MISMATCH'));
+    if(expected){
+      const event={doc_id:docId,classroom_course_id:courseId,coursework_id:courseWorkId,submission_id:submissionId,student_id:googleUserId};
+      const receipt={observedSourceVersion:sourceVersion,classroomReleaseAt:release,templateDocumentId:templateId};
+      await assert.rejects(adapter.inspectCopy(event,code,receipt,{readClassroom:f.get}),{code:'CTA_PRACTICE_CODE_MISMATCH'});
+      await assert.rejects(adapter.readVerifiedCopy(event,code,receipt,{readClassroom:f.get}),{code:'CTA_PRACTICE_CODE_MISMATCH'});
+      f.state.fileOwner='different@example.test';
+      await assert.rejects(adapter.inspectCopy(event,code,receipt,{readClassroom:f.get,beforeRollout:true}),/OWNER/);
+    }
+  }
+});

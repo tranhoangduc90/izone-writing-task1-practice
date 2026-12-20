@@ -51,3 +51,9 @@ jobs:
           cat replay.tap
           grep -qx '# pass 2' replay.tap
           grep -qx '# skipped 0' replay.tap
+      - name: Kiểm lượt ghi Docs đồng thời trong cơ sở dữ liệu thử
+        working-directory: backend
+        env:
+          PGPASSWORD: local-fixture-${{ github.run_id }}
+          K67_CTA_REPLAY_DB: postgresql://lab@postgres:5432/lab
+        run: node scripts/test-shared-google-postgres.mjs

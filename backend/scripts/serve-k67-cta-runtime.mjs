@@ -4,6 +4,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { OAuth2Client } from 'google-auth-library';
 import { Pool } from 'pg';
 import { createClassroomReadOnlyClient, createGoogleDocsReadOnlyAuth } from '../src/reading-listening67/classroom-cta-google.js';
+import { startBudgetObserver } from '../src/reading-listening67/google-shared-budget.js';
 import { createCtaGoogleFetch, createCtaGoogleQuotaStore, ctaGoogleIdentity } from '../src/reading-listening67/classroom-cta-google-quota.js';
 import { createK67InternalClient, createK67MappingReader, createK67PortalClient, createK67SpeakingClient, createK67WritingSocketClient } from '../src/reading-listening67/classroom-cta-clients.js';
 import { createAutomaticCtaScope } from '../src/reading-listening67/classroom-cta-cohorts.js';
@@ -106,9 +107,12 @@ const traceGoogle = (url, options) => {
   log({ stage: 'google', product: parsed.hostname, method: options?.method || 'GET' });
   return fetch(url, { ...options, redirect: 'error' });
 };
+const sharedObserver=config.enabled&&quotaStore&&process.env.K67_SHARED_DOCS_SOCKET?
+  await startBudgetObserver({pool,log,socketPath:process.env.K67_SHARED_DOCS_SOCKET,
+    token:secret(process.env.K67_SHARED_DOCS_KEY_FILE)}):null;
 const quotaTransport = (file, account, labels = {}) => quotaMode === 'off' ? traceGoogle : createCtaGoogleFetch({
   identity: ctaGoogleIdentity(JSON.parse(secret(file)), account),
-  quota: quotaStore, limits: config.googleQuotaLimits??(activationEnabled?{
+  observeWrite:sharedObserver?.observe, quota: quotaStore, limits: config.googleQuotaLimits??(activationEnabled?{
     classroom:{read:{project:{limit:450},account:{limit:330}}},
     docs:{read:{project:{limit:200},account:{limit:48}},write:{project:{limit:100},account:{limit:30}}},
     drive:{read:{project:{limit:240},account:{limit:120}}},
@@ -365,6 +369,7 @@ async function shutdown() {
   if (closing) return;
   closing = true;
   await Promise.all([stop(), new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()))]);
+  await sharedObserver?.close();
   await Promise.all([pool.end(), mappingPool.end(), writingPool?.end()]);
 }
 for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => shutdown().catch(() => {

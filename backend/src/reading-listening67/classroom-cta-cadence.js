@@ -104,7 +104,7 @@ export function createInspectionDelay(clock){
     record(key,version,reason){
       const item=entries.get(key);
       entries.delete(key);
-      if(!version||!['DOC_CODE_MISMATCH','DOCUMENT_OWNER_MISMATCH','CTA_OWNER_CHANGED','CTA_PRACTICE_CODE_MISMATCH','CTA_PRACTICE_HISTORICAL_LAYOUT'].includes(reason))return;
+      if(!version||!['DOC_CODE_MISMATCH','DOCUMENT_OWNER_MISMATCH','CTA_OWNER_CHANGED','CTA_PRACTICE_CODE_MISMATCH','CTA_PRACTICE_HISTORICAL_LAYOUT','CTA_HOMEWORK_HISTORICAL_LAYOUT'].includes(reason))return;
       const step=item?.version===version&&item.reason===reason?Math.min(2,item.step+1):0;
       if(entries.size>=4096)entries.delete(entries.keys().next().value);
       entries.set(key,{version,reason,step,until:clock()+[5,15,30][step]*minute});

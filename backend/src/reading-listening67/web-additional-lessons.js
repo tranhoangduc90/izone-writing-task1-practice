@@ -11,7 +11,7 @@ import {createReading67OwnerSource} from './web-owner-source.js';
 import {createReading67HomeworkRuntime} from './web-homework-runtime.js';
 import {createReading67WebStore,createReading67WebWorker} from './web-store.js';
 import {createReading67WebRouter} from './web-routes.js';
-export async function createAdditionalReading67Lessons({configs=[],db,context,initial,verifyGoogle,cookiePath,googleClientId,demo=false,managedCodes=[],sharedDocs}){
+export async function createAdditionalReading67Lessons({sentenceServices,sentenceTransport,configs=[],db,context,initial,verifyGoogle,cookiePath,googleClientId,demo=false,managedCodes=[],sharedDocs}){
  if(!Array.isArray(configs)||configs.length>20||new Set(configs.map(c=>c.route)).size!==configs.length)throw Error('ADDITIONAL_LESSONS_INVALID');
  const runtimes=[];
  for(const config of configs){
@@ -28,11 +28,16 @@ export async function createAdditionalReading67Lessons({configs=[],db,context,in
   const homeworkRuntime=config.homework?.enabled?await createReading67HomeworkRuntime({config:config.homework,db,content,identity,ownerSource,verifyGoogle,managedCodes,sharedDocs}):null;
   const butterflies=await loadButterfliesRuntime({config:config.butterflies,db,identity,content,grader});
   const materialsRevisions=butterflies?.revisions;
-  const store=createReading67WebStore({db,grader,materialsRevisions,beforeWrite:butterflies?.beforeWrite,beforeSubmit:butterflies?.beforeSubmit,homework:homeworkRuntime?.homework,jobScope:{code:content.code,version:content.version}});
+  const selectedServices=content.code==='67-reading-athletes-and-stress'?
+  sentenceServices??(config.sentenceCompletion?(await import('./sc3/rollout.mjs')).rollout({db,config,content,send:sentenceTransport}):null):null;
+ const sc3=selectedServices?
+  (await import('./sc3/native.mjs')).sentenceRuntime({db,createReading67WebStore,createReading67WebWorker,
+    reading67AnswerFingerprint:(await import('./web-grader.js')).reading67AnswerFingerprint},{...selectedServices,docs:homeworkRuntime?.homework.sc3}):null;
+ const store=createReading67WebStore({db,grader,materialsRevisions,beforeWrite:sc3?.guardLegacy??butterflies?.beforeWrite,beforeSubmit:sc3?.guardLegacy??butterflies?.beforeSubmit,homework:homeworkRuntime?.homework,jobScope:{code:content.code,version:content.version}});
   await store.recoverExpired();
   const worker=createReading67WebWorker({materialsRevisions,store,grader,onError:error=>console.error(JSON.stringify({event:'reading_homework_grading_error',lesson:content.lesson,code:error.code||'FAILED'}))});
-  const router=createReading67WebRouter({store,content,grader,identity,materialsRevisions,butterflies,authenticate:identity.authenticate,ownerEntry:homeworkRuntime?.ownerEntry,classroomHomework:homeworkRuntime?.classroomHomework,registerClassroomCopy:homeworkRuntime?.registerClassroomCopy,homework:homeworkRuntime?.homework,registerCta:homeworkRuntime?.registerCta,adminKey:homeworkRuntime?.adminKey,config:{studentsOpen:config.studentsOpen,homeworkEnabled:!!homeworkRuntime,homeworkMode:homeworkRuntime?.mode,demo,demoGoogle:demo,googleClientId,authority:demo?'fixture':'Reading context V1'}});
-  runtimes.push({route:config.route,code:content.code,version:content.version,store,router,cta:homeworkRuntime?{code:content.code,registerCta:homeworkRuntime.registerCta,adminKey:homeworkRuntime.adminKey}:null,async start(){worker.start();homeworkRuntime?.start();},async close(){await worker.close();await homeworkRuntime?.close();await butterflies?.close();}});
+  const router=createReading67WebRouter({sc3,store,content,grader,identity,materialsRevisions,butterflies,authenticate:identity.authenticate,ownerEntry:homeworkRuntime?.ownerEntry,classroomHomework:homeworkRuntime?.classroomHomework,registerClassroomCopy:homeworkRuntime?.registerClassroomCopy,homework:homeworkRuntime?.homework,registerCta:homeworkRuntime?.registerCta,adminKey:homeworkRuntime?.adminKey,config:{studentsOpen:config.studentsOpen,homeworkEnabled:!!homeworkRuntime,homeworkMode:homeworkRuntime?.mode,demo,demoGoogle:demo,googleClientId,authority:demo?'fixture':'Reading context V1'}});
+  runtimes.push({route:config.route,code:content.code,version:content.version,store,router,cta:homeworkRuntime?{code:content.code,registerCta:homeworkRuntime.registerCta,adminKey:homeworkRuntime.adminKey}:null,async start(){sc3?.worker.start();worker.start();homeworkRuntime?.start();},async close(){await sc3?.worker.close();await worker.close();await homeworkRuntime?.close();await butterflies?.close();}});
  }
  return runtimes;
 }

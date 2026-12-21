@@ -32,7 +32,7 @@ export async function authenticateReading67Homework(q,{authenticate,ownerEntry,c
   if(docId&&ownerEntry)await ownerEntry.assert(docId,legacy);
   return legacy;
 }
-export function createReading67WebRouter({store,content,grader,authenticate,identity,config={},homework,registerCta,adminKey,practice,ownerEntry,classroomHomework,registerClassroomCopy,journal,materialsSupport,materialsRevisions,butterflies}){
+export function createReading67WebRouter({sc3,store,content,grader,authenticate,identity,config={},homework,registerCta,adminKey,practice,ownerEntry,classroomHomework,registerClassroomCopy,journal,materialsSupport,materialsRevisions,butterflies}){
   assertMaterialsSupportScope(materialsRevisions?.candidate.content??content,materialsSupport);
   if(journal)store=journal.observe(store);
   const baseSaveInput=makeSaveInput(config.flagCount||4);
@@ -142,7 +142,8 @@ export function createReading67WebRouter({store,content,grader,authenticate,iden
       await target.assertCurrent();
       return {...p,scope,rosterClassId:target.classId,rosterStudentRef:target.studentRef,assertCurrent:target.assertCurrent};
     };
-    router.get('/teacher/work/:classId/:studentRef',route(async(q,r)=>{const p=await teacherScope(q,r);const member=(await identity.roster(p.rosterClassId)).find(s=>s.studentRef===p.rosterStudentRef);const draft=await store.draft(p.scope),current=versionContent(draft.contentVersion);r.json({ok:true,content:current,...revisionContext(current),identity:{ownerId:p.studentRef,courseId:p.classId,name:member?.name||'Học viên không còn trong danh sách đang học',className:p.classId},draft,attempts:await store.history(p.scope),archives:await store.archives(p.scope),firstCompleted:await store.firstCompleted(p.scope),readonly:true});}));
+    sc3?.bind(router,teacherScope,true);
+    router.get('/teacher/work/:classId/:studentRef',route(async(q,r)=>{const p=await teacherScope(q,r);const member=(await identity.roster(p.rosterClassId)).find(s=>s.studentRef===p.rosterStudentRef);const draft=await store.draft(p.scope),current=versionContent(draft.contentVersion);r.json({ok:true,content:sc3?{...current,sc3:await sc3.selected(p.scope)}:current,...revisionContext(current),identity:{ownerId:p.studentRef,courseId:p.classId,name:member?.name||'Học viên không còn trong danh sách đang học',className:p.classId},draft,attempts:await store.history(p.scope),archives:await store.archives(p.scope),firstCompleted:await store.firstCompleted(p.scope),readonly:true});}));
     router.get('/teacher/work/:classId/:studentRef/attempts/:id',route(async(q,r)=>{const p=await teacherScope(q,r);r.json({ok:true,...await viewAttempt(p.scope,parse(id,q.params.id),q.query.includeContent==='1')});}));
     if(observing){
       router.get('/teacher/work/:classId/:studentRef/status',route(async(q,r)=>{const p=await teacherScope(q,r);await observedStatus(p.scope,q,r);}));
@@ -170,6 +171,7 @@ export function createReading67WebRouter({store,content,grader,authenticate,iden
       r.json({ok:true,contexts});
     }));
   }
+  sc3?.bind(router,q=>({scope:scope(q)}));
   router.get('/lesson',route(async(q,r)=>{
     const lessonFlow=await butterflies?.open(scope(q),q.webIdentity);
     if(butterflies)r.set('Cache-Control','no-store');
@@ -178,7 +180,7 @@ export function createReading67WebRouter({store,content,grader,authenticate,iden
     if(materialsSupport)r.set('Cache-Control','no-store');
     const draft=materialsRevisions?await store.draft(scope(q)):null;
     const active=materialsRevisions?.byPin(draft.graderHash)??{content,grader};
-    return r.json({ok:true,content:active.content,...(!butterflies||lessonFlow?revisionContext(active.content):{}),
+    return r.json({ok:true,content:sc3?{...active.content,sc3:await sc3.selected(scope(q))}:active.content,...(!butterflies||lessonFlow?revisionContext(active.content):{}),
       ...(lessonFlow?{butterflies:lessonFlow}:{}),identity:q.webIdentity,grader:{hash:active.grader.pins.sha256,version:active.grader.pins.workflowVersion},mode:'local_test_real_grading',...(learningSupport?{learningSupport}:{})});
   }));
   if(butterflies){

@@ -39,6 +39,68 @@ const config = JSON.parse(readFileSync(process.env.K67_CTA_RUNTIME_CONFIG, 'utf8
 const secret = path => readFileSync(path, 'utf8').trim();
 const releaseRevision = process.env.K67_CTA_RUNTIME_REVISION;
 const runtimeVersion = /^[a-f0-9]{40}$/.test(releaseRevision || '') ? releaseRevision : undefined;
+// Scanner startup safeguards. Keep this block self-contained for the single-file runtime mount.
+import {connect as connectLocal} from 'node:net';
+import {lstat as statLocal, unlink as unlinkLocal} from 'node:fs/promises';
+import {getHeapStatistics} from 'node:v8';
+
+async function openObserver(start, options) {
+  try { return await start(options); }
+  catch (error) {
+    const {socketPath,log}=options;
+    if (error.code!=='EADDRINUSE'||socketPath!=='/run/budget/docs.sock') throw error;
+    await releaseOrphan(socketPath,error);
+    log({stage:'shared_docs_socket_recovered'});
+    return start(options);
+  }
+}
+
+async function releaseOrphan(path,original) {
+  const before=await statLocal(path);
+  if(!before.isSocket()||before.uid!==process.getuid()||before.nlink!==1)throw original;
+  // A successful connection, a timeout, or a permission error must preserve the endpoint.
+  const refused=await new Promise(resolve=>{
+    const peer=connectLocal(path);
+    const done=result=>{peer.destroy();resolve(result);};
+    peer.once('connect',()=>done(false));
+    peer.once('error',err=>done(err.code==='ECONNREFUSED'));
+    peer.setTimeout(1000,()=>done(false));
+  });
+  if(!refused)throw original;
+  const after=await statLocal(path);
+  if(!after.isSocket()||before.dev!==after.dev||before.ino!==after.ino||
+     before.ctimeMs!==after.ctimeMs||after.nlink!==1||before.uid!==after.uid)throw original;
+  await unlinkLocal(path);
+}
+
+function memorySample() {
+  const {rss,heapUsed,external,arrayBuffers}=process.memoryUsage();
+  const read=name=>{
+    try {
+      const x=Number(readFileSync('/sys/fs/cgroup/'+name,'utf8'));
+      return Number.isSafeInteger(x)&&x>=0?x:null;
+    } catch {return null;}
+  };
+  return {stage:'scanner_memory',rss,heapUsed,external,arrayBuffers,
+    heapLimit:getHeapStatistics().heap_size_limit,limit:read('memory.max'),
+    current:read('memory.current'),peak:read('memory.peak')};
+}
+
+// Only background template reads share this queue. Don't queue interactive traffic or writes.
+function limitTemplateReads(pressure) {
+  let active=0;
+  const queue=[];
+  function pump(){
+    while(queue.length && (active===0 || (active<2 && !pressure()))){
+      const {read,resolve,reject}=queue.shift();
+      active++;
+      Promise.resolve().then(read).then(resolve,reject).finally(()=>{active--;pump();});
+    }
+  }
+  return read=>new Promise((resolve,reject)=>{queue.push({read,resolve,reject});pump();});
+}
+// End scanner startup safeguards.
+
 const log = event => console.log(JSON.stringify({ time: new Date().toISOString(), ...event, runtimeVersion }));
 const id = /^[1-9][0-9]{0,19}$/;
 if (!['127.0.0.1', '0.0.0.0'].includes(config.listenHost) || !Number.isInteger(config.listenPort)
@@ -108,7 +170,7 @@ const traceGoogle = (url, options) => {
   return fetch(url, { ...options, redirect: 'error' });
 };
 const sharedObserver=config.enabled&&quotaStore&&process.env.K67_SHARED_DOCS_SOCKET?
-  await startBudgetObserver({pool,log,socketPath:process.env.K67_SHARED_DOCS_SOCKET,
+  await openObserver(startBudgetObserver,{pool,log,socketPath:process.env.K67_SHARED_DOCS_SOCKET,
     token:secret(process.env.K67_SHARED_DOCS_KEY_FILE)}):null;
 const quotaTransport = (file, account, labels = {}) => quotaMode === 'off' ? traceGoogle : createCtaGoogleFetch({
   identity: ctaGoogleIdentity(JSON.parse(secret(file)), account),
@@ -204,6 +266,10 @@ for (const [name,settings,request] of [
   if (settings?.enabled===true) autoAdapters.push(createNativeHomeworkCtaAdapter({name,request,settings,resolveLegacyOwner,inspectConfirmation:confirmationInspector(name)}));
 }
 
+const runTemplateRead=limitTemplateReads(()=>{
+  const {current,limit}=memorySample();
+  return Boolean(limit && current && current>=limit*0.7);
+});
 function createTemplateReader(authorization, documentClient, fetcher) {
   async function drive(id, suffix, fields) {
     if (!/^[A-Za-z0-9_-]{20,200}$/.test(id)) throw Error('CTA_TEMPLATE_ID_INVALID');
@@ -214,6 +280,7 @@ function createTemplateReader(authorization, documentClient, fetcher) {
       headers: { authorization: 'Bearer ' + credential.token }, signal: AbortSignal.timeout(5000),
     });
     if (!response.ok) {
+      await response.body?.cancel().catch(()=>{});
       const code = 'CTA_TEMPLATE_HTTP_' + response.status;
       throw Object.assign(Error(code), { code, status: response.status,
         retryAfter: response.headers.get('Retry-After') });
@@ -244,8 +311,10 @@ function createTemplateReader(authorization, documentClient, fetcher) {
       return false;
     },
     async read(id) {
-      const metadata = await file(id);
-      return metadata.mimeType === 'application/vnd.google-apps.document' ? documentClient.read(id,{publishedOnly:true}) : null;
+      return runTemplateRead(async()=>{
+        const metadata = await file(id);
+        return metadata.mimeType === 'application/vnd.google-apps.document' ? documentClient.read(id,{publishedOnly:true}) : null;
+      });
     },
   };
 }
@@ -364,6 +433,10 @@ const server = createK67CtaHttp({ runtime: activeRuntime, manualDocuments: confi
   manualPage, practiceVerifier, token: secret(config.operatorTokenFile), ready, log });
 server.listen(config.listenPort, config.listenHost, () => log({ stage: 'runtime', mode: config.enabled ? 'active' : 'standby', quotaMode, shedBackground, isolatedWriting:(process.env.K67_CTA_ISOLATE_WRITING??'0').split(':')[0],
   reduceReads:process.env.K67_CTA_REDUCE_READS==='1',sharedDocsShadow:Boolean(sharedObserver),writingRollout:writingRollout.split(':')[0], cadence:cadence?.mode??'off' }));
+if(config.enabled){
+  log(memorySample());
+  setInterval(()=>log(memorySample()),60000).unref();
+}
 const stop = config.enabled ? startK67CtaLoops({ runtime, workSignal, log }) : async () => {};
 let closing = false;
 async function shutdown() {

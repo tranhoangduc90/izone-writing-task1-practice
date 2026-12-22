@@ -16,7 +16,7 @@ async function jsonBody(req,maxBytes=32768) {
 
 // Nhận HTTP, kiểm origin/token và dữ liệu trước khi gọi nghiệp vụ; chỉ trả mã lỗi an toàn.
 // ACK Check sau transaction. Không in bài, credential hoặc token khi SQL/AI lỗi.
-export function createApi({service,teacher=null,processor=null,origins,internalSecret,trustedProxyAddresses=[],verifySharedTeacher=null,ssoBootstrapKey=null,writingEntryKey=null,lesson5OutlineKey=null,nativeWake=null,legacyWakeSecret=null,onLesson7Transfer=()=>{}}) {
+export function createApi({service,subjectService=null,teacher=null,processor=null,origins,internalSecret,trustedProxyAddresses=[],verifySharedTeacher=null,ssoBootstrapKey=null,writingEntryKey=null,lesson5OutlineKey=null,nativeWake=null,legacyWakeSecret=null,onLesson7Transfer=()=>{}}) {
   const normalize=ip=>ip?.startsWith('::ffff:')?ip.slice(7):ip;
   const trusted=new Set(trustedProxyAddresses.map(normalize));
   function networkAddress(req){
@@ -149,7 +149,8 @@ export function createApi({service,teacher=null,processor=null,origins,internalS
       }
       else if(practice01Entry){
         const input=await jsonBody(req);
-        if(practice01Action==='open-ideas'){value=await service.openPractice01Ideas(input);status=201;}
+        if(practice01Action==='subject-choices'&&subjectService)value=await subjectService(input);
+        else if(practice01Action==='open-ideas'){value=await service.openPractice01Ideas(input);status=201;}
         else if(practice01Action==='open-outline'){value=await service.transferPractice01Ideas(input);status=201;}
         else if(practice01Action==='outline-snapshot'){value={outline:await service.practice01OutlineSnapshot(input)};}
         else fail('NOT_FOUND',404);

@@ -103,18 +103,19 @@ def destination(kind, root):
     # Only a fingerprint comes back from the isolated release database.
     # Do not acquire the release lock, provision classes or check every student.
     include_living = (root / 'living-alone.enabled').is_file()
+    include_subject = (root / 'subject-choices.enabled').is_file()
     # Preserve the old Skills-only signal until the sibling is installed. One
     # database query fingerprints both exercises, with no per-student reads.
     query = b"""
 BEGIN READ ONLY;
 SET LOCAL statement_timeout='5s';
-WITH profiles(key) AS (VALUES ('q51')""" + (b", ('q25')" if include_living else b"") + b""")
+WITH profiles(key) AS (VALUES ('q51')""" + (b", ('q25')" if include_living else b"") + (b", ('subject-choices')" if include_subject else b"") + b""")
 SELECT json_agg(json_build_array(
  (SELECT xmin::text FROM term_test.content_version WHERE id='writing-practice-'||p.key||'-v1'),
  (SELECT md5(jsonb_agg(jsonb_build_array(id,class_code,portal_class_id,is_open,is_class_started)
               ORDER BY id)::text) FROM term_test.release
   WHERE content_version_id='writing-practice-'||p.key||'-v1'
-     OR id LIKE ('writing-practice-'||p.key||'-class-%'))) ORDER BY p.key DESC)
+     OR id LIKE ('writing-practice-'||p.key||'-class-%'))) ORDER BY CASE p.key WHEN 'q51' THEN 1 WHEN 'q25' THEN 2 ELSE 3 END)
 FROM profiles AS p;
 ROLLBACK;
 """
@@ -123,9 +124,11 @@ ROLLBACK;
     values = json.loads(state)
     if not values or not values[0][0]:
         raise ValueError('Q51_CONTENT_MISSING')
-    if include_living and (len(values) != 2 or not values[1][0]):
+    if include_living and (len(values) < 2 or not values[1][0]):
         raise ValueError('LIVING_ALONE_CONTENT_MISSING')
-    return digest(values if include_living else values[0])
+    if include_subject and (len(values) != 2 + int(include_living) or not values[-1][0]):
+        raise ValueError('SUBJECT_CHOICES_CONTENT_MISSING')
+    return digest(values if include_living or include_subject else values[0])
 
 
 def valid(value):
@@ -264,13 +267,14 @@ def q51(root, live, *, fence=None, scope=None):
         cmd.extend(['--expected-scope', scope['releaseScope']])
 
     include_living = (root / 'living-alone.enabled').is_file()
+    include_subject = (root / 'subject-choices.enabled').is_file()
 
     def profiles(data):
-        return [data, data['livingAlone']] if include_living else [data]
+        return [data] + ([data['livingAlone']] if include_living else []) + ([data['subjectChoices']] if include_subject else [])
 
     def sync(perform=False):
         data = json.loads(run(cmd + (['--apply'] if perform else []), timeout=55))
-        if ('livingAlone' in data) != include_living:
+        if ('livingAlone' in data) != include_living or ('subjectChoices' in data) != include_subject:
             raise ValueError('PRACTICE_PROFILE_CHANGED')
         expected = None
         for item in profiles(data):
@@ -295,7 +299,9 @@ def q51(root, live, *, fence=None, scope=None):
             raise ValueError('Q51_RELEASE_READBACK_FAILED')
     states = [[d['opened'], d['closed']] for d in profiles(result)]
     summary = dict(wouldUpdate=change, count=result['eligible'], blocked=result['pendingMapping'],
-                   closed=len(result['closed']), fingerprint=digest(states if include_living else states[0]))
+                   closed=len(result['closed']), fingerprint=digest(states if include_living or include_subject else states[0]))
+    if include_subject:
+        summary['subjectChoices'] = {k: len(result['subjectChoices'][k]) for k in ('opened','closed','missing')}
     if include_living:
         summary['livingAlone'] = {k: len(result['livingAlone'][k]) for k in ('opened','closed','missing')}
     return summary

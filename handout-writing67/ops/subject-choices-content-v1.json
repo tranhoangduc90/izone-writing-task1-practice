@@ -1,0 +1,44 @@
+{
+  "exam": {
+    "title": "Writing thực chiến Task 1 · Subject Choices",
+    "sections": [
+      {
+        "skill": "writing",
+        "durationMs": 1800000,
+        "sectionParts": [
+          {
+            "label": "Task 1",
+            "sectionPartId": "wf-task-1",
+            "questionGroups": [
+              {
+                "parts": [
+                  {
+                    "partId": "w-outline",
+                    "maxResponses": 1,
+                    "questionNumbers": []
+                  },
+                  {
+                    "partId": "w-essay",
+                    "maxResponses": 1,
+                    "questionNumbers": [
+                      1
+                    ]
+                  }
+                ],
+                "title": "Writing Task 1",
+                "questionType": "essay",
+                "instructionText": "The table shows how many students chose each of five subjects in the UK in three different years, together with the percentage change over the period.\n\nSummarise the information by selecting and reporting the main features, and make comparisons where relevant.\n\nSubjects | 2005 | 2010 | 2015 | % Change 2005–2015\nInformation Technology (IT) | 410 | 550 | 620 | +51%\nSpanish | 210 | 200 | 220 | +5%\nHistory | 90 | 70 | 70 | −22%\nFashion studies | 90 | 100 | 120 | +33%\nBusiness studies | 110 | 210 | 225 | +105%\n\nWrite at least 150 words.",
+                "questionGroupId": "wf-g1",
+                "minimumWordCount": 150,
+                "minimumGradableWordCount": 30
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "contentVersionId": "writing-practice-subject-choices-v1"
+  },
+  "grading": [],
+  "taskAnalysis": "IT dẫn đầu cả ba mốc và tăng nhiều người nhất. Business studies tăng mạnh nhất theo tỷ lệ. Năm 2005 Business đứng dưới Spanish, đến 2010 đã vượt và năm 2015 chỉ hơn 5 người. Không xác định chính xác thời điểm vượt. History và Fashion cùng khởi điểm rồi đi ngược hướng. Spanish tăng nhẹ nếu so hai đầu nhưng giảm ở giữa. Không suy nguyên nhân, thị phần, tổng số học sinh riêng biệt hay diễn biến ở năm không quan sát. Chấp nhận cách nhóm khác có căn cứ. Yêu cầu mô tả bảng, không yêu cầu nêu quan điểm, nguyên nhân hay giải pháp."
+}

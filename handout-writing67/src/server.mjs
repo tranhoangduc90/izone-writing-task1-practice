@@ -116,6 +116,7 @@ if(fashionAccess.all){
   if(!lesson8CourseOutlines) useCourseClasses(lessons.lesson8,fashionCourseRoster);
 }
 let q51CurrentRoster;
+const subjectActive=process.env.HANDOUT67_SUBJECT_CHOICES==='1';
 const livingActive=livingShareEnabled(lessons[LIVING_IDEAS]);
 if((lessons[LIVING_IDEAS]||lessons[LIVING_OUTLINE])&&(!livingActive||!lessons[LIVING_OUTLINE]))
   throw Error('PRACTICE02_LESSON_INCOMPLETE');
@@ -191,7 +192,7 @@ const legacyFashionClasses=fashionAccess.enabled?(process.env.HANDOUT67_FASHION_
 if(legacyFashionClasses?.some(ref=>!historicalFashion.includes(ref)))throw Error('FASHION_COURSE_SCOPE_INVALID');
 const writingEntryKey=process.env.HANDOUT67_WRITING_ENTRY_KEY_FILE?
   fs.readFileSync(process.env.HANDOUT67_WRITING_ENTRY_KEY_FILE,'utf8').trim():null;
-if((livingActive||lesson4ShareEnabled(lessons.lesson4)||lesson6ShareEnabled(lessons.lesson6)||fashionShareEnabled(lessons.lesson8)||practice01ShareEnabled(lessons[PRACTICE01_IDEAS])||lessons['practice01-outline'])&&(!writingEntryKey||writingEntryKey.length<32||
+if((subjectActive||livingActive||lesson4ShareEnabled(lessons.lesson4)||lesson6ShareEnabled(lessons.lesson6)||fashionShareEnabled(lessons.lesson8)||practice01ShareEnabled(lessons[PRACTICE01_IDEAS])||lessons['practice01-outline'])&&(!writingEntryKey||writingEntryKey.length<32||
   [settings.internalSecret,settings.secret].includes(writingEntryKey)))throw Error('WRITING_ENTRY_CONFIG_REQUIRED');
 const q51GuidedClasses=(process.env.HANDOUT67_Q51_GUIDED_CLASSES||'').split(',').map(value=>value.trim()).filter(Boolean);
 const service=createService({store,roster,practiceReader:(activity,url)=>[LIVING_IDEAS,PRACTICE01_IDEAS].includes(activity)?readQ51Share(url):readSpeakingShare(url),secret:settings.secret,renderJob,lessons,q51GuidedClasses,
@@ -223,11 +224,15 @@ if(nativeDispatch) {
 }
 const practice01Share=practice01ShareEnabled(lessons[PRACTICE01_IDEAS]);
 const q51ShareKeyFile=process.env.HANDOUT67_Q51_SHARE_READER_KEY_FILE;
-const readQ51Share=practice01Share||livingActive?createPractice01ShareClient({
+const readQ51Share=practice01Share||livingActive||subjectActive?createPractice01ShareClient({
   endpoint:process.env.HANDOUT67_Q51_SHARE_READER_URL,
   key:q51ShareKeyFile?fs.readFileSync(q51ShareKeyFile,'utf8').trim():undefined,
 }):null;
+import {createSubjectService} from './subject-choices-service.mjs';
+import {createSubjectWorker} from './subject-choices-worker.mjs';
+const subjectService=subjectActive?createSubjectService({store,readShare:readQ51Share}):null;
 const shareWorkers=[
+ subjectActive&&createSubjectWorker({store,readShare:readQ51Share,callAI}),
  livingActive&&createLesson4ShareWorker({store,readShare:readQ51Share,analyze:livingShareAnalyzer(callAI),
    starterUrl:LIVING_STARTER,activity:LIVING_IDEAS,verify:verifyLivingConversation,recognizerVersion:'living-alone-evidence-v1'}),
  practice01Share&&createLesson4ShareWorker({store,readShare:readQ51Share,analyze:practice01ShareAnalyzer(callAI),
@@ -272,7 +277,7 @@ const ssoUrl=process.env.HANDOUT67_TEACHER_SSO_URL,ssoKeyFile=process.env.HANDOU
 if(Boolean(ssoUrl)!==Boolean(ssoKeyFile))throw Error('SSO_CONSUMER_CONFIG_REQUIRED');
 const ssoBootstrapKey=ssoKeyFile?fs.readFileSync(ssoKeyFile,'utf8').trim():null;
 const verifySharedTeacher=ssoUrl?createSharedTeacherVerifier({url:ssoUrl,key:ssoBootstrapKey}):null;
-const server=createApi({service,teacher,processor,...settings,verifySharedTeacher,ssoBootstrapKey,writingEntryKey,
+const server=createApi({service,subjectService,teacher,processor,...settings,verifySharedTeacher,ssoBootstrapKey,writingEntryKey,
   nativeWake:nativeDispatch?wake.request:null,legacyWakeSecret:settings.wakeSecret,
   onLesson7Transfer:receipt=>console.log(JSON.stringify({event:'handout67_lesson7_transfer',...receipt}))});
 let sweeping=false,cleaning=false;

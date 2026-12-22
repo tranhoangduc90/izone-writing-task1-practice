@@ -71,6 +71,13 @@ def sync(apply, expected_scope=None, *, living=False):
         names = second["opened"] + second["closed"] + second["missing"]
         if sorted(names) != [name for name, _ in pairs] or (apply and second["missing"]):
             raise ValueError("LIVING_ALONE_RELEASE_READBACK_FAILED")
+    if Path(__file__).with_name("subject-choices.enabled").is_file():
+        expected = Path(__file__).with_name("subject-choices-content-v1.json").read_text(encoding="utf-8")
+        readback["subjectChoices"] = release("subject-choices-k67-term-releases.sql", ("-v", "expected=" + expected))
+        subjects = readback["subjectChoices"]
+        names = subjects["opened"] + subjects["closed"] + subjects["missing"]
+        if sorted(names) != [name for name, _ in pairs] or (apply and subjects["missing"]):
+            raise ValueError("SUBJECT_CHOICES_RELEASE_READBACK_FAILED")
     readback.update(mode="apply" if apply else "preview", activeK67=scope["activeClasses"],
                     pendingMapping=scope["activeClasses"] - len(classes))
     print(json.dumps(readback))

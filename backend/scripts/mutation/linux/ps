@@ -1,0 +1,7 @@
+#!/bin/bash
+set -eu; found=
+[[ "$1" == -o && "$2" == pid && "$3" == --no-headers && "$4" == --ppid && "$5" =~ ^[0-9]+$ ]] || exit 2
+for f in /proc/"$5"/task/*/children; do
+  if [[ -r "$f" ]]; then for child in $(cat "$f"); do found=1;echo "$child"; done; fi
+done
+[[ -n "$found" ]]

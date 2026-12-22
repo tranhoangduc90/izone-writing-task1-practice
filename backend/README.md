@@ -55,3 +55,17 @@ Kiểm thử thật: chạy `node integration/reconciliation-permissions-staging
 Để hoàn tác quyền, chỉ thu hồi đúng các quyền cột vừa cấp nếu bản sao lưu xác nhận trước đó chưa có; không thu hồi quyền đã tồn tại của tài khoản và không xóa các hồ sơ đã ghép thành công. Sau triển khai, ghép qua dashboard bằng tài khoản quản trị thật rồi đọc lại trạng thái, liên kết và bài làm.
 
 Nếu quyền đã đủ nhưng vẫn có lỗi `23505` ở chỉ mục `activity_roster_active_alias_idx`, hai hồ sơ có thể trùng tên hiển thị. Dịch vụ phải tắt dòng danh sách của đúng hồ sơ tạm trước khi bật dòng chính thức, trong cùng transaction. Lỗi ở bất kỳ bước sau sẽ hoàn tác cả việc tắt dòng tạm, không để học viên mất khỏi danh sách. Liên kết vẫn dựa trên UUID và lớp, không dựa trên tên. Kiểm thử staging bao gồm cùng/khác tên, thêm/cập nhật ngoại lệ, gửi lại, học viên khác trùng tên và lỗi ở bước audit cuối.
+
+## Kiểm thử Butterflies in Britain
+
+Chạy `npm test` như thường lệ. Khi đổi kiểm tra dẫn chứng, kết luận hoặc điều kiện thử lại của bộ chấm, dùng thêm Stryker trên bản sao sạch với dữ liệu giả. Từ thư mục `backend` dùng Node 24 và cài các thư viện của ứng dụng bằng `npm ci` nếu cần.
+
+```sh
+node --test test/reading67-butterflies.test.js test/reading67-validation.test.js
+npm ci --prefix scripts/mutation --ignore-scripts
+npm run test:mutation:butterflies
+```
+
+Chỉ cài lại công cụ khi thiếu hoặc đổi tệp khóa. Trên Linux tối giản thiếu `ps`, chạy lệnh cuối với `PATH="$PWD/scripts/mutation/linux:$PATH" npm run test:mutation:butterflies`. Bản dự phòng chỉ liệt kê tiến trình con qua `/proc` cho trình chạy lệnh.
+
+Xem `test-results/butterflies-mutation.json` theo từng vị trí và phép đổi. Nếu còn biến thể lọt, xác minh hành vi rồi bổ sung ca vào bộ thường và chạy lại. Nếu mốc mã đổi, rà phạm vi trong `stryker.butterflies.conf.mjs`. Giữ báo cáo chứa mã nguồn ở máy thử.

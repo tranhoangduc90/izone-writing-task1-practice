@@ -169,3 +169,54 @@ test('Other Reading contracts still reject foreign targets immediately',async()=
     assert.equal(saved.length,0);
   }
 });
+
+test('Third rejection preserves the reason for review after exactly two retries',async()=>{
+  const {attempt,saved}=retryFixture();
+  for(let i=1;i<=2;i++){
+    await assert.rejects(attempt({validationState:saved.at(-1)}),{code:'AI_REPAIR_PENDING'});
+    assert.equal(saved.at(-1).targetRetries,i);
+  }
+  await assert.rejects(attempt({validationState:saved.at(-1)}),error=>{
+    assert.equal(error.code,'AI_VALIDATION_NEEDS_REVIEW');
+    assert.equal(error.status,409);
+    assert.ok(error.details.issues.some(issue=>issue.code==='AI_TARGET_UNKNOWN'));
+    return true;
+  });
+});
+
+test('Mismatched lesson reports the offending field and status',async()=>{
+  const {attempt}=retryFixture();
+  await assert.rejects(attempt({replayResponse:{...output(),lesson_id:'other'}}),error=>{
+    assert.equal(error.code,'AI_IDENTITY_MISMATCH');
+    assert.equal(error.status,409);
+    assert.ok(error.details.issues.some(issue=>issue.field==='lesson_id'&&issue.code==='AI_VERSION_MISMATCH'));
+    return true;
+  });
+});
+
+test('Revalidating a saved result with a foreign target must not restart initial grading',async()=>{
+  const {attempt,calls,saved}=retryFixture();
+  const aiValue={...output(),schema_version:'reading_tfng_audit_v2',results:[row('a'),row('other')]};
+  const validationState={version:'test',round:1,phase:'validate',issues:[],aiValue};
+  await assert.rejects(attempt({validationState}),error=>{
+    assert.equal(error.code,'AI_IDENTITY_MISMATCH');
+    assert.ok(error.details.issues.some(issue=>issue.code==='AI_TARGET_UNKNOWN'));
+    return true;
+  });
+  assert.equal(calls.length,0);
+  assert.equal(saved.length,0);
+});
+
+test('A foreign target cannot trigger a retry when the original answer is also missing',async()=>{
+  const {attempt,calls,saved}=retryFixture();
+  const replayResponse={...output(),results:[row('a'),row('other')]};
+  await assert.rejects(attempt({replayResponse,evidenceSources:new Map()}),error=>{
+    assert.equal(error.code,'AI_IDENTITY_MISMATCH');
+    const codes=error.details.issues.map(issue=>issue.code);
+    assert.ok(codes.includes('AI_TARGET_UNKNOWN'));
+    assert.ok(codes.includes('SOURCE_SNAPSHOT_MISSING'));
+    return true;
+  });
+  assert.equal(calls.length,0);
+  assert.equal(saved.length,0);
+});

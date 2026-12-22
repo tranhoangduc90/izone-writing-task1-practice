@@ -10,3 +10,5 @@ tmp/
 *.tgz
 .DS_Store
 backend/.env.example.production
+
+/backend/.stryker-tmp/

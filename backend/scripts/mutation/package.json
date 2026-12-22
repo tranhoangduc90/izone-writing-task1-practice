@@ -1,0 +1,7 @@
+{
+  "name": "reading-mutation-tools",
+  "private": true,
+  "dependencies": {
+    "@stryker-mutator/core": "9.6.1"
+  }
+}

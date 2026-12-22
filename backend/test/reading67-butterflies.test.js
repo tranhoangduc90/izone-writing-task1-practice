@@ -187,3 +187,40 @@ test('a learner can repair surplus evidence in either order on the same attempt'
     assert.equal(show(p).mini,1);
   }
 });
+
+test('Mini rejects correct lines in the wrong section and unrelated lines in the right section',()=>{
+  for(const [section,evidence] of [['B',['A1','A2']],['A',['A1','A3']]]){
+    const input=state(),p=emptyProgress();
+    input.selections[0].ref[0]={section,evidence};
+    assert.ok(run(p,'mini',0,input));
+    assert.equal(show(p).mini,0);
+  }
+});
+
+const checkConclusion=answers=>validateConclusions({
+  questions:[{number:7,chunks:['x','y','z'].map(labelTarget=>({labelTarget})),targets:{conclusion:'end'}}]
+},answers);
+
+test('Incomplete answers defer the conflict check',()=>{
+  for(const missing of ['end','x']){
+    const answers={x:'TRUE',y:'FALSE',z:'TRUE',end:'TRUE'};
+    delete answers[missing];
+    assert.doesNotThrow(()=>checkConclusion(answers));
+  }
+});
+
+test('Labels and conclusion tolerate case and surrounding whitespace independently',()=>{
+  for(const value of [' false ','false',' FALSE ']){
+    const answers={x:'FALSE',y:'TRUE',z:'TRUE',end:'FALSE'};
+    assert.doesNotThrow(()=>checkConclusion({...answers,x:value}));
+    assert.doesNotThrow(()=>checkConclusion({...answers,end:value}));
+  }
+});
+
+test('Conflict identifies the question and distinguishes mixed labels from a wrong conclusion',()=>{
+  for(const [y,kind] of [['TRUE','conclusion'],['NOT GIVEN','mixed']]){
+    assert.throws(()=>checkConclusion({x:'FALSE',y,z:'TRUE',end:'TRUE'}),{
+      code:'BUTTERFLIES_CONCLUSION_CONFLICT',status:422,details:{question:7,kind}
+    });
+  }
+});

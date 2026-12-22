@@ -198,17 +198,18 @@ test('Q51 Writing uses the configured CTA code across Classroom courses', async(
   assert.throws(()=>explicit.findCodes(sample),{code:'WRITING_HOMEWORK_CTA_CODE_AMBIGUOUS'});
 });
 
-test('Living Alone and Skills use the shared Writing registration in new classes and refuse ambiguous copies',async()=>{
+test('Subject Choices, Living Alone and Skills use the shared Writing registration in new classes and refuse ambiguous copies',async()=>{
+  const subject='hw-writing-67-practice-subject-choices';
   const living='hw-writing-67-practice-living-alone', skills='hw-writing-67-practice-skills';
   const {writingHomeworkCatalog}=await import('../src/reading-listening67/classroom-cta-adapters.js');
   assert.equal(writingHomeworkCatalog[living].namespace,'writing_homework');
   assert.equal(writingHomeworkCatalog[skills].namespace,'writing_homework');
   assert.equal(writingHomeworkCatalog['hw-writing-67-fast-food'].namespace,'writing_fast_food');
-  for(const code of [living,skills]){
+  for(const code of [living,skills,subject]){
     const f=fixture(code);
     const opts={submit:f.submit,readOnly:false,writeAllScopes:true};
     assert.equal(createWritingHomeworkCtaAdapter({...opts,assignmentCodes:[lesson4]}).accepts(code),false);
-    const adapter=createWritingHomeworkCtaAdapter({...opts,assignmentCodes:[living,skills]});
+    const adapter=createWritingHomeworkCtaAdapter({...opts,assignmentCodes:[living,skills,subject]});
     assert.equal(adapter.accepts(code,{courseId:'908',courseworkId:'618'}),true);
     const scan=createAutomaticClassroomCtaScan({...f,adapters:[adapter]});
     assert.equal((await scan({runId:'not-yet-assigned'})).assignments,0);

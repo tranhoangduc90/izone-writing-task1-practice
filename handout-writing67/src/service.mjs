@@ -841,7 +841,11 @@ export function createService({store, roster, secret, practiceReader, clock=Date
       if (target.activity === 'lesson11' || target.activity === 'lesson13') {
         const lesson = lessonFor(target.activity);
         const policy = workflowFor(session);
-        const {one,sections,responses,complete}=effectiveOutline(session,policy);
+        // Match Check: only partial agreement requires a position limit.
+        const handoff = target.activity === 'lesson13'
+          ? {...policy,fields:{...policy.fields,outline:requiredFields(session,'outline')}}
+          : policy;
+        const {one,sections,responses,complete}=effectiveOutline(session,handoff);
         const steps = Object.fromEntries(sections.map(section => {
           const step = session.steps[section];
           return [section, {status:step?.status, approval:{source:step?.approval?.source??null}}];

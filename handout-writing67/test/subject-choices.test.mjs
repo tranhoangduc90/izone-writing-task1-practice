@@ -213,3 +213,16 @@ test('private Homework route, PostgreSQL, two chats, edit during grading, confir
   assert.equal(s.checks.vocabulary,undefined);
   await assert.rejects(act('snapshot'),{status:409});
 });
+test('A net change and a recovery require different evidence in the outline',async()=>{
+  const {checkSubject}=await import('../src/subject-choices-check.mjs');
+  let calls=0;
+  await checkSubject({practice:{stage:'outline',id:'test'},received:{evidence:{}},history:[],
+    responses:{sheet:'IT và Spanish',overview:'IT luôn đứng đầu.',body1:'Spanish tăng nhẹ từ 210 lên 220.',body2:'Fashion và History cùng khởi điểm.'}},
+    async({prompt})=>{
+      calls++;
+      assert.match(prompt,/không hàm ý tăng liên tục/);
+      assert.match(prompt,/Chỉ yêu cầu đáy 200 khi chính em mô tả sự phục hồi/);
+      return {outputText:JSON.stringify({passed:true,field:'body1',issue:'',message:'Đạt.'})};
+    });
+  assert.equal(calls,1);
+});

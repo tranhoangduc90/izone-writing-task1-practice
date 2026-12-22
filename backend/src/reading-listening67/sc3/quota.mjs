@@ -58,6 +58,6 @@ export function quotaGateway({db,batch,transport,eligible,maxMs=60000}){
    const ack=await db.query('UPDATE sc3_ai_request SET input_tokens=$2,output_tokens=$3,elapsed=$4,confirmed=now() WHERE ticket=$1 AND sent IS NOT NULL AND confirmed IS NULL RETURNING ticket',[ticket,p,n-p,elapsed]);
    guard(ack.rows.length===1,'READBACK');pending.delete(item[0]);
   }
-  return {reserve,post,record,maxOutputTokens:2048,timeoutMs:maxMs};
+  return {reserve,post,record,compact:true,maxOutputTokens:2048,timeoutMs:maxMs};
  }};
 }

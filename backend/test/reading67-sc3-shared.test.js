@@ -13,10 +13,10 @@ const active={query:async(_,args)=>{
  return {rows:[{course_id:'class'}]};
 }};
 const make=send=>leasedGateway(active,['class'],send).forJob('job');
-const sample={k:'A',lesson,row:{id:field,value:'Áp lực',sample:'Ví dụ'}};
+const sample={k:'A',lesson,row:{id:field,value:'Áp lực',sample:'Bài trả lời mẫu đầy đủ'}};
 const response=payload=>{
  const {student}=JSON.parse(payload.prompt.slice(payload.prompt.indexOf('{"type"')));
- const text=JSON.stringify({evidence:student,score:95,reason:'Đủ ý.'});
+ const text=JSON.stringify({evidence:student,score:95,good:'Em đã tóm tắt đúng ý chính và giữ lại mối liên hệ giữa các ý.'});
  return {gatewayMeta:{model_id:payload.model_id,thinking_level:'medium',worker:'a',dispatcher_worker:'b',usage:{total_tokens:50}},
   candidates:[{content:{parts:[{text:'\x60\x60\x60json\n'+text+'\n\x60\x60\x60'}]}}]};
 };
@@ -85,4 +85,58 @@ test('SC3 chấm đúng bốn ô, chỉ gọi lại ô thay đổi, lỗi giữ 
  assert.equal(r.feedback[field].guide,true);
  assert.deepEqual(r.grading.summary,{correct:4,total:4});
  assert.equal(prior.feedback[field].kind,'correct');
+});
+
+test('SC3 gợi ý đúng mức, giữ ngưỡng và không chép lời giải',async()=>{
+ for(const [score,kind] of [[49,'incorrect'],[50,'partial'],[84,'partial'],[85,'correct']]){
+  const value={score,evidence:sample.row.value,good:'Em đã nêu được khó khăn.',issue:'Còn thiếu ví dụ.',ask:'Tác giả kể chuyện gì?'};
+  const result=await createJudge(make(p=>{
+   const r=response(p);
+   r.candidates[0].content.parts[0].text=JSON.stringify(value);return r;
+  }))(sample);
+  assert.equal(result.kind,kind);
+  assert.equal(Boolean(result.coaching.good),score>=50);
+  assert.equal(Boolean(result.coaching.ask),score<85);
+  assert.equal(result.hint.includes('Đọc đoạn A'),score<85);
+ }
+ for(const issue of ['injury','<b>test</b>','Câu mẫu trọn vẹn']){
+  const input={...sample,row:{...sample.row,sample:'Câu mẫu trọn vẹn'}};
+  const judge=createJudge(make(p=>{
+   const r=response(p);
+   r.candidates[0].content.parts[0].text=JSON.stringify({score:12,evidence:input.row.value,issue,ask:'Em tìm lại ý nào?'});
+   return r;
+  }));
+  await assert.rejects(judge(input),/AI_VALIDATION_NEEDS_REVIEW/);
+ }
+});
+
+test('SC3 chỉ đưa mẫu vào đúng lượt và giữ thẻ cũ',()=>{
+ const feedback=Object.fromEntries(ids.map(id=>[id,{id,kind:'correct',value:'đã làm',streak:0}]));
+ const row=feedback[field];
+ Object.assign(row,{kind:'partial',hint:'Lời cũ',streak:1,sample:'Mẫu riêng'});
+ const read=()=>cardsFor({feedback})[4].rows[0];
+ const old=read();
+ assert.equal(old.hint,'Lời cũ');
+ assert.equal(old.coaching,undefined);
+ row.coaching={good:'Điểm tốt',issue:'Thiếu ý',ask:'injury?',sample:'Không công bố'};
+ assert.equal(read().sample,undefined);
+ assert.equal(read().coaching.sample,undefined);
+ assert.equal(read().coaching.ask,'______?');
+ row.streak=2;
+ assert.equal(read().sample,'Mẫu riêng');
+ assert.equal(old.sample,undefined);
+});
+
+
+test('SC3 không tính phản hồi thiếu hướng dẫn hay lộ mẫu vào hai lần đồng thuận',async()=>{
+ for(const malformed of [{},{issue:'Ap luc thi dau',ask:'Vi du minh hoa?'}]){
+  const answers=[malformed,{issue:'Chưa nêu ví dụ.',ask:'Chuyện gì xảy ra?'},{good:'Đủ ý.'},{good:'Ý đầu đúng.',issue:'Thiếu ý.',ask:'Ý gì?'}];
+  const scores=[20,20,95,75];
+  const judge=createJudge(make(p=>{
+   const r=response(p);
+   r.candidates[0].content.parts[0].text=JSON.stringify({score:scores.shift(),evidence:sample.row.value,...answers.shift()});
+   return r;
+  }));
+  await assert.rejects(judge({...sample,row:{...sample.row,id:'l6.sc.a.level2',sample:'Áp lực thi đấu → ví dụ minh họa.'}}),/AI_VALIDATION_NEEDS_REVIEW/);
+ }
 });

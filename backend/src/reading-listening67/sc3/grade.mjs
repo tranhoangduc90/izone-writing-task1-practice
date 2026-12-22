@@ -38,6 +38,13 @@ export function cardsFor(result){
    const {name,kind,value,hint,guide,streak,sample}=result.feedback[id];
    const reveal=streak>=2;
    const row={id,name,kind,value,hint:mask(hint),guide,reveal};
+   const coaching=result.feedback[id].coaching;
+   if(semantic(id)&&coaching){
+    row.coaching={};
+    for(const key of ['good','issue','read','ask']){
+     if(typeof coaching[key]==='string'&&coaching[key])row.coaching[key]=mask(coaching[key]);
+    }
+   }
    if(kind==='reference')row.sample=sample;
    else if(reveal)row.sample=id.endsWith('.answer')?sample:mask(sample);
    return row;
@@ -85,7 +92,7 @@ export function createGrader({db,reading67AnswerFingerprint,judge,previousFor,re
       "ORDER BY b.created_at DESC LIMIT 1",[operationId,id,value]);
      const old=rows[0]?.cell;
      if(old?.value===value&&old.id===id&&['correct','partial','incorrect'].includes(old.kind)){
-      return {kind:old.kind,hint:old.hint,source:'ai',reused:true};
+      return {kind:old.kind,hint:old.hint,coaching:old.coaching,source:'ai',reused:true};
      }
     }
     return judge(input,operationId);

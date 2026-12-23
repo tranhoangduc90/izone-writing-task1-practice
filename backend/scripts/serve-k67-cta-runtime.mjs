@@ -3,6 +3,7 @@ import { isAbsolute } from 'node:path';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { OAuth2Client } from 'google-auth-library';
 import { Pool } from 'pg';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { createClassroomReadOnlyClient, createGoogleDocsReadOnlyAuth } from '../src/reading-listening67/classroom-cta-google.js';
 import { startBudgetObserver } from '../src/reading-listening67/google-shared-budget.js';
 import { createCtaGoogleFetch, createCtaGoogleQuotaStore, ctaGoogleIdentity } from '../src/reading-listening67/classroom-cta-google-quota.js';
@@ -116,7 +117,12 @@ if (!automaticScan || typeof automaticScan !== 'object' || Array.isArray(automat
 }
 
 const activationEnabled = process.env.K67_CTA_ACTIVATION==='1';
-const pool = new Pool({ connectionString: secret(config.ctaDatabaseFile), max: 4, connectionTimeoutMillis: 4000 });
+// Probe lost TCP peers on the server even when the client namespace disappears.
+// This affects only CTA connections. Healthy idle clients keep answering probes.
+const pool = new Pool({ connectionString: secret(config.ctaDatabaseFile), max: 4, connectionTimeoutMillis: 4000,
+  options: '-c tcp_keepalives_idle=60 -c tcp_keepalives_interval=10 -c tcp_keepalives_count=3',
+  application_name: 'k67-cta-' + process.pid + '-' + Date.now(),
+});
 const mappingPool = new Pool({ connectionString: secret(config.mappingDatabaseFile), max: 2, connectionTimeoutMillis: 4000 });
 for (const connection of [pool, mappingPool]) connection.on('error', () => log({ stage: 'postgres', errorCode: 'CTA_DB_CONNECTION_LOST' }));
 const getMappings = createK67MappingReader({ pool: mappingPool });
@@ -160,7 +166,24 @@ const shedBackground=!!cadence||guardMode==='on';
 if(cadence&&!activationEnabled||shedBackground&&quotaMode!=='guard')throw Error('CTA_CADENCE_GUARD_REQUIRED');
 const withReason=(details,action)=>quotaContext.run({...quotaContext.getStore(),...details},action);
 const quotaStore = quotaMode === 'guard' ? createCtaGoogleQuotaStore({ pool }) : undefined;
-if (quotaStore) await quotaStore.ready();
+// Begin quota startup gate.
+async function waitForQuotaDatabase(store, sleep, emit) {
+  let delayMs = 1000;
+  for (;;) {
+    try {
+      await store.ready();
+      return;
+    } catch (error) {
+      if (!['53300', 'EAI_AGAIN', 'ECONNREFUSED', '57P03'].includes(error?.code)) throw error;
+      emit({ stage: 'cta_startup_wait', errorCode: error.code, delayMs });
+      await sleep(delayMs);
+      delayMs = Math.min(60000, delayMs * 2);
+    }
+  }
+}
+// End quota startup gate.
+// Never wrap a scan, writer, observer or remote registration in this retry.
+if (quotaStore) await waitForQuotaDatabase(quotaStore, sleep, log);
 
 const traceGoogle = (url, options) => {
   const parsed = new URL(url);

@@ -47,9 +47,10 @@ jobs:
           PGPASSWORD: local-fixture-${{ github.run_id }}
           K67_CTA_REPLAY_DB: postgresql://lab@postgres:5432/lab
         run: |
-          node --test --test-reporter=tap --test-name-pattern="^(quyền nhận lớp|native scans serialize)" test/classroom-cta-pipeline.test.js > replay.tap || { cat replay.tap; exit 1; }
+          node --test test/classroom-cta-startup-db.test.js
+          node --test --test-reporter=tap --test-name-pattern="^(quyền nhận lớp|native scans serialize|ca Lesson 2 phát qua lease|hàng bền giữ nguyên token)" test/classroom-cta-pipeline.test.js > replay.tap || { cat replay.tap; exit 1; }
           cat replay.tap
-          grep -qx '# pass 2' replay.tap
+          grep -qx '# pass 4' replay.tap
           grep -qx '# skipped 0' replay.tap
       - name: Kiểm lượt ghi Docs đồng thời trong cơ sở dữ liệu thử
         working-directory: backend

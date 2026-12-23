@@ -4,6 +4,7 @@ import {sentenceDocs} from './sc3/native-docs.mjs';
  * Worker kiểm lại chủ, khóa revision và đọc lại. Thiếu Homework chờ vô hạn theo
  * nhịp 5 phút; lỗi sai chủ/mã hoặc sửa tay giữ blocked, không ghi sang đích khác.
  */
+import {homeworkRetrySeconds} from './google-retry-after.js';
 import {randomUUID} from 'node:crypto';
 import {WebGradingError} from './web-grader.js';
 import {planReading67HomeworkWrite,requireReading67DocsRevision} from './web-homework-docs.js';
@@ -161,7 +162,9 @@ export function createReading67Homework({db,metadata,pageBase,owner,docs,managed
    const recoverable=/^(?:DOC_(?:WRITE_UNAVAILABLE|TIMEOUT|NO_WRITABLE_ACCOUNT|TRANSPORT_UNAVAILABLE|NEEDS_RECONCILIATION|GOOGLE_AUTH_UNAVAILABLE|DOCUMENT_BUSY)|OWNER_SOURCE_UNAVAILABLE|COURSE67_SCOPE_UNAVAILABLE|(?:DOC|HOMEWORK)_HTTP_(?:429|5\d\d)|HOMEWORK_LOOKUP_TIMEOUT)$/.test(code);
    const hard=/^(?:DOC_(?:IDENTITY|TAB|CODE|STATUS|CTA|MANUAL|LINK|RANGE|TARGET)|CLASSROOM_HOMEWORK_REQUIRES_ERP_REVIEW|OWNER_MISMATCH|DOCUMENT_OWNER_MISMATCH|HOMEWORK_LESSON_MISMATCH|DOC_HTTP_40[134]|HOMEWORK_HTTP_40[134])/.test(code);
    const blocked=hard||(!missing&&!recoverable&&job.attempts>=8);
-   const delay=missing?300:recoverable?([60,300,900][job.attempts-1]||3600):Math.min(300,2**job.attempts);
+   const delay=missing?300:recoverable
+    ?homeworkRetrySeconds([60,300,900][job.attempts-1]||3600,error.retryAfter,clock())
+    :Math.min(300,2**job.attempts);
    const updated=await db.query("UPDATE reading_listening67.web_homework_job SET status=$3,error_code=$4,available_at=now()+$5*interval '1 second',lease_until=NULL WHERE id=$1 AND lease_id=$2 AND status='processing' RETURNING id",[job.id,job.leaseId,blocked?'blocked':'pending',code,delay]);
    if(recoverable&&job.attempts===4&&updated.rows.length)console.warn(JSON.stringify({event:'reading67_docs_recovery_delayed',code,assignmentCode:metadata.code,jobId:job.id}));
   }

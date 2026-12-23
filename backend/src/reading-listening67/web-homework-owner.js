@@ -3,6 +3,7 @@
  * Kế thừa contract Reading; không chọn theo tên hoặc tài liệu đầu. Đích đã nhớ
  * vẫn kiểm lại, thiếu/mơ hồ/sai chủ trả mã lỗi trước khi writer được gọi.
  */
+import {withRetryAfter} from './google-retry-after.js';
 import {z} from 'zod';
 import {sha256,WebGradingError} from './web-grader.js';
 import {homeworkMarkerTabs,locateReading67Homework} from './web-homework-docs.js';
@@ -16,7 +17,7 @@ export function createReading67HomeworkOwner({url,key,headerName='x-reading-owne
   let response;
   try{response=await fetcher(url.replace(/\/$/,'')+(reverse?'/v1/owner-by-classroom?':'/v1/owner?')+query,{headers:{[headerName]:key},signal:AbortSignal.timeout(5000)});}catch{fail('OWNER_SOURCE_UNAVAILABLE',503);}
   if(reverse&&response.status===403)fail('OWNER_NOT_MAPPED',403);
-  if(!response.ok)fail('OWNER_SOURCE_UNAVAILABLE',503);
+  if(!response.ok)throw withRetryAfter(new WebGradingError('OWNER_SOURCE_UNAVAILABLE',503),response);
   const parsed=sourceSchema.safeParse(await response.json());if(!parsed.success)fail('OWNER_SOURCE_INVALID',503);
   const {capturedAt,sourceRevision,...payload}=parsed.data,age=clock()-Date.parse(capturedAt);
   if(age < -5000||age>120000||sha256(JSON.stringify(payload))!==sourceRevision)fail('OWNER_MISMATCH',403);
@@ -28,7 +29,7 @@ export function createReading67HomeworkOwner({url,key,headerName='x-reading-owne
   const token=await auth.getAccessToken(),endpoint=new URL('https://classroom.googleapis.com/v1/'+path);
   for(const [k,v] of Object.entries(params))if(v!==undefined)endpoint.searchParams.set(k,v);
   const r=await fetcher(endpoint.href,{headers:{Authorization:'Bearer '+(typeof token==='string'?token:token.token)},signal:AbortSignal.timeout(Math.min(10000,remaining))});
-  if(!r.ok)fail('HOMEWORK_HTTP_'+r.status,503);return r.json();
+  if(!r.ok)throw withRetryAfter(new WebGradingError('HOMEWORK_HTTP_'+r.status,503),r);return r.json();
  }
  async function list(path,field,params,deadline){
   const items=[],seen=new Set();let pageToken;

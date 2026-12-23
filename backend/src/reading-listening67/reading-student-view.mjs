@@ -1,3 +1,4 @@
+import { releasedDetails } from './green-roofs-details.mjs';
 const needsRepair = status => status === 'partial' || status === 'incorrect';
 // Approved Green roofs explanations. The returned codes always come from the grader.
 function choiceNotes(scope, target, model) {
@@ -272,8 +273,9 @@ export function readingStudentView(store, headings) {
         for(const [key,value] of Object.entries(unlocked))if(feedback[key]&&!isChoice(key))feedback[key].modelAnswer=value;
         return {...view,result:{feedback}};
       }
-      return { ...view, result: { feedback, gradingSource: result.gradingSource?.type,
+      const finalView = { ...view, result: { feedback, gradingSource: result.gradingSource?.type,
         gradingReceipt: result.gradingSource?.type === 'real-grader-live' ? result.gradingSource : undefined } };
+      return headings ? finalView : releasedDetails(scope, id, finalView);
     }
   };
 }

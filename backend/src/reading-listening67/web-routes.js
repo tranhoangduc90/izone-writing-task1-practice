@@ -3,6 +3,7 @@
  * Trả nháp/kết quả đúng phạm vi; lỗi CAS, thiếu bài và lỗi chấm có mã riêng.
  * Bộ route không tự mở đăng nhập giả; fixture chỉ có ở entrypoint thử localhost.
  */
+import { releasedDetails } from './green-roofs-details.mjs';
 import express from 'express';
 import {z} from 'zod';
 import {randomUUID,timingSafeEqual} from 'node:crypto';
@@ -53,8 +54,9 @@ export function createReading67WebRouter({sc3,store,content,grader,authenticate,
     storageVersion:materialsRevisions.storageVersion,
     alternateContent:materialsRevisions.alternateContent(current.version),
   }:{};
-  const viewAttempt=async(s,attemptId,includeContent)=>{
-    const attempt=await store.attempt(s,attemptId);
+  const viewAttempt=async(s,attemptId,includeContent,student=false)=>{
+    const raw=await store.attempt(s,attemptId);
+    const attempt=student?releasedDetails(s,attemptId,raw):raw;
     return materialsRevisions&&includeContent?{...attempt,content:versionContent(attempt.contentVersion)}:attempt;
   };
   function draftReceipt(q,r,value){
@@ -229,7 +231,7 @@ export function createReading67WebRouter({sc3,store,content,grader,authenticate,
   router.post('/submit',route(async(q,r)=>r.status(202).json({ok:true,...await store.submit(scope(q),parse(submitInput,q.body))})));
   router.get('/attempts',route(async(q,r)=>r.json({ok:true,attempts:await store.history(scope(q)),archives:await store.archives(scope(q)),firstCompleted:await store.firstCompleted(scope(q))})));
   router.post('/reset',route(async(q,r)=>r.json(draftReceipt(q,r,await store.reset(scope(q),parse(z.object({baseRevision:z.number().int().nonnegative(),mutationId:z.uuid()}).strict(),q.body))))));
-  router.get('/attempts/:id',route(async(q,r)=>r.json({ok:true,...await viewAttempt(scope(q),parse(id,q.params.id),q.query.includeContent==='1')})));
+  router.get('/attempts/:id',route(async(q,r)=>r.json({ok:true,...await viewAttempt(scope(q),parse(id,q.params.id),q.query.includeContent==='1',true)})));
   router.use((error,q,r,_next)=>{
     const known=error instanceof WebGradingError;
     const tooLarge=error.type==='entity.too.large';

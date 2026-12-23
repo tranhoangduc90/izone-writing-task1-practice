@@ -801,3 +801,72 @@ test('Pre-rollout snapshots require positive historical evidence and never autho
     }
   }
 });
+
+test('Historical submitted Listening snapshot requires teacher custody, learner access and the old layout',async()=>{
+  const f=fixture(),ownerId='10111111111111',ownerEmail='teacher@example.test';
+  const code=codes.listening_practice, course='courses/'+courseId;
+  const event={doc_id:docId,classroom_course_id:courseId,coursework_id:courseWorkId,submission_id:submissionId,student_id:googleUserId};
+  const receipt={observedSourceVersion:sourceVersion,classroomReleaseAt:release,templateDocumentId:templateId};
+  const old=doc(docId,{});
+  const content=old.tabs[0].documentTab.body.content=['LISTENING','LISTENING SKILL-BUILDING EXERCISE'].map(value=>
+    ({paragraph:{elements:[{textRun:{content:value+'\n'}}]}}));
+  f.state.docs.set(docId,old);
+  f.state.copy.state='TURNED_IN';
+  f.state.fileOwner=ownerEmail;
+  let readable=true,teacher=ownerEmail,active=true,authority='mapped';
+  const get=async(path,q)=>{
+    if(path===course)return {id:courseId,courseState:active?'ACTIVE':'ARCHIVED',ownerId};
+    if(path===course+'/teachers/me')return {courseId,userId:ownerId};
+    if(path===course+'/teachers/'+ownerId)return {courseId,userId:ownerId,profile:{id:ownerId,emailAddress:teacher}};
+    return f.get(path,q);
+  };
+  const docs={...f.docs,learnerCanRead:async(id,email)=>id===docId&&email===person.profile.emailAddress&&readable};
+  const options={name:'listening_practice',docs,allowSubmittedReopen:true,submittedOwnerEmails:[ownerEmail],
+    writeNotBefore:'2026-12-05T12:01:00.001Z',authorizeSource:async()=>({state:authority}),
+    request:async(path,input)=>{
+      assert.equal(path,'/api/admin/classroom-practice/assignment');
+      assert.equal(input.checkOnly,true);
+      return {...input,ok:true,status:'eligible',created:false,version:'approved-v1',digest:'a'.repeat(64)};
+    }};
+  const adapter=createPracticeCtaInventoryAdapter(options);
+  const inspect=(a=adapter,beforeRollout=true)=>a.inspectCopy(event,code,receipt,{readClassroom:get,beforeRollout});
+  const blocked=async(overrides={})=>assert.rejects(inspect(createPracticeCtaInventoryAdapter({...options,...overrides})),/OWNER/);
+  assert.deepEqual(await inspect(),{documentId:docId,status:'historical',assignmentCode:code});
+  await assert.rejects(inspect(adapter,false),/OWNER/);
+  await blocked({allowSubmittedReopen:false});
+  await blocked({submittedReopenCourseIds:['123']});
+  await blocked({writeNotBefore:'2026-12-05T12:01:00.000Z'});
+  await blocked({writeNotBefore:'2026-12-05T12:00:59.999Z'});
+  await blocked({submittedOwnerEmails:[]});
+  f.state.copy.state='RETURNED';await blocked();f.state.copy.state='TURNED_IN';
+  f.state.fileOwner='outside@example.test';await blocked();f.state.fileOwner=ownerEmail;
+  teacher='outside@example.test';await blocked();teacher=ownerEmail;
+  active=false;await blocked();active=true;
+  readable=false;await assert.rejects(inspect(),/LEARNER_ACCESS/);readable=true;
+  authority='unmapped';await assert.rejects(inspect(),/ERP_REVIEW/);authority='mapped';
+  await assert.rejects(inspect(createPracticeCtaInventoryAdapter({...options,authorizeSource:undefined})),/ERP_REVIEW/);
+  const files=f.state.copy.assignmentSubmission.attachments;
+  files.push({driveFile:{id:'fixture-practice-another-100'}});await blocked();files.pop();
+  f.state.docs.set(docId,{...old,documentId:'wrong-document-0000000000'});
+  await assert.rejects(inspect(),/OWNER/);
+  f.state.docs.set(docId,null);
+  await assert.rejects(inspect(),/OWNER/);
+  f.state.docs.set(docId,doc(docId,{}));
+  await assert.rejects(inspect(),/OWNER/);
+  const otherCode='67-practice-listening_c19_t4_p4_tree_planting';
+  f.state.docs.set(templateId,doc(templateId,{listening_practice:otherCode}));
+  f.state.docs.set(docId,old);
+  await assert.rejects(adapter.inspectCopy(event,otherCode,receipt,{readClassroom:get,beforeRollout:true}),/OWNER/);
+  f.state.docs.set(templateId,doc(templateId));
+  content.push({paragraph:{elements:[{textRun:{content:code}}]}});await assert.rejects(inspect());content.pop();
+  f.state.docs.set(docId,doc(docId));await assert.rejects(inspect(),/OWNER/);
+  f.state.docs.set(docId,old);
+  await assert.rejects(adapter.readVerifiedCopy(event,code,receipt,{readClassroom:get}),/CODE_MISMATCH/);
+  const events=[];
+  const scan=createAutomaticClassroomCtaScan({get,docs,adapters:[adapter],log:e=>events.push(e)});
+  const out=await scan({runId:'historical-submitted'});
+  assert.equal(out.historicalPractice,1);
+  assert.equal(out.created,0);
+  assert.equal(out.eligible??0,0);
+  assert.ok(events.some(e=>e.reason==='CTA_PRACTICE_HISTORICAL_LAYOUT'));
+});

@@ -44,6 +44,11 @@ function *markers(tabs,pattern,links) {
 
 // Classroom copies are snapshots. A later edit to the shared template does
 // not retroactively assign a native practice exercise to an older copy.
+function inspectSubmittedHistory({historicalInspection, code, courseId, submittedEnabled, attachments, readback, submittedEntry, forWrite}) {
+  return historicalInspection && code === '67-practice-listening_c20_t3_p4_inclusive_design' &&
+    submittedEnabled(courseId) && attachments.length === 1 && !readback && !submittedEntry && !forWrite;
+}
+
 function historicalPracticeLayout(document,code){
   const links=new Set();
   const lines=new Set([...markers(document.tabs,/.*/,links)].map(row=>row.code));
@@ -193,11 +198,15 @@ export function createPracticeCtaInventoryAdapter({name,request,docs,fallbackDoc
       if(file?.id!==documentId||file.trashed===true||file.mimeType!==documentMime||!owner)
         fail('CTA_PRACTICE_COPY_OWNER_CHANGED');
       const transferred=owner!==email;
+      // A historical inspection grants neither a personal link nor write access.
+      const historicalTransfer=transferred && inspectSubmittedHistory({
+        historicalInspection, code, courseId, submittedEnabled, attachments, readback, submittedEntry, forWrite
+      });
       if(transferred){
         // A transferred file is never writable here. An inventory read must prove
         // the same teacher, student access and already-issued link as a learner reopen.
         if(forWrite||submission.state!=='TURNED_IN'||!submittedOwnerEmails.includes(owner)||
-           (!submittedEntry&&!(readback&&submittedEnabled(courseId))))
+           (!historicalTransfer&&!submittedEntry&&!(readback&&submittedEnabled(courseId))))
           fail('CTA_PRACTICE_COPY_OWNER_CHANGED');
         const ownerId=submittedEntry?.ownerId??await readSubmittedOwner(readClassroom,courseId);
         const teacher=await readClassroom('courses/'+courseId+'/teachers/'+ownerId,
@@ -209,6 +218,11 @@ export function createPracticeCtaInventoryAdapter({name,request,docs,fallbackDoc
       }
       const document=await reader.read(documentId);
       const target=locate(document,contract,code);
+      if(historicalTransfer){
+        if(target||document?.documentId!==documentId||!historicalPracticeLayout(document,code))
+          fail('CTA_PRACTICE_COPY_OWNER_CHANGED');
+        return {document,target:null,historicalTransfer:true};
+      }
       if(!target&&historicalInspection&&!transferred&&attachments.length===1&&
         document?.documentId===documentId&&historicalPracticeLayout(document,code))return {document,target:null};
       if(document?.documentId!==documentId||target?.code!==code)fail('CTA_PRACTICE_CODE_MISMATCH');
@@ -222,12 +236,13 @@ export function createPracticeCtaInventoryAdapter({name,request,docs,fallbackDoc
       }
       return {document,target};
     };
-    const {document,target}=forWrite?await checkCopy(docs):await readWithFallback(checkCopy,accountIndex);
+    const {document,target,historicalTransfer}=forWrite?await checkCopy(docs):await readWithFallback(checkCopy,accountIndex);
     let authority;
     if(authorizeSource){
       authority=await authorizeSource({courseId,googleUserId,email});
       if(!['mapped','unmapped'].includes(authority?.state))fail('CTA_PRACTICE_ERP_REVIEW_REQUIRED');
     }
+    if(historicalTransfer&&authority?.state!=='mapped')fail('CTA_PRACTICE_ERP_REVIEW_REQUIRED');
     if(!target&&historicalInspection)return {historical:true};
     return {document,tabId:target.tabId,heading:target.status,name:student.profile.name?.fullName,authority};
   }

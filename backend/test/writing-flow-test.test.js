@@ -94,3 +94,21 @@ test('kết quả có thể nằm trong vỏ result của workflow con', () => {
   const normalized = normalizeWritingTestResult(2, { result: result(2) });
   assert.equal(normalized.taskScore, 6.5);
 });
+
+for (const task of [1, 2]) {
+  test('Task ' + task + ' keeps real zero distinct from missing criterion scores', () => {
+    for (const zero of [0, '0', ' 0.0 ']) {
+      const input = result(task, [zero, 0, 0, 0]);
+      input.taskScore = 0;
+      assert.equal(normalizeWritingTestResult(task, input).taskScore, 0);
+    }
+    for (const absent of [null, false, true, undefined, '', '  ', [], [0], {}, Infinity, NaN]) {
+      const input = result(task, [absent, 0, 0, 0]);
+      input.taskScore = 0;
+      const invalid = e => e.code === 'TEST_RESULT_BAND_INVALID';
+      assert.throws(() => normalizeWritingTestResult(task, input), invalid);
+      assert.throws(() => calculateTestWritingScore(0, absent), invalid);
+      assert.throws(() => calculateTestWritingScore(absent, 0), invalid);
+    }
+  });
+}

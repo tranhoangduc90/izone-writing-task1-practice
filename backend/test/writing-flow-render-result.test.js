@@ -91,3 +91,13 @@ test('Test nhận nguyên báo cáo HTML và Markdown của bộ chấm cũ', ()
     taskScore: 7, readbackOk: true }, 'term_test'),
   error => error.code === 'RENDER_TEST_REPORT_INVALID');
 });
+
+test('Zero in a report requires an explicit score', () => {
+  const verify = taskScore => verifyWritingRenderResult({
+    taskScore, readbackOk: true, reportMarkdown: 'Điểm Task: 0 ' + 'Nhận xét. '.repeat(12)
+  }, 'term_test');
+  for (const zero of [0, '0', '0.0']) assert.doesNotThrow(() => verify(zero));
+  for (const empty of [null, false, '', ' ', [], [0], undefined]) {
+    assert.throws(() => verify(empty), e => e.code === 'RENDER_TEST_REPORT_INVALID');
+  }
+});

@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import { withTransaction } from './db.js';
 import { ApiError } from './service.js';
 import { keyFromHex, open, seal, sha256 } from './writing-flow-crypto.js';
-import { storeWritingTestDelivery, storeWritingTestMainResult } from './writing-flow-test.js';
+import { parseWritingScore, storeWritingTestDelivery, storeWritingTestMainResult } from './writing-flow-test.js';
 import { requireCompletedTestComponents } from './writing-flow-test-components.js';
 
 const STAGES = ['precheck', 'main', 'critic', 'arbiter', 'render', 'deliver'];
@@ -49,8 +49,8 @@ export function verifyWritingRenderResult(result, sourceType = 'lark_homework') 
       || /Điểm Task:\s*(?:\*\*)?([0-9](?:[.,]5)?)/u.exec(report);
     if (result?.readbackOk !== true || typeof result.reportMarkdown !== 'string'
       || result.reportMarkdown.trim().length < 80 || result.reportMarkdown.length > 450000
-      || !scoreInReport || Number(scoreInReport[1].replace(',', '.')) !== Number(result.taskScore)
-      || !Number.isFinite(Number(result.taskScore)) || result.resultUrl) {
+      || !scoreInReport || Number(scoreInReport[1].replace(',', '.')) !== parseWritingScore(result.taskScore)
+      || !Number.isFinite(parseWritingScore(result.taskScore)) || result.resultUrl) {
       throw new ApiError(409, 'RENDER_TEST_REPORT_INVALID',
         'Bản nhận xét và điểm Test chưa đủ để ghi vào tài liệu.');
     }
@@ -428,7 +428,7 @@ export function createWritingFlowStage({ pool, encryptionKey }) {
         if (pair.source_type === 'term_test') {
           const score = await client.query(`SELECT task_score FROM writing_flow.test_pair
             WHERE pair_id=$1`, [pairId]);
-          if (score.rowCount !== 1 || Number(score.rows[0].task_score) !== Number(result.taskScore)) {
+          if (score.rowCount !== 1 || parseWritingScore(score.rows[0].task_score) !== parseWritingScore(result.taskScore)) {
             throw new ApiError(409, 'RENDER_TEST_SCORE_MISMATCH',
               'Điểm trên bản nhận xét không khớp điểm Test đã lưu.');
           }

@@ -671,7 +671,11 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
                     submission_id:classroom.submissionId,student_id:classroom.studentId,class_name:receipt.className};
                   const details={readClassroom,accountIndex,templateDocumentId:match.id,beforeRollout,sourceVersion};
                   // Personal copies are never served from the shared template cache.
-                  if(inspectIssued)details.readDocument=async()=>(await readWithTeacher(selectedReader,documentId)).document;
+                  if(inspectIssued){
+                    details.readDocument=async()=>(await readWithTeacher(selectedReader,documentId)).document;
+                    details.readFile=()=>selectedReader.docs.file(documentId);
+                    details.learnerCanRead=email=>selectedReader.docs.learnerCanRead(documentId,email);
+                  }
                   const task=async()=>{
                     if(!target)await checkScope();
                     return copyAction.call(product,event,match.code,receipt,details);

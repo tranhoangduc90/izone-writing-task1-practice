@@ -17,12 +17,12 @@ test('Archived reading requires the original issue, learner, attachment, layout 
   const copy={id:'404',userId:'303',state:'RETURNED',courseId:'101',courseWorkId:'202',
     assignmentSubmission:{attachments:[file]}};
   const owner={state:'mapped',classCode:'Demo',classId:'7',studentRef:'8'};
-  let calls=0;
+  let calls=0,missingOwner=false;
   const adapter=createNativeHomeworkCtaAdapter({name:'reading_homework',request:()=>{calls++;throw Error('write');},
     settings:{writeNotBefore:'2026-11-15T00:00:00Z',lessons:[{code,route:'/athletes-and-stress'}]},
     resolveLegacyOwner:async args=>{
       assert.deepEqual(args,{courseId:'101',googleUserId:'303'});
-      return owner;
+      return missingOwner?undefined:owner;
     }});
   const href='https://tranhoangduc90.github.io/izone-ai-team-pages/check-now.html?documentId=one_document&assignmentCode=67-reading-03';
   const lines=[['Athletes and stress'],['It isn’t easy being a professional athlete. More text.'],
@@ -54,6 +54,14 @@ test('Archived reading requires the original issue, learner, attachment, layout 
     [lines[2],{1:href+'&x=1'}],[lines[3],{0:'67-reading-02'}],
     [copy.assignmentSubmission,{attachments:[file,file]}],[file.driveFile,{id:'other'}],
   ])for(const [key,v] of Object.entries(changes)){const prev=object[key];object[key]=v;await bad();object[key]=prev;}
+  missingOwner=true;await bad();missingOwner=false;
+  const read=details.readClassroom,resolve=async()=>undefined;
+  details.readClassroom=resolve;
+  await bad();
+  details.readClassroom=read;
+  for(const [obj,key] of [[copy,'assignmentSubmission'],[copy.assignmentSubmission,'attachments'],[file,'driveFile']]){
+    const prev=obj[key];delete obj[key];await bad();obj[key]=prev;
+  }
   for(const line of [['67-reading-03'],['67-listening-other'],['NHẤN VÀO ĐÂY ĐỂ LUYỆN TẬP READING']]){
     lines.push(line);await bad();lines.pop();
   }

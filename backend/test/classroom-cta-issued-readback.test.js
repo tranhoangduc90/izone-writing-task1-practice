@@ -166,7 +166,7 @@ test('Historical Homework layouts have no issued link proof and cannot register 
   const dyeLines=[['LISTENING - DICTATION'],['LISTENING SKILL-BUILDING EXERCISE'],['TUTOR: So what natural dyes did you look at?']];
   const oldLesson=[['Reading'],['Task','https://e-learning.youpass.vn/practice/reading/7367'],
     ['Writing','https://ducizone.short.gy/writing_lesson_5_dong_y_tuong']];
-  const greenLines=(id,extra='')=>[['Green roofs'],['Rooftops covered with grass'],
+  const greenLines=(id,extra='')=>[['Green roofs'],['Rooftops covered with grass and plants'],
     ['NHẤN VÀO ĐÂY ĐỂ CHẤM BÀI NGAY',root+'check-now.html?documentId='+id+'&assignmentCode=67-reading-02'+extra],['67-reading-02']];
   for(const [setup,time,lines,ok] of [
     [natural,dyes,dyeLines,true],[horton,castle,oldLesson,true],[green,roofs,greenLines(doc),true],
@@ -174,6 +174,9 @@ test('Historical Homework layouts have no issued link proof and cannot register 
     [natural,dyes,[...dyeLines,['67-listening-another']],false],
     [natural,dyes,[...dyeLines,['NHẤN VÀO ĐÂY ĐỂ LUYỆN TẬP LISTENING']],false],
     [horton,castle,oldLesson.slice(0,2),false],[horton,castle,dyeLines,false],
+    [natural,dyes,[...dyeLines,['Unexpected',root+'reading-skills67/extra/']],false],
+    [green,roofs,greenLines(doc).slice(1),false],
+    [green,roofs,[['Green roofs'],...greenLines(doc).slice(2)],false],
     [green,roofs,greenLines('other_document'),false],[green,roofs,greenLines(doc,'&documentId='+doc),false],
     [green,roofs,[...greenLines(doc),['67-reading-02']],false],
     [green,roofs,[...greenLines(doc),['67-reading-another']],false],

@@ -119,7 +119,11 @@ test('Only half bands from zero to nine may reach the final result',async()=>{
     const valid=[0,0.5,8.5,9,'9.0'].includes(n);
     const compute=()=>calculateTestWritingScore(n,n);
     const invalid=e=>e.code==='TEST_RESULT_BAND_INVALID';
-    if(valid)assert.equal(compute(),Number(n));
+    if(valid){
+      const score=compute();
+      assert.ok(score===Number(n)); // Same numeric score for -0 and 0.
+      assert.equal(JSON.stringify(score),JSON.stringify(Number(n)));
+    }
     else assert.throws(compute,invalid);
     let final;
     const client={async query(sql,args){

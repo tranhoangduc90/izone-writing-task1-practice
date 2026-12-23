@@ -251,7 +251,8 @@ export function createWritingFlowStage({ pool, encryptionKey }) {
             AND a.pair_id=$1 AND a.stage_key=$2 AND a.cycle_no=$3 AND a.attempt_no=$4`,
         [pairId, stageKey, stage.cycle_no, stage.attempt_count]);
       }
-      if (stage.attempt_count >= 3) {
+      // Missing expiry cannot establish permission for another paid call.
+      if (stage.attempt_count >= 3 || (stage.status === 'running' && stage.lease_expires_at === null)) {
         await client.query(`UPDATE writing_flow.stage_result
           SET status='needs_review',error_code='STAGE_TIMEOUT',lease_expires_at=NULL,
               updated_at=now() WHERE pair_id=$1 AND stage_key=$2`, [pairId, stageKey]);

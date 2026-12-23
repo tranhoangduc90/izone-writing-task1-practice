@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { createWritingFlowHandoff } from '../src/writing-flow-handoff.js';
 import test from 'node:test';
 import { createWritingFlowStage, stageRetryPolicy } from '../src/writing-flow-stage.js';
 import { seal, sha256 } from '../src/writing-flow-crypto.js';
@@ -291,4 +292,27 @@ test('Only live pairs advance and only actual timeout records enter review',asyn
       }
     }
   }
+});
+
+test('Missing lease without callback goes to review without issuing another request',async()=>{
+  const writes=[];
+  const client={async query(sql){
+    const row=value=>({rowCount:1,rows:[value]});
+    if(sql.includes('SELECT status FROM writing_flow.pair'))return row({status:'running'});
+    if(sql.includes('SELECT cycle_no,attempt_count,status'))return row({
+      status:'running',cycle_no:1,attempt_count:1,lease_expires_at:null});
+    if(sql.includes('RETURNING attempt_id'))return row({attempt_id:attemptId});
+    writes.push(sql);
+    return row({});
+  },release(){}};
+  const service=createWritingFlowHandoff({pool:{
+    connect:async()=>client,
+    async query(sql){
+      assert.match(sql,/s\.lease_expires_at IS NULL/u);
+      return {rows:[{pair_id:pairId,stage_key:'main'}]};
+    }
+  }});
+  assert.deepEqual(await service.recoverExpired(),[{pairId,stageKey:'main',status:'needs_review'}]);
+  assert.equal(writes.filter(q=>q.includes('INSERT INTO writing_flow.manual_review')).length,1);
+  assert.equal(writes.some(q=>q.includes('INSERT INTO writing_flow.handoff')),false);
 });

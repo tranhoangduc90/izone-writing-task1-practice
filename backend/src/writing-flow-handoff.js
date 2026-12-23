@@ -93,7 +93,7 @@ export function createWritingFlowHandoff({ pool }) {
       SELECT s.pair_id,s.stage_key
         FROM writing_flow.stage_result s
         JOIN writing_flow.pair p ON p.pair_id=s.pair_id
-       WHERE s.status='running' AND s.lease_expires_at<=now()
+       WHERE s.status='running' AND (s.lease_expires_at IS NULL OR s.lease_expires_at<=now())
          AND p.status NOT IN ('delivered','superseded')
        ORDER BY s.lease_expires_at,s.pair_id
        LIMIT $1`, [limit]);
@@ -123,7 +123,7 @@ export function createWritingFlowHandoff({ pool }) {
         await client.query(`UPDATE writing_flow.ai_call
           SET status='failed',error_code='STAGE_TIMEOUT',finished_at=COALESCE(finished_at,now())
           WHERE attempt_id=$1 AND status='sent'`, [attempt.rows[0].attempt_id]);
-        if (stage.attempt_count < 3) {
+        if (stage.lease_expires_at !== null && stage.attempt_count < 3) {
           await client.query(`UPDATE writing_flow.stage_result
             SET status='pending',error_code='STAGE_TIMEOUT',lease_expires_at=NULL,updated_at=now()
             WHERE pair_id=$1 AND stage_key=$2`, [candidate.pair_id, candidate.stage_key]);

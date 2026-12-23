@@ -856,6 +856,12 @@ test('Historical submitted Listening snapshot requires teacher custody, learner 
   const otherCode='67-practice-listening_c19_t4_p4_tree_planting';
   f.state.docs.set(templateId,doc(templateId,{listening_practice:otherCode}));
   f.state.docs.set(docId,old);
+  // Tree Planting has its own recognized historic layout but no transfer exception.
+  const otherDoc=doc(docId,{});
+  otherDoc.tabs[0].documentTab.body.content=['READING','7297','7311'].map(value=>({paragraph:{elements:[{textRun:{
+    content:value+'\n',textStyle:/^7/.test(value)?{link:{url:'https://youpass.vn/practice/reading/'+value}}:{}
+  }}]}}));
+  f.state.docs.set(docId,otherDoc);
   await assert.rejects(adapter.inspectCopy(event,otherCode,receipt,{readClassroom:get,beforeRollout:true}),/OWNER/);
   f.state.docs.set(templateId,doc(templateId));
   content.push({paragraph:{elements:[{textRun:{content:code}}]}});await assert.rejects(inspect());content.pop();

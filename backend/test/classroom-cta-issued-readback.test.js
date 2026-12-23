@@ -88,6 +88,10 @@ function simulate([name,code,route,page],options={}){
   };
   const adapter=createNativeHomeworkCtaAdapter({name,request,resolveLegacyOwner,inspectConfirmation:options.confirm,
     settings:{lessons:[{code,route}],readOnly:options.readOnly??false,writeNotBefore:cutoff,writeAllScopes:true}});
+  if(options.inspectOnly){
+    adapter.inspectIssuedCopy=undefined;
+    adapter.inspectCopy=options.inspectOnly;
+  }
   const scan=createAutomaticClassroomCtaScan({get,readPaused:options.readPaused,fallbackGet:get,adapters:[adapter],docs:reader(0),fallbackDocs:reader(1),
     log:e=>logs.push(e),clock:()=>Date.parse(cutoff)+60000});
   return async()=>{
@@ -266,6 +270,7 @@ test('Archived mixed homework is scoped to the inspected copy and cannot issue R
   await run({change:{assignmentSubmission:{attachments:[{link:{}}]}}});
   await run({lines:[...lines,'read','ing'],ok:true});
   await run({state:'TURNED_IN',readable:false});
+  await run({state:'RETURNED',readable:false,ok:true});
   await run({owners:[{emailAddress:teacher}]});
   await run({owners:[{emailAddress:email},{emailAddress:teacher}]});
   for(const key of ['id','userId','courseId','courseWorkId','updateTime','state'])await run({change:{[key]:'other'}});
@@ -275,4 +280,14 @@ test('Archived mixed homework is scoped to the inspected copy and cannot issue R
   for(const line of ['67-reading-03','READING','The Desolenator','TÌNH TRẠNG NỘP BÀI READING'])
     await run({lines:[...lines,line]});
   await run({href:root+'reading-skills67/the-desolenator/'});
+});
+
+test('Ordinary inspection receives no issued-copy Drive readers',async()=>{
+  let seen;
+  await simulate(setups[0],{readOnly:true,inspectOnly:async(event,code,receipt,details)=>{
+    seen=details;
+    return {status:'eligible',assignmentCode:code,documentId:event.doc_id};
+  }})();
+  assert.ok(seen);
+  for(const key of ['readDocument','readFile','learnerCanRead'])assert.equal(key in seen,false);
 });

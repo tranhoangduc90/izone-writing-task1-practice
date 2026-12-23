@@ -1,7 +1,7 @@
 import { withTransaction } from './db.js';
 import { ApiError } from './service.js';
 import { keyFromHex, open, seal, sha256 } from './writing-flow-crypto.js';
-import { LEASE_SECONDS } from './writing-flow-stage.js';
+import { LEASE_SECONDS, holdLateWritingResult } from './writing-flow-stage.js';
 
 // Nhận vào: một nhóm câu của đúng cặp và lượt chấm đã cấp.
 // Việc chính: lưu mã gọi AI; lần thử sau chỉ dùng lại kết quả thành công
@@ -21,10 +21,11 @@ export function createWritingFlowAiCall({ pool, encryptionKey }) {
     }
     const renewed = await client.query(`
       UPDATE writing_flow.stage_result AS s
-         SET lease_expires_at=now()+($4::integer*interval '1 second'),
+         SET lease_expires_at=clock_timestamp()+($4::integer*interval '1 second'),
              updated_at=now()
         FROM writing_flow.stage_attempt AS a
        WHERE s.pair_id=$1 AND s.stage_key=$2 AND s.status='running'
+         AND s.lease_expires_at > clock_timestamp()
          AND a.attempt_id=$3 AND a.pair_id=s.pair_id AND a.stage_key=s.stage_key
          AND a.cycle_no=s.cycle_no AND a.attempt_no=s.attempt_count
          AND a.status='sent'`, [pairId, stageKey, attemptId, seconds]);
@@ -32,6 +33,7 @@ export function createWritingFlowAiCall({ pool, encryptionKey }) {
       throw new ApiError(409, 'AI_STAGE_LEASE_MISMATCH',
         'Lượt chấm không còn quyền gọi AI.');
     }
+    return renewed.rowCount === 1;
   }
   function requireKey() {
     if (!key) throw new ApiError(503, 'WRITING_FLOW_ENCRYPTION_NOT_READY',
@@ -118,13 +120,13 @@ export function createWritingFlowAiCall({ pool, encryptionKey }) {
     const resultCiphertext = resultJson ? seal(resultJson, key) : null;
     return withTransaction(pool, async client => {
       const pairResult = await client.query(`
-        SELECT submission_revision FROM writing_flow.pair
+        SELECT submission_revision,status FROM writing_flow.pair
         WHERE pair_id=$1 FOR UPDATE`, [pairId]);
       if (pairResult.rowCount !== 1 || pairResult.rows[0].submission_revision !== revision) {
         throw new ApiError(409, 'PAIR_REVISION_CHANGED', 'Bài đã có phiên bản khác.');
       }
       const callResult = await client.query(`
-        SELECT call_id,status,operation_key,result_sha256
+        SELECT call_id,status,operation_key,result_sha256,error_code
         FROM writing_flow.ai_call
         WHERE pair_id=$1 AND stage_key=$2 AND attempt_id=$3 AND batch_index=$4
         FOR UPDATE`, [pairId, stageKey, attemptId, batchIndex]);
@@ -132,11 +134,47 @@ export function createWritingFlowAiCall({ pool, encryptionKey }) {
         throw new ApiError(409, 'AI_CALL_MISMATCH', 'Mã lần gọi AI không khớp bài.');
       }
       const call = callResult.rows[0];
+      if (['superseded','delivered'].includes(pairResult.rows[0].status)) {
+        return { pairId, revision, stageKey, attemptId, batchIndex,
+          operationKey, callId: call.call_id, status: 'late', alreadyRecorded: true };
+      }
       if (call.status === 'succeeded' && outcome === 'succeeded'
         && call.result_sha256 === resultSha) {
-        await extendActiveLease(client, { pairId, stageKey, attemptId }, false);
         return { pairId, revision, stageKey, attemptId, batchIndex,
           operationKey, callId: call.call_id, status: 'succeeded', alreadyRecorded: true };
+      }
+      const timedOut = call.status === 'failed' && call.error_code === 'STAGE_TIMEOUT';
+      if (timedOut && call.result_sha256 && call.result_sha256 === resultSha) {
+        return { pairId, revision, stageKey, attemptId, batchIndex,
+          operationKey, callId: call.call_id, status: 'late', alreadyRecorded: true };
+      }
+      if (outcome === 'succeeded' && (call.status === 'sent' || (timedOut && !call.result_sha256))
+        && (timedOut || !await extendActiveLease(client, { pairId, stageKey, attemptId }, false))) {
+        const current = await client.query(`SELECT s.cycle_no,s.status
+          FROM writing_flow.stage_result s JOIN writing_flow.stage_attempt a
+            ON s.pair_id=a.pair_id AND s.stage_key=a.stage_key
+           AND s.cycle_no=a.cycle_no AND s.attempt_count=a.attempt_no
+          WHERE s.pair_id=$1 AND s.stage_key=$2 AND a.attempt_id=$3
+            AND ((s.status='running' AND a.status='sent'
+                  AND (s.lease_expires_at IS NULL OR s.lease_expires_at<=clock_timestamp()))
+              OR (s.status IN ('pending','needs_review') AND s.error_code='STAGE_TIMEOUT'
+                  AND a.status IN ('unknown','late') AND a.error_code='STAGE_TIMEOUT'))
+          FOR UPDATE OF s,a`, [pairId,stageKey,attemptId]);
+        if (current.rowCount !== 1) {
+          throw new ApiError(409, 'AI_STAGE_LEASE_MISMATCH', 'Lượt chấm không còn quyền gọi AI.');
+        }
+        // Keep evidence encrypted and excluded from the succeeded-only reuse lookup.
+        await client.query(`UPDATE writing_flow.ai_call SET status='failed',
+          error_code='STAGE_TIMEOUT',result_sha256=$2,result_ciphertext=$3,
+          gateway_operation_id=$4,provider=$5,route=$6,finished_at=now()
+          WHERE call_id=$1`, [call.call_id,resultSha,resultCiphertext,gatewayOperationId,provider,route]);
+        if (current.rows[0].status !== 'needs_review') {
+          await client.query(`UPDATE writing_flow.stage_attempt SET status='unknown',
+            error_code='STAGE_TIMEOUT',finished_at=now() WHERE attempt_id=$1 AND status='sent'`, [attemptId]);
+          await holdLateWritingResult(client, {pairId,stageKey,attemptId,cycle:current.rows[0].cycle_no});
+        }
+        return { pairId, revision, stageKey, attemptId, batchIndex,
+          operationKey, callId: call.call_id, status: 'late', alreadyRecorded: false };
       }
       if (call.status !== 'sent') {
         throw new ApiError(409, 'AI_CALL_ALREADY_FINISHED', 'Lần gọi AI đã được ghi nhận.');
@@ -147,9 +185,6 @@ export function createWritingFlowAiCall({ pool, encryptionKey }) {
             result_sha256=$6,result_ciphertext=$7,error_code=$8,finished_at=now()
         WHERE call_id=$1`, [call.call_id, outcome, gatewayOperationId,
         provider, route, resultSha, resultCiphertext, errorCode]);
-      if (outcome === 'succeeded') {
-        await extendActiveLease(client, { pairId, stageKey, attemptId }, false);
-      }
       return { pairId, revision, stageKey, attemptId, batchIndex,
         operationKey, callId: call.call_id, status: outcome, alreadyRecorded: false };
     });

@@ -69,3 +69,34 @@ test('biên nhận lần gọi AI giữ định danh nhóm khi bắt đầu và 
   assert.equal(reuseLookups.length, 1);
   assert.equal(reuseLookups[0][0], pairId);
 });
+
+for (const [status,recovered] of [['running',false],['pending',true],['needs_review',true],['replaced',true]]) {
+  test('AI receipt after expiry: '+status,async()=>{
+    const writes=[];
+    const client={async query(sql,values){
+      const one=value=>({rowCount:1,rows:[value]});
+      if(sql.includes('SELECT submission_revision'))return one({submission_revision:'rev',status:'running'});
+      if(sql.includes('SELECT call_id,status'))return one({call_id:'call',operation_key:'key',
+        status:recovered?'failed':'sent',error_code:recovered?'STAGE_TIMEOUT':null});
+      if(sql.includes('UPDATE writing_flow.stage_result AS s')){
+        assert.match(sql,/lease_expires_at > clock_timestamp/u);
+        return {rowCount:0,rows:[]};
+      }
+      if(sql.includes('SELECT s.cycle_no'))return status==='replaced'?{rowCount:0,rows:[]}:one({status,cycle_no:2});
+      if(/UPDATE writing_flow|INSERT INTO writing_flow/u.test(sql))writes.push([sql,values]);
+      return one({});
+    },release(){}};
+    const api=createWritingFlowAiCall({pool:{connect:async()=>client},encryptionKey:'11'.repeat(32)});
+    const pending=api.finish({pairId:'pair',attemptId:'attempt',batchIndex:0,revision:'rev',
+      operationKey:'key',stageKey:'main',outcome:'succeeded',result:{text:'synthetic'}});
+    if(status==='replaced'){
+      await assert.rejects(pending,{code:'AI_STAGE_LEASE_MISMATCH'});
+      assert.equal(writes.length,0);
+      return;
+    }
+    assert.equal((await pending).status,'late');
+    assert.equal(writes.filter(([q])=>q.includes('manual_review')).length,status==='needs_review'?0:1);
+    assert.equal(writes.some(([q])=>q.includes("status='succeeded'")||q.includes('INSERT INTO writing_flow.handoff')),false);
+    assert.equal(writes[0][1][2].includes('synthetic'),false);
+  });
+}

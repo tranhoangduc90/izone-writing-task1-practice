@@ -437,25 +437,10 @@ export function createWritingFlowStage({ pool, encryptionKey }) {
           return { status: 'late', pairId, stageKey };
         }
         await client.query(`UPDATE writing_flow.stage_attempt
-          SET status='late',result_sha256=$2,result_ciphertext=$3,finished_at=now()
+          SET status='late',error_code='STAGE_TIMEOUT',result_sha256=$2,result_ciphertext=$3,finished_at=now()
           WHERE attempt_id=$1`, [attemptId, resultSha, resultCiphertext]);
         if (stage.status === 'needs_review') return { status: 'late', pairId, stageKey };
-        await client.query(`UPDATE writing_flow.ai_call
-          SET status='failed',error_code='STAGE_TIMEOUT',finished_at=COALESCE(finished_at,now())
-          WHERE attempt_id=$1 AND status='sent'`, [attemptId]);
-        await client.query(`UPDATE writing_flow.handoff
-          SET status='acknowledged',acknowledged_at=now()
-          WHERE pair_id=$1 AND to_stage=$2 AND from_stage='retry'
-            AND source_result_sha256=$3 AND status IN ('pending','sent')`,
-        [pairId,stageKey,sha256(attemptId)]);
-        await client.query(`UPDATE writing_flow.stage_result
-          SET status='needs_review',error_code='STAGE_TIMEOUT',lease_expires_at=NULL,
-              updated_at=now() WHERE pair_id=$1 AND stage_key=$2`, [pairId,stageKey]);
-        await client.query(`UPDATE writing_flow.pair SET status='needs_review',updated_at=now()
-          WHERE pair_id=$1`, [pairId]);
-        await client.query(`INSERT INTO writing_flow.manual_review
-          (pair_id,stage_key,cycle_no,error_code) VALUES ($1,$2,$3,'STAGE_TIMEOUT')
-          ON CONFLICT (pair_id,stage_key,cycle_no) DO NOTHING`, [pairId,stageKey,stage.cycle_no]);
+        await holdLateWritingResult(client, {pairId,stageKey,attemptId,cycle:stage.cycle_no});
         return { status: 'late', pairId, stageKey };
       }
       if (stageKey === 'render') {
@@ -616,4 +601,24 @@ export function createWritingFlowStage({ pool, encryptionKey }) {
   }
 
   return { claim, complete, fail };
+}
+
+// Caller holds the pair, stage and attempt locks in this transaction.
+export async function holdLateWritingResult(client, {pairId,stageKey,attemptId,cycle}) {
+  await client.query(`UPDATE writing_flow.ai_call
+    SET status='failed',error_code='STAGE_TIMEOUT',finished_at=COALESCE(finished_at,now())
+    WHERE attempt_id=$1 AND status='sent'`, [attemptId]);
+  await client.query(`UPDATE writing_flow.handoff
+    SET status='acknowledged',acknowledged_at=now()
+    WHERE pair_id=$1 AND to_stage=$2 AND from_stage='retry'
+      AND source_result_sha256=$3 AND status IN ('pending','sent')`,
+  [pairId,stageKey,sha256(attemptId)]);
+  await client.query(`UPDATE writing_flow.stage_result
+    SET status='needs_review',error_code='STAGE_TIMEOUT',lease_expires_at=NULL,
+        updated_at=now() WHERE pair_id=$1 AND stage_key=$2`, [pairId,stageKey]);
+  await client.query(`UPDATE writing_flow.pair SET status='needs_review',updated_at=now()
+    WHERE pair_id=$1`, [pairId]);
+  await client.query(`INSERT INTO writing_flow.manual_review
+    (pair_id,stage_key,cycle_no,error_code) VALUES ($1,$2,$3,'STAGE_TIMEOUT')
+    ON CONFLICT (pair_id,stage_key,cycle_no) DO NOTHING`, [pairId,stageKey,cycle]);
 }

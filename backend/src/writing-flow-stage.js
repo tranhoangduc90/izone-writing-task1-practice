@@ -399,11 +399,12 @@ export function createWritingFlowStage({ pool, encryptionKey }) {
         throw new ApiError(409, 'PAIR_REVISION_CHANGED', 'Bài đã có phiên bản khác.');
       }
       const stageResult = await client.query(`
-        SELECT status,cycle_no,selected_attempt_no,input_sha256,attempt_count
+        SELECT status,cycle_no,selected_attempt_no,input_sha256,attempt_count,error_code,
+               lease_expires_at > clock_timestamp() AS lease_active
           FROM writing_flow.stage_result
          WHERE pair_id=$1 AND stage_key=$2 FOR UPDATE`, [pairId, stageKey]);
       const attemptResult = await client.query(`
-        SELECT attempt_id,cycle_no,attempt_no,status
+        SELECT attempt_id,cycle_no,attempt_no,status,error_code,result_ciphertext IS NULL AS empty_result
           FROM writing_flow.stage_attempt
          WHERE attempt_id=$1 AND pair_id=$2 AND stage_key=$3 FOR UPDATE`,
       [attemptId, pairId, stageKey]);
@@ -422,6 +423,39 @@ export function createWritingFlowStage({ pool, encryptionKey }) {
         await client.query(`UPDATE writing_flow.stage_attempt
           SET status='late',result_sha256=$2,result_ciphertext=$3,finished_at=now()
           WHERE attempt_id=$1 AND status IN ('sent','unknown') AND result_ciphertext IS NULL`, [attemptId, resultSha, resultCiphertext]);
+        return { status: 'late', pairId, stageKey };
+      }
+      // Giữ nguyên bằng chứng lỗi và quyết định đã xử lý. Chỉ thu hồi
+      // lệnh tự thử lại của đúng lượt quá hạn khi chưa có lượt thay thế.
+      const running = stage.status === 'running' && attempt.status === 'sent';
+      const recovered = stage.status === 'pending' && stage.error_code === 'STAGE_TIMEOUT'
+        && attempt.status === 'unknown' && attempt.error_code === 'STAGE_TIMEOUT';
+      if (!running || stage.lease_active !== true) {
+        if (!attempt.empty_result || (!running && !recovered
+          && !(stage.status === 'needs_review' && attempt.status === 'unknown'
+            && attempt.error_code === 'STAGE_TIMEOUT'))) {
+          return { status: 'late', pairId, stageKey };
+        }
+        await client.query(`UPDATE writing_flow.stage_attempt
+          SET status='late',result_sha256=$2,result_ciphertext=$3,finished_at=now()
+          WHERE attempt_id=$1`, [attemptId, resultSha, resultCiphertext]);
+        if (stage.status === 'needs_review') return { status: 'late', pairId, stageKey };
+        await client.query(`UPDATE writing_flow.ai_call
+          SET status='failed',error_code='STAGE_TIMEOUT',finished_at=COALESCE(finished_at,now())
+          WHERE attempt_id=$1 AND status='sent'`, [attemptId]);
+        await client.query(`UPDATE writing_flow.handoff
+          SET status='acknowledged',acknowledged_at=now()
+          WHERE pair_id=$1 AND to_stage=$2 AND from_stage='retry'
+            AND source_result_sha256=$3 AND status IN ('pending','sent')`,
+        [pairId,stageKey,sha256(attemptId)]);
+        await client.query(`UPDATE writing_flow.stage_result
+          SET status='needs_review',error_code='STAGE_TIMEOUT',lease_expires_at=NULL,
+              updated_at=now() WHERE pair_id=$1 AND stage_key=$2`, [pairId,stageKey]);
+        await client.query(`UPDATE writing_flow.pair SET status='needs_review',updated_at=now()
+          WHERE pair_id=$1`, [pairId]);
+        await client.query(`INSERT INTO writing_flow.manual_review
+          (pair_id,stage_key,cycle_no,error_code) VALUES ($1,$2,$3,'STAGE_TIMEOUT')
+          ON CONFLICT (pair_id,stage_key,cycle_no) DO NOTHING`, [pairId,stageKey,stage.cycle_no]);
         return { status: 'late', pairId, stageKey };
       }
       if (stageKey === 'render') {

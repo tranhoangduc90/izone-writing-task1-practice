@@ -324,3 +324,13 @@ test('Tổng kết Headings từ kết quả đủ ID: 5 Heading + 10 nén, khô
  const ids=['C','D','E','F','G'].flatMap(p=>['H','L1','L2'].map(k=>'L3.'+k+'.'+p)),grading={structure:{targetIds:ids,headingIds:ids.filter(id=>id.includes('.H.'))},target_results:ids.map(target_id=>({target_id,verdict:'correct'}))};
  assert.equal(reading67HeadingsSummary(grading).matchingTotal,5);assert.equal(reading67HeadingsSummary(grading).compressionTotal,10);grading.target_results.pop();assert.equal(reading67HeadingsSummary(grading),null);
 });
+
+test('Reading giữ khóa khi nối chuỗi sau hai SOS và chỉ tính SOS có phản hồi',async()=>{
+ const two=[readingQuestion(1),turn('user','SOS'),readingHelp,turn('user','SOS'),readingHelp];
+ assert.equal((await checkReading(two)).status,'rejected');
+ assert.equal((await checkReading([...two,turn('user','SOS')])).status,'rejected');
+ const three=await checkReading([...two,turn('user','SOS'),readingHelp]);
+ assert.equal(three.status,'accepted');
+ assert.equal(three.acceptanceBasis,'mercy_rule_transcript');
+ assert.deepEqual(three.evidence.attempts.map(x=>x.reason),['sos','sos','sos']);
+});

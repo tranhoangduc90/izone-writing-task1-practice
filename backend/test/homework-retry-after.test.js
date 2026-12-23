@@ -105,3 +105,29 @@ test('lost response and throttled readback preserve longest wait and never write
  await run();
  assert.deepEqual([writes,reads,verified],[1,4,1]);
 });
+test('CTA keeps only future deadlines and parses HTTP dates containing digits',()=>{
+ for(const value of ['0','  ',null,new Date(now-60000).toUTCString()]){
+  assert.equal(googleRetryAfterAt(value,now),undefined);
+ }
+ for(const value of ['1 Jan 2030 00:00:00 GMT','Tue, 01 Jan 2030 00:00:00 +0000']){
+  assert.equal(googleRetryAfterAt(value,now),Date.UTC(2030,0,1));
+ }
+ assert.equal(withRetryAfter(new Error(),{status:429,headers:{}}).retryAfter,undefined);
+});
+test('successful write without confirmation retains no invented delay, journal optional',async()=>{
+ for(const trace of [false,true]){
+  const events=[];
+  const capture=trace?{read:()=>events.push('read'),write:()=>events.push('write'),emit:e=>events.push(e)}:undefined;
+  const account={role:'primary',ensureIdentity:async()=>{},read:async()=>({documentId:'d',revisionId:'rev'}),write:async()=>{}};
+  const db={query:async()=>({rows:[{id:'job',shared_docs_attempt:null}]})};
+  const writer=createHomeworkSharedStatusWriter({db,product:'listening-homework',accounts:{primary:account},withDocumentLock:async(_,fn)=>fn()});
+  await assert.rejects(writer({capture,job:{kind:'status',id:'job',sequence:1,leaseId:'lease'},
+   target:{documentId:'d',tabId:'tab'},binding:{document_id:'d',tab_id:'tab'},
+   planWrite:()=>({verified:false,revisionId:'rev',requests:[{insertText:{location:{tabId:'tab'},text:'ok'}}]})}),e=>{
+    assert.equal(e.code,'DOC_NEEDS_RECONCILIATION');
+    assert.equal(e.retryAfter,undefined);
+    return true;
+   });
+  assert.deepEqual(events,trace?['read','write','write_received','read']:[]);
+ }
+});

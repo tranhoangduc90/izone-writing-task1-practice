@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {createPausedLearnerReader} from '../src/reading-listening67/classroom-cta-discovery.js';
@@ -31,6 +32,11 @@ function simulate([name,code,route,page],options={}){
   const item={id:'801',courseId:'601',workType:'ASSIGNMENT',state:'PUBLISHED',updateTime:sourceVersion,
     materials:[{driveFile:{shareMode:'STUDENT_COPY',driveFile:{id:template}}}]};
   const get=async(path,query)=>{
+    if(path==='courses/601/students/301'){
+      assert.deepEqual(query,{fields:'profile(emailAddress)'});
+      return {profile:{emailAddress:'student@test.invalid'}};
+    }
+    if(path==='courses/601/courseWork/801/studentSubmissions/201')return options.submission;
     if(path==='courses')return {courses:[{id:'601',name:classroom,courseState:'ACTIVE'}]};
     if(path.endsWith('/studentSubmissions'))return {studentSubmissions:[{id:'201',courseId:'601',
       courseWorkId:'801',userId:'301',state:options.submitted?'TURNED_IN':'CREATED',
@@ -38,7 +44,10 @@ function simulate([name,code,route,page],options={}){
     if(path.endsWith('/801'))return item;
     return {courseWork:query.courseWorkStates==='DRAFT'?[]:[item]};
   };
-  const reader=index=>({async read(id){
+  const reader=index=>({
+    async file(id){assert.equal(id,doc);return {owners:options.owners};},
+    async learnerCanRead(id,email){assert.equal(id,doc);assert.equal(email,'student@test.invalid');return options.readable;},
+    async read(id){
     if(id===doc){
       reads.push(index);
       if(options.errors?.[index])fail(options.errors[index]);
@@ -70,6 +79,10 @@ function simulate([name,code,route,page],options={}){
     return {ok:true,status:'eligible',documentId:doc,assignmentCode:code,version};
   };
   const resolveLegacyOwner=async input=>{
+    if(options.submission){
+      assert.deepEqual(input,{courseId:'601',googleUserId:'301',email:'student@test.invalid'});
+      if('erp' in options)return options.erp;
+    }
     owners.push(input);
     return {state:options.owner??'mapped',classCode:classroom,studentRef:'learner',classId:'90001'};
   };
@@ -215,4 +228,51 @@ test('Automatic Green Roofs skips a confirmed teacher before reading or register
     assert.equal(row.pausedCopies,0);
     assert.equal(row.attemptedCopies,0);
   }
+});
+
+test('Archived mixed homework is scoped to the inspected copy and cannot issue Reading',async t=>{
+  const code='67-reading-the-desolenator',setup=['reading_homework',code,'/the-desolenator',''];
+  const time='2026-10-07T01:50:27.870Z',email='student@test.invalid',teacher='teacher@test.invalid';
+  const lines=['WRITING - Phân tích đề bài','Writing Lesson 4','CHÈN ĐIỂM GIỮA TRONG SPEAKING',
+    'LISTENING - DICTATION','LISTENING SKILL-BUILDING EXERCISE'];
+  const original=crypto.hash;
+  let expected;
+  t.mock.method(crypto,'hash',(algo,key)=>algo==='sha256'&&key===expected?
+    '8a769a1d657150bc7e885335ba315c25209d41bf43f7817c1b4d0938c7f76562':original(algo,key));
+  async function run(opts={}){
+    const state=opts.state??'RETURNED',owner=state==='TURNED_IN'?teacher:email;
+    expected=JSON.stringify(['601','801',time,template,'201','301',doc,time,state,email,owner]);
+    const submission={id:'201',userId:'301',courseId:'601',courseWorkId:'801',updateTime:time,state,
+      assignmentSubmission:{attachments:[{driveFile:{id:doc}}]},...opts.change};
+    const {result,copy,calls}=await simulate(setup,{published:time,submission,submitted:state==='TURNED_IN',
+      owners:[{emailAddress:owner}],readable:true,...opts,edit(data){
+        data.tabs[0].documentTab.body.content=(opts.lines??lines).map(value=>({paragraph:{elements:[{
+          textRun:{content:value+'\n',textStyle:opts.href?{link:{url:opts.href}}:{}}
+        }]}}));
+      }})();
+    assert.equal(result.created,0);
+    assert.deepEqual(calls,['classroom-assignment']);
+    assert.equal(result.historicalHomework??0,opts.ok?1:0,JSON.stringify(copy));
+    assert.equal(result.status,opts.ok?'done':'partial');
+    if(opts.ok)assert.equal(copy.reason,'CTA_HOMEWORK_HISTORICAL_LAYOUT');
+    if(!opts.ok)assert.equal(copy.errorCode,opts.owner==='review'||'erp' in opts?
+      'CLASSROOM_HOMEWORK_REQUIRES_ERP_REVIEW':'DOC_CODE_MISMATCH');
+  }
+  for(const state of ['TURNED_IN','RETURNED','CREATED'])await run({state,ok:true});
+  await run({state:'CREATED',owner:'review'});
+  const erp={state:'mapped',classCode:classroom,studentRef:'learner',classId:'90001'};
+  for(const patch of [{classCode:'other'},{studentRef:''},{classId:''}])await run({erp:{...erp,...patch}});
+  await run({erp:null});
+  await run({change:{assignmentSubmission:{attachments:[{link:{}}]}}});
+  await run({lines:[...lines,'read','ing'],ok:true});
+  await run({state:'TURNED_IN',readable:false});
+  await run({owners:[{emailAddress:teacher}]});
+  await run({owners:[{emailAddress:email},{emailAddress:teacher}]});
+  for(const key of ['id','userId','courseId','courseWorkId','updateTime','state'])await run({change:{[key]:'other'}});
+  for(const attachments of [[{driveFile:{id:'other'}}],[{driveFile:{id:doc}},{link:{}}]])
+    await run({change:{assignmentSubmission:{attachments}}});
+  for(const line of lines)await run({lines:lines.filter(x=>x!==line)});
+  for(const line of ['67-reading-03','READING','The Desolenator','TÌNH TRẠNG NỘP BÀI READING'])
+    await run({lines:[...lines,line]});
+  await run({href:root+'reading-skills67/the-desolenator/'});
 });

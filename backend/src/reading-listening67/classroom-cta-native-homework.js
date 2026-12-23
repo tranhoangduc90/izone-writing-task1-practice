@@ -26,9 +26,48 @@ function matchesArchivedSubmission(event,copy,owner){
     owner?.state==='mapped' && owner.classCode===event.class_name && owner.classId && owner.studentRef);
 }
 
+// Pin the inspected snapshots, including the submission version and both identities.
+const desolenator='67-reading-the-desolenator';
+const mixedSnapshots=new Set(`8a769a1d657150bc7e885335ba315c25209d41bf43f7817c1b4d0938c7f76562
+39e7d72615b5aa06efa3880210c9852ea290fe46e20e92f20a7decbdf939a7fc
+e41847863b0483da4edb0fe9e2eb237c3b635a84432d0c66972accf8e26213f3
+1afe4aba87fb6ec5051dd05e171d1a5d21bcf9dab059411d2ce87b925ef072f3
+7639975f0b29d33143d46d712438541887d638545105d90773c0d908389dfb1c
+aaf2877155c04a5de9b7b1671be7faa2b90127a78f902b8b1855f983e74c5ced
+08b573c693c5322bf6d39b80d0c08470d8b6d27e535aef9100a6fd7fd2902c5b
+1dda71a8fdd58a4e48eeb1fdcbb117b59b91fb6367578698999b7b57018e4879
+1210440ae123fc5896ccdb7b8af7624408836dc3e11f98eb4199753100b6e90f
+cda136b05faf23f544b5bb65a21409febde7b8709f4052704c99cdef61fd250e
+fa46e5fff1f454040aedd7fb159fbe8de5bc4774bc43036bfe3cc205a2a0e989
+c2c9327bb8ae2da1e2d4780db9903b296969233726c32d68dd77f6796f0402ed
+ee8c2736bd68abfe1f85d573873566c74857fa6aa238cdf2786b893613311f69
+b1e6b35693805831341b9ebfc6637f99099a5acec9a5d58db32086257605e4df
+f466f73f9ce68b17b122b36a0dcb23a801b07528e30483dd92f8c780a6a44635`.split('\n'));
+
+async function checkMixedSnapshot(event,version,template,readClassroom,readFile,learnerCanRead,resolveOwner){
+  const {classroom_course_id:courseId,coursework_id:work,submission_id:id,student_id:googleUserId}=event;
+  const base='courses/'+courseId;
+  const copy=await readClassroom(base+'/courseWork/'+work+'/studentSubmissions/'+id);
+  const files=copy.assignmentSubmission.attachments;
+  requireReceipt(copy.courseId===courseId&&copy.courseWorkId===work&&copy.id===id&&copy.userId===googleUserId&&
+    files.length===1&&files[0].driveFile?.id===event.doc_id,'DOC_CODE_MISMATCH');
+  const student=await readClassroom(base+'/students/'+googleUserId,{fields:'profile(emailAddress)'});
+  const email=student.profile.emailAddress.toLowerCase();
+  const {owners}=await readFile();
+  requireReceipt(owners.length===1,'DOC_CODE_MISMATCH');
+  const key=JSON.stringify([courseId,work,version,template,id,googleUserId,event.doc_id,
+    copy.updateTime,copy.state,email,owners[0].emailAddress.toLowerCase()]);
+  requireReceipt(mixedSnapshots.has(crypto.hash('sha256',key)),'DOC_CODE_MISMATCH');
+  if(copy.state==='TURNED_IN')requireReceipt(await learnerCanRead(email)===true,'DOC_CODE_MISMATCH');
+  const owner=await resolveOwner({courseId,googleUserId,email});
+  requireReceipt(owner?.state==='mapped'&&owner.classCode===event.class_name&&owner.studentRef&&owner.classId,
+    'CLASSROOM_HOMEWORK_REQUIRES_ERP_REVIEW');
+}
+
 // Only these original Classroom snapshots were compared with the old layouts.
 // A newer assignment, even for the same lesson, must pass normal verification.
 const priorHomeworkVersions=new Map([
+  [desolenator,'2026-10-07T01:50:27.870Z'],
   [athletesCode,'2026-10-09T03:11:24.752Z'],
   ['67-listening-natural-dyes','2026-10-18T06:18:20.556Z'],
   ['67-listening-horton-castle','2026-10-10T11:24:32.542Z'],
@@ -59,6 +98,12 @@ function historicalHomework(document,code,sourceVersion){
   if(lines.some(s=>/NHẤN VÀO ĐÂY ĐỂ LUYỆN TẬP (READING|LISTENING)/iu.test(s)))return false;
   const related=[...links].filter(url=>/reading-skills67\/|listening-homework\/|67-(reading|listening)-/i.test(url));
   if(!legacyReading&&related.length)return false;
+  if(code===desolenator){
+    const text=lines.join('\n').toLowerCase();
+    return !text.includes('reading')&&!text.includes('desolenator')&&
+      ['WRITING - Phân tích đề bài','Writing Lesson 4','CHÈN ĐIỂM GIỮA TRONG SPEAKING',
+        'LISTENING - DICTATION','LISTENING SKILL-BUILDING EXERCISE'].every(label=>text.includes(label.toLowerCase()));
+  }
   if(code==='67-listening-natural-dyes')return lines.includes('LISTENING - DICTATION')&&
     lines.includes('LISTENING SKILL-BUILDING EXERCISE')&&lines.includes('TUTOR: So what natural dyes did you look at?');
   if(code==='67-listening-horton-castle')return lines.includes('Reading')&&
@@ -189,7 +234,7 @@ export function createNativeHomeworkCtaAdapter({name, request, settings, resolve
     },
     // A historical assignment can already point at a legacy binding, Classroom or
     // a confirmation card. Choose from the actual button, never from a failed write.
-    async inspectIssuedCopy(event,code,assignment,{readDocument,beforeRollout,sourceVersion,templateDocumentId,readClassroom}) {
+    async inspectIssuedCopy(event,code,assignment,{readDocument,beforeRollout,sourceVersion,templateDocumentId,readClassroom,readFile,learnerCanRead}) {
       const document=await readDocument();
       requireReceipt(document?.documentId===event.doc_id&&document.revisionId,'CTA_DOC_IDENTITY_MISMATCH');
       const label=reading?'NHẤN VÀO ĐÂY ĐỂ LUYỆN TẬP READING':listeningLabel;
@@ -200,6 +245,8 @@ export function createNativeHomeworkCtaAdapter({name, request, settings, resolve
           !(Date.parse(sourceVersion)<Date.parse(writeNotBefore))||assignment.code!==code||
           assignment.courseId!==event.classroom_course_id||assignment.courseWorkId!==event.coursework_id||
           assignment.created!==false||!historicalHomework(document,code,sourceVersion))throw error;
+        if(code===desolenator)await checkMixedSnapshot(event,sourceVersion,templateDocumentId,
+          readClassroom,readFile,learnerCanRead,resolveLegacyOwner);
         if(code===athletesCode){
           const {classroom_course_id:course,coursework_id:work,class_name:group,submission_id:id}=event;
           const issue=JSON.stringify([course,work,group,templateDocumentId,sourceVersion]);

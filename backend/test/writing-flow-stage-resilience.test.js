@@ -259,3 +259,36 @@ for (const [state,status,active,empty,review] of [
     if(review)assert.deepEqual(writes.find(([q])=>q.includes('handoff'))[1],[pairId,'main',sha256(attemptId)]);
   });
 }
+
+test('Only live pairs advance and only actual timeout records enter review',async()=>{
+  for(const state of ['running','pending','needs_review']){
+    for(const status of ['sent','unknown','failed']){
+      for(const active of [true,false]){
+        for(const reason of ['both','stage','attempt','neither']){
+          const writes=[];
+          const client={async query(sql){
+            const row=v=>({rowCount:1,rows:[v]});
+            if(sql.includes('SELECT pair_id, submission_revision'))return row(pairRow());
+            if(sql.includes('SELECT status,cycle_no,selected_attempt_no'))return row({
+              status:state,cycle_no:2,attempt_count:1,lease_active:active,
+              error_code:['both','stage'].includes(reason)?'STAGE_TIMEOUT':'OTHER'});
+            if(sql.includes('SELECT attempt_id,cycle_no,attempt_no,status'))return row({
+              status,cycle_no:2,attempt_no:1,empty_result:true,
+              error_code:['both','attempt'].includes(reason)?'STAGE_TIMEOUT':'OTHER'});
+            if(/UPDATE writing_flow|INSERT INTO writing_flow/u.test(sql))writes.push(sql);
+            return row({handoff_id:handoffId});
+          },release(){}};
+          const outcome=await stageWith(client).complete({pairId,revision,stageKey:'main',
+            attemptId,result:{synthetic:true},nextStage:'critic'});
+          const running=state==='running'&&status==='sent';
+          const review=running?!active:state==='pending'&&status==='unknown'&&reason==='both';
+          const keep=state==='needs_review'&&status==='unknown'&&['both','attempt'].includes(reason);
+          assert.equal(outcome.status,running&&active?'succeeded':'late');
+          assert.equal(writes.some(q=>q.includes('INSERT INTO writing_flow.manual_review')),review);
+          assert.equal(writes.some(q=>q.includes('INSERT INTO writing_flow.handoff')),running&&active);
+          if(!running&&!review)assert.equal(writes.length,keep?1:0);
+        }
+      }
+    }
+  }
+});

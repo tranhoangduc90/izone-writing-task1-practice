@@ -85,6 +85,8 @@ test('reading validates each role, both trimmed formats and the last timestamp',
     }
     b[0].create_time=10;
     await assert.rejects(read(a,b),invalid);
+    const missingEarlier = a.map(m=>m.id==='2'?{...m,create_time:undefined}:m);
+    await assert.rejects(read(missingEarlier,b),invalid);
     for (const time of [undefined,0]) {
       const untimed = a.map(m=>({...m,create_time:time}));
       assert.equal((await read(untimed,b)).messages.length,6);

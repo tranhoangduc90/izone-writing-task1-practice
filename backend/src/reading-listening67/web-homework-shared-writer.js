@@ -1,3 +1,4 @@
+import {googleRetryAfterAt} from './google-retry-after.js';
 import { executeDocsWrite } from '../google-docs-write/execute.js';
 import { WebGradingError } from './web-grader.js';
 import { guardReading67HomeworkDocs } from './web-homework-code-guard.js';
@@ -23,10 +24,19 @@ export function createHomeworkSharedStatusWriter({db,product,accounts,withDocume
    if((job.kind!=='status'&&!classroomCta)||binding.document_id!==documentId||binding.tab_id!==tabId)
     throw new WebGradingError('DOC_IDENTITY_MISMATCH',409);
   }
-  const traced=capture?Object.fromEntries(Object.entries(guarded).map(([role,account])=>[role,{...account,
-   read(...args){capture.read();return account.read(...args);},
-   async write(id,plan,count){capture.write(plan);const response=await account.write(id,plan,count);capture.emit('write_received');return response;},
-  }])):guarded;
+  // Reconciliation keeps the lease record. Carry any server delay across the readback.
+  let retryAt=0;
+  async function track(call){
+   try{return await call();}
+   catch(error){
+    retryAt=Math.max(retryAt,googleRetryAfterAt(error.retryAfter)??0);
+    throw error;
+   }
+  }
+  const traced=Object.fromEntries(Object.entries(guarded).map(([role,account])=>[role,{...account,
+   read(...args){capture?.read();return track(()=>account.read(...args));},
+   async write(id,plan,count){capture?.write(plan);const response=await track(()=>account.write(id,plan,count));capture?.emit('write_received');return response;},
+  }]));
   const result=await executeDocsWrite({product,eventId:job.id,resultVersion:job.sequence,binding:{documentId,tabId}},{
    accounts:traced,withDocumentLock,log,
    verifySource:assertTarget,
@@ -55,7 +65,11 @@ export function createHomeworkSharedStatusWriter({db,product,accounts,withDocume
    },
    recordVerified:()=>acknowledge(true),
   });
-  if(!result.readback)throw new WebGradingError('DOC_NEEDS_RECONCILIATION',503);
+  if(!result.readback){
+   const error=new WebGradingError('DOC_NEEDS_RECONCILIATION',503);
+   if(retryAt)error.retryAfter=new Date(retryAt).toISOString();
+   throw error;
+  }
   return result;
  };
 }

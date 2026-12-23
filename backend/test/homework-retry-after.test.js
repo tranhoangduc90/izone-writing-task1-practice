@@ -58,3 +58,50 @@ test('job preserves backoff, hard stops, missing and unrelated failures',async()
   assert.deepEqual(await run(owner,attempts),[status,code,delay]);
  }
 });
+
+import {createHomeworkSharedStatusWriter} from '../src/reading-listening67/web-homework-shared-writer.js';
+import {createReading67GoogleDocs} from '../src/reading-listening67/web-homework-docs.js';
+
+test('Docs read and write keep the server delay, no local retry',async()=>{
+ const methods=[];
+ const docs=createReading67GoogleDocs({getAccessToken:async()=>'test'},{fetcher:async(_url,options)=>{
+  methods.push(options.method);
+  return new Response(null,{status:429,headers:{'Retry-After':'120'}});
+ }});
+ const expected={code:'DOC_HTTP_429',retryAfter:'120'};
+ await assert.rejects(docs.read('doc'),expected);
+ await assert.rejects(docs.write('doc',{revisionId:'revision',requests:[]}),expected);
+ assert.deepEqual(methods,['GET','POST']);
+});
+test('lost response and throttled readback preserve longest wait and never write twice',async()=>{
+ let attempt=null,writes=0,reads=0,verified=0;
+ const db={query:async(sql,args)=>{
+  if(sql.startsWith('SELECT'))return {rows:[{shared_docs_attempt:attempt}]};
+  assert.match(sql,/shared_docs_attempt=\$3/);
+  attempt=JSON.parse(args[2]);
+  return {rows:[{id:'job'}]};
+ }};
+ const account={role:'primary',ensureIdentity:async()=>{},read:async()=>{
+  reads++;
+  if(reads===2||reads===3)throw Object.assign(new Error(),{code:'DOC_HTTP_429',retryAfter:'120'});
+  return {documentId:'doc',revisionId:'rev',done:reads===4};
+ },write:async()=>{
+  writes++;throw Object.assign(new Error(),{uncertain:true,code:'DOC_HTTP_503',retryAfter:'240'});
+ }};
+ const writer=createHomeworkSharedStatusWriter({db,product:'reading-homework',accounts:{primary:account},withDocumentLock:async(_,fn)=>fn()});
+ const run=()=>writer({job:{id:'job',sequence:1,kind:'status',leaseId:'lease'},target:{documentId:'doc',tabId:'tab'},
+  binding:{document_id:'doc',tab_id:'tab'},planWrite:doc=>({verified:doc.done,revisionId:'rev',requests:[{insertText:{location:{tabId:'tab'},text:'ok'}}]}),
+  acknowledge:async()=>{verified++;}});
+ for(const seconds of [240,120]){
+  const start=Date.now();
+  await assert.rejects(run(),error=>{
+   assert.equal(error.code,'DOC_NEEDS_RECONCILIATION');
+   const until=Date.parse(error.retryAfter);
+   assert.ok(until>=start+seconds*1000&&until<=Date.now()+seconds*1000);
+   return true;
+  });
+  assert.equal(writes,1);assert.equal(verified,0);assert.equal(attempt.accountRole,'primary');
+ }
+ await run();
+ assert.deepEqual([writes,reads,verified],[1,4,1]);
+});

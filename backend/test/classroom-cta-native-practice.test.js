@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
@@ -875,4 +876,63 @@ test('Historical submitted Listening snapshot requires teacher custody, learner 
   assert.equal(out.created,0);
   assert.equal(out.eligible??0,0);
   assert.ok(events.some(e=>e.reason==='CTA_PRACTICE_HISTORICAL_LAYOUT'));
+});
+
+
+test('Archived Listening copies are pinned and only classified during submitted inventory',async t=>{
+  const ownerId='10111111111111',ownerEmail='teacher@example.test',course='courses/'+courseId;
+  const event={doc_id:docId,classroom_course_id:courseId,coursework_id:courseWorkId,submission_id:submissionId,student_id:googleUserId};
+  const receipt={observedSourceVersion:sourceVersion,classroomReleaseAt:release,templateDocumentId:templateId};
+  const url='https://youpass.vn/practice/listening/7434?passage=37';
+  const headings=['LISTENING - DICTATION','LISTENING SKILL-BUILDING EXERCISE'];
+  const first='67-practice-listening_c21_t1_full_test',second='67-practice-listening_c21_t2_full_test';
+  const original=crypto.hash;
+  let expected;
+  t.mock.method(crypto,'hash',(algo,key)=>algo==='sha256'&&key===expected?
+    '05b04941e64b583244a19e57561ce679f282938d06818e3232cea2d34e7ec20c':original(algo,key));
+  for(const code of [first,second]){
+    const f=fixture(),old=doc(docId,{});
+    f.state.docs.set(templateId,doc(templateId,{listening_practice:code}));
+    f.state.docs.set(docId,old);
+    f.state.copy.state='TURNED_IN';f.state.fileOwner=ownerEmail;
+    let readable=true,teacher=ownerEmail,authority='mapped',writes=0;
+    const get=async(path,q)=>{
+      if(path===course)return {id:courseId,courseState:'ACTIVE',ownerId};
+      if(path===course+'/teachers/me')return {courseId,userId:ownerId};
+      if(path===course+'/teachers/'+ownerId)return {courseId,userId:ownerId,profile:{id:ownerId,emailAddress:teacher}};
+      return f.get(path,q);
+    };
+    const adapter=createPracticeCtaInventoryAdapter({name:'listening_practice',allowSubmittedReopen:true,
+      docs:{...f.docs,learnerCanRead:async()=>readable},submittedOwnerEmails:[ownerEmail],
+      writeNotBefore:'2026-12-05T12:01:00.001Z',authorizeSource:async()=>({state:authority}),
+      request:async()=>{writes++;throw Error('unexpected request');}});
+    const inspect=(beforeRollout=true)=>adapter.inspectCopy(event,code,receipt,{readClassroom:get,beforeRollout});
+    const reject=()=>assert.rejects(inspect(),/OWNER/);
+    const set=(lines,link=url)=>{old.tabs[0].documentTab.body.content=lines.map(content=>({paragraph:{elements:[
+      {textRun:{content:content+'\n',textStyle:content===url?{link:{url:link}}:{}}}
+    ]}}));};
+    const valid=code===first?['Listening',url]:headings;
+    set(valid);
+    f.state.copy.updateTime=sourceVersion;
+    const tuple=[code,courseId,courseWorkId,sourceVersion,templateId,submissionId,googleUserId,docId,sourceVersion];
+    expected=JSON.stringify(tuple);
+    assert.deepEqual(await inspect(),{documentId:docId,status:'historical',assignmentCode:code});
+    await assert.rejects(inspect(false),/OWNER/);
+    for(let i=0;i<tuple.length;i++){
+      expected=JSON.stringify(tuple.map((x,j)=>i===j?'unexpected':x));await reject();
+    }
+    expected=JSON.stringify(tuple);
+    const files=f.state.copy.assignmentSubmission.attachments;
+    files.push({link:{url}});await reject();files.pop();
+    for(const lines of [valid.slice(1),valid.slice(0,1),code===first?headings:['Listening',url],
+      [...valid,'67-practice-listening_unknown']]){set(lines);await reject();}
+    if(code===first){set(valid,url+'0');await reject();}
+    set(valid);readable=false;await assert.rejects(inspect(),/ACCESS/);readable=true;
+    teacher='other@example.test';await assert.rejects(inspect(),/UNVERIFIED/);teacher=ownerEmail;
+    authority='unmapped';await assert.rejects(inspect(),/ERP_REVIEW/);authority='mapped';
+    f.state.copy.state='RETURNED';await reject();f.state.copy.state='TURNED_IN';
+    f.state.fileOwner=person.profile.emailAddress;
+    await assert.rejects(inspect(),/CODE_MISMATCH/);
+    assert.equal(writes,0);
+  }
 });

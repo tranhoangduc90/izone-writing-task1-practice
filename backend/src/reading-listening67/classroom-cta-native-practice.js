@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import {isConfirmationUrl} from './classroom-cta-confirmation.js';
 import { locateReading67Homework,planReading67HomeworkWrite } from './web-homework-docs.js';
 import { practiceBoundaryDigest,practiceSourceHash } from './classroom-practice-boundary.js';
@@ -42,19 +43,45 @@ function *markers(tabs,pattern,links) {
   }
 }
 
+// Only these nine original submissions were checked against the two older layouts.
+// Pin the entire source tuple without publishing learner, work or document IDs.
+const archivedListening=new Set(`05b04941e64b583244a19e57561ce679f282938d06818e3232cea2d34e7ec20c
+18943ef3452b316794820f558615294d2f400546bb0dd92c0d0685030354b139
+3121bacc1e139a1744ab88bd924052e80ab89bd92a8ccb3a3fcc90624ec1c626
+fd3e8ec49039e1e135cee16e7204f2f37cacc6f9cfef9fdc97a7702cbd16af18
+4eda0315715dbc74c51705a44e16cbae810f74b294e5e5e0fa796b49343468e3
+b99267acdbe6f95a330dd57d04456b10a283825c9c17c12eae78ac24bf94ff72
+f3dd6409a125b1426bd50faa248c3c57a7b74e458f4378cff36a0ecb7a337859
+57b09f8735fb21fba8ab645c2dcc18fb6c47efe706c785ff8968cf079ea59443
+1796272a5badb39ab56a444ae53bc7c7b344da097b04c11df05212f740717b97`.split('\n'));
+
+function archivedCopy(code,event,work,templateId,submission){
+  return submission.assignmentSubmission.attachments.length===1 && archivedListening.has(crypto.hash('sha256',JSON.stringify([
+    code,event.classroom_course_id,event.coursework_id,work.updateTime,templateId,
+    event.submission_id,event.student_id,event.doc_id,submission.updateTime
+  ])));
+}
+
 // Classroom copies are snapshots. A later edit to the shared template does
 // not retroactively assign a native practice exercise to an older copy.
-function inspectSubmittedHistory({historicalInspection, code, courseId, submittedEnabled, attachments, readback, submittedEntry, forWrite}) {
-  return historicalInspection && code === '67-practice-listening_c20_t3_p4_inclusive_design' &&
+function inspectSubmittedHistory({historicalInspection, event, submission, work, verifiedTemplateDocumentId, code, courseId, submittedEnabled, attachments, readback, submittedEntry, forWrite}) {
+  return historicalInspection &&
+    (code === '67-practice-listening_c20_t3_p4_inclusive_design' || archivedCopy(code,event,work,verifiedTemplateDocumentId,submission)) &&
     submittedEnabled(courseId) && attachments.length === 1 && !readback && !submittedEntry && !forWrite;
 }
 
-function historicalPracticeLayout(document,code){
+function historicalPracticeLayout(document,code,submitted=false){
   const links=new Set();
   const lines=new Set([...markers(document.tabs,/.*/,links)].map(row=>row.code));
   for(const line of lines)
     if(/67-practice-|NHẤN VÀO ĐÂY ĐỂ LUYỆN TẬP (READING|LISTENING)|TÌNH TRẠNG NỘP BÀI (READING|THỰC CHIẾN)/iu.test(line))return false;
   for(const url of links)if(/67-practice-|\/(reading|listening)-practice\//i.test(url))return false;
+  if(submitted&&code==='67-practice-listening_c21_t1_full_test'){
+    const url='https://youpass.vn/practice/listening/7434?passage=37';
+    return lines.has('Listening')&&lines.has(url)&&links.has(url);
+  }
+  if(submitted&&code==='67-practice-listening_c21_t2_full_test')
+    return lines.has('LISTENING - DICTATION')&&lines.has('LISTENING SKILL-BUILDING EXERCISE');
   if(code==='67-practice-listening_c20_t3_p4_inclusive_design')
     return lines.has('LISTENING SKILL-BUILDING EXERCISE')&&lines.has('LISTENING');
   return (code==='67-practice-reading_c21_t1_full_test'||code==='67-practice-listening_c19_t4_p4_tree_planting')&&
@@ -200,7 +227,7 @@ export function createPracticeCtaInventoryAdapter({name,request,docs,fallbackDoc
       const transferred=owner!==email;
       // A historical inspection grants neither a personal link nor write access.
       const historicalTransfer=transferred && inspectSubmittedHistory({
-        historicalInspection, code, courseId, submittedEnabled, attachments, readback, submittedEntry, forWrite
+        historicalInspection, event, submission, work, verifiedTemplateDocumentId, code, courseId, submittedEnabled, attachments, readback, submittedEntry, forWrite
       });
       if(transferred){
         // A transferred file is never writable here. An inventory read must prove
@@ -219,7 +246,7 @@ export function createPracticeCtaInventoryAdapter({name,request,docs,fallbackDoc
       const document=await reader.read(documentId);
       const target=locate(document,contract,code);
       if(historicalTransfer){
-        if(target||document?.documentId!==documentId||!historicalPracticeLayout(document,code))
+        if(target||document?.documentId!==documentId||!historicalPracticeLayout(document,code,true))
           fail('CTA_PRACTICE_COPY_OWNER_CHANGED');
         return {document,target:null,historicalTransfer:true};
       }

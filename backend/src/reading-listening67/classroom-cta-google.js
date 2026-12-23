@@ -28,12 +28,8 @@ function requireReadScopes(grantScope, purpose) {
   throw Object.assign(Error(code), { code });
 }
 
-export function googleRetryAfterAt(value, now = Date.now()) {
-  if (typeof value !== 'string' || !value.trim()) return undefined;
-  const header = value.trim();
-  const time = /^\d+$/.test(header) ? now + Number(header) * 1000 : Date.parse(header);
-  return Number.isFinite(new Date(time).getTime()) && time > now ? time : undefined;
-}
+import { googleRetryAfterAt } from './google-retry-after.js';
+export { googleRetryAfterAt };
 
 function googleHttpError(code, response) {
   return Object.assign(Error(code), { code, status: response.status,

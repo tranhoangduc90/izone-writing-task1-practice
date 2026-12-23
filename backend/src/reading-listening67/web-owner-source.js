@@ -3,6 +3,7 @@
  * Dùng cùng điều kiện cho chọn tên, mở phiên và tra Google ID của sự kiện CTA.
  * Nguồn lỗi/cũ dừng kiểm; chỉ 403 được hiểu là hồ sơ chưa đủ điều kiện.
  */
+import {withRetryAfter} from './google-retry-after.js';
 import {z} from 'zod';
 import {sha256,WebGradingError} from './web-grader.js';
 const schema=z.object({apiVersion:z.literal(1),classId:z.string(),studentRef:z.uuid(),courseId:z.string().min(1),googleUserId:z.string().min(1),capturedAt:z.iso.datetime(),sourceRevision:z.string().regex(/^[a-f0-9]{64}$/)}).strict();
@@ -18,7 +19,7 @@ export function createReading67OwnerSource({context,allowedClassIds,url,key,fetc
   let response;
   try{response=await fetcher(url.replace(/\/$/,'')+'/v1/owner?'+new URLSearchParams({classId:String(classId),studentRef}),{headers:{'x-reading-owner-key':key},signal:AbortSignal.timeout(5000)});}catch{fail('OWNER_SOURCE_UNAVAILABLE',503);}
   if(response.status===403)return null;
-  if(!response.ok)fail('OWNER_SOURCE_UNAVAILABLE',503);
+  if(!response.ok)throw withRetryAfter(new WebGradingError('OWNER_SOURCE_UNAVAILABLE',503),response);
   let raw;try{raw=await response.json();}catch{fail('OWNER_SOURCE_INVALID',503);}
   const parsed=schema.safeParse(raw);if(!parsed.success)fail('OWNER_SOURCE_INVALID',503);
   const {capturedAt,sourceRevision,...value}=parsed.data,age=clock()-Date.parse(capturedAt);

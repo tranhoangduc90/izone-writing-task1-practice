@@ -63,3 +63,37 @@ test('reading retains SOS context and accepts old handovers, writing keeps its o
   assert.equal((await read(reading,writing)).messages.length,6);
   await assert.rejects(read(writing,reading));
 });
+
+test('rejects invalid lists before reading any source', async () => {
+  for (const api of [writing,reading]) for (const urls of [[],['a','a'],['a','b','c','d']]) {
+    let calls=0;
+    await assert.rejects(api.readChain(urls,async()=>{calls++;},'lesson'),{code:'SHARE_CONTINUATION_INVALID'});
+    assert.equal(calls,0);
+  }
+});
+
+test('reading validates each role, both trimmed formats and the last timestamp', async () => {
+  const read = (a,b) => reading.readChain(['a','b'],async key=>({messages:key==='a'?a:b}),'lesson');
+  const invalid = {code:'SHARE_CONTINUATION_INVALID'};
+  for (const api of [reading,writing]) {
+    const a = first.map(m=>({...m,text:m.text+'  ',create_time:m.id==='4'?20:5}));
+    const b = next(api,a);
+    b[0].text='  '+b[0].text.trim()+'\r\n';
+    for (const time of [undefined,0,20,21]) {
+      b[0].create_time=time;
+      assert.equal((await read(a,b)).messages.length,6);
+    }
+    b[0].create_time=10;
+    await assert.rejects(read(a,b),invalid);
+    for (const time of [undefined,0]) {
+      const untimed = a.map(m=>({...m,create_time:time}));
+      assert.equal((await read(untimed,b)).messages.length,6);
+    }
+    b[0].create_time=20;
+    for (let i=0;i<4;i++) {
+      const swapped = b.map((m,j)=>j===i?{...m,role:m.role==='user'?'assistant':'user'}:m);
+      await assert.rejects(read(a,swapped),invalid);
+      await assert.rejects(read(a,b.slice(0,i)),invalid);
+    }
+  }
+});

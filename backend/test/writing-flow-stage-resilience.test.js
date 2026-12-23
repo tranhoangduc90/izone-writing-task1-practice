@@ -202,3 +202,27 @@ test('biên nhận AI không còn giả đang gửi sau khi lượt xử lý đ�
   assert.match(handoffSource,
     /UPDATE writing_flow\.ai_call[\s\S]*error_code='STAGE_TIMEOUT'[\s\S]*status='sent'/u);
 });
+
+for (const status of ['unknown','sent']) {
+  test('A replaced '+status+' attempt cannot win in the same cycle',async()=>{
+    const queries=[];
+    const client={
+      async query(sql){
+        queries.push(sql);
+        const result=row=>({rowCount:1,rows:[row]});
+        if(sql.includes('SELECT pair_id, submission_revision'))return result(pairRow());
+        if(sql.includes('SELECT status,cycle_no,selected_attempt_no'))return result({
+          status:'running',cycle_no:1,attempt_count:2,selected_attempt_no:null
+        });
+        if(sql.includes('SELECT attempt_id,cycle_no,attempt_no,status'))return result({
+          attempt_id:attemptId,cycle_no:1,attempt_no:1,status
+        });
+        return result({});
+      },release(){}
+    };
+    const outcome=await stageWith(client).complete({pairId,revision,stageKey:'main',attemptId,
+      result:{corrections:[{item:1}]},nextStage:'critic'});
+    assert.equal(outcome.status,'late');
+    assert.deepEqual(queries.filter(q=>/UPDATE writing_flow\.(stage_result|pair)|INSERT INTO writing_flow\.handoff/u.test(q)),[]);
+  });
+}

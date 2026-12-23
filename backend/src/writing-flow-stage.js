@@ -245,7 +245,7 @@ export function createWritingFlowStage({ pool, encryptionKey }) {
              AND attempt_no=$4 AND status='sent'`,
         [pairId, stageKey, stage.cycle_no, stage.attempt_count]);
         await client.query(`UPDATE writing_flow.ai_call AS c
-          SET status='failed',error_code='STAGE_TIMEOUT',finished_at=COALESCE(finished_at,now())
+          SET status='failed',error_code='STAGE_TIMEOUT',finished_at=COALESCE(c.finished_at,now())
           FROM writing_flow.stage_attempt AS a
           WHERE c.attempt_id=a.attempt_id AND c.status='sent'
             AND a.pair_id=$1 AND a.stage_key=$2 AND a.cycle_no=$3 AND a.attempt_no=$4`,
@@ -399,7 +399,7 @@ export function createWritingFlowStage({ pool, encryptionKey }) {
         throw new ApiError(409, 'PAIR_REVISION_CHANGED', 'Bài đã có phiên bản khác.');
       }
       const stageResult = await client.query(`
-        SELECT status,cycle_no,selected_attempt_no,input_sha256
+        SELECT status,cycle_no,selected_attempt_no,input_sha256,attempt_count
           FROM writing_flow.stage_result
          WHERE pair_id=$1 AND stage_key=$2 FOR UPDATE`, [pairId, stageKey]);
       const attemptResult = await client.query(`
@@ -417,10 +417,11 @@ export function createWritingFlowStage({ pool, encryptionKey }) {
         return { status: 'already_finished', pairId, stageKey };
       }
       if (pair.status === 'superseded' || stage.cycle_no !== attempt.cycle_no
-        || stage.status === 'succeeded' || pair.status === 'delivered') {
+        || stage.status === 'succeeded' || pair.status === 'delivered'
+        || stage.attempt_count !== attempt.attempt_no) {
         await client.query(`UPDATE writing_flow.stage_attempt
           SET status='late',result_sha256=$2,result_ciphertext=$3,finished_at=now()
-          WHERE attempt_id=$1`, [attemptId, resultSha, resultCiphertext]);
+          WHERE attempt_id=$1 AND status IN ('sent','unknown') AND result_ciphertext IS NULL`, [attemptId, resultSha, resultCiphertext]);
         return { status: 'late', pairId, stageKey };
       }
       if (stageKey === 'render') {
@@ -526,7 +527,8 @@ export function createWritingFlowStage({ pool, encryptionKey }) {
       const attempt = attemptResult.rows[0];
       if (attempt.status !== 'sent') return { status: 'already_recorded', pairId, stageKey };
       const stale = pair.status === 'superseded' || pair.status === 'delivered'
-        || stage.status === 'succeeded' || stage.cycle_no !== attempt.cycle_no;
+        || stage.status === 'succeeded' || stage.cycle_no !== attempt.cycle_no
+        || stage.attempt_count !== attempt.attempt_no;
       // Thông báo lỗi sống cùng attempt, mã hóa như bài chấm; không phụ thuộc log n8n.
       // Chỉ nhận metadata hẹp, giới hạn độ dài và bỏ credential khỏi thông báo.
       const message = String(failureEvidence.message || errorCode)

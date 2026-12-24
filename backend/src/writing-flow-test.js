@@ -26,8 +26,15 @@ export const TEST_TASK_DEFINITIONS = Object.freeze({
   }),
 });
 
+// PostgreSQL may return numeric text. Missing data must never become a zero.
+export function parseWritingScore(value) {
+  if (typeof value === 'number') return value;
+  if (typeof value === 'string' && value.trim()) return Number(value);
+  return NaN;
+}
+
 function band(value, field) {
-  const parsed = Number(value);
+  const parsed = parseWritingScore(value);
   if (!Number.isFinite(parsed) || parsed < 0 || parsed > 9
     || Math.round(parsed * 2) !== parsed * 2) {
     throw new ApiError(400, 'TEST_RESULT_BAND_INVALID', `${field} phải từ 0 đến 9 theo bước 0,5.`);
@@ -145,7 +152,7 @@ export async function storeWritingTestMainResult(client, {
   const task2 = group.rows.find(row => Number(row.task_number) === 2 && row.status === 'graded');
   const ready = topology === 'task_2_only' ? Boolean(task2) : Boolean(task1 && task2);
   const writingScore = ready
-    ? topology === 'task_2_only' ? Number(task2.task_score)
+    ? topology === 'task_2_only' ? band(task2.task_score, 'Task 2')
       : calculateTestWritingScore(task1.task_score, task2.task_score)
     : null;
   await client.query(`INSERT INTO writing_flow.test_final

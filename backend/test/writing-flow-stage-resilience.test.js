@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { createWritingFlowHandoff } from '../src/writing-flow-handoff.js';
 import test from 'node:test';
 import { createWritingFlowStage, stageRetryPolicy } from '../src/writing-flow-stage.js';
 import { seal, sha256 } from '../src/writing-flow-crypto.js';
@@ -60,7 +61,13 @@ function stageWith(client) {
   });
 }
 
-test('lease hết hạn đánh dấu lượt cũ chưa rõ rồi cấp lượt mới cho đúng bài', async () => {
+const expired='2026-09-17T07:00:00Z';
+for (const [state,count,expiry,expected] of [
+  ['running',1,expired,'started'], ['running',2,expired,'started'],
+  ['running',3,expired,'needs_review'], ['running',1,null,'needs_review'],
+  ['pending',1,null,'started']
+]) {
+test('Direct claim: '+[state,count,expiry].join('/'), async () => {
   const queries = [];
   const inputHash = 'a'.repeat(64);
   const client = {
@@ -82,11 +89,11 @@ test('lease hết hạn đánh dấu lượt cũ chưa rõ rồi cấp lượt m
         return { rowCount: 1, rows: [{
           pair_id: pairId,
           stage_key: 'main',
-          status: 'running',
+          status: state,
           cycle_no: 1,
-          attempt_count: 1,
+          attempt_count: count,
           input_sha256: inputHash,
-          lease_expires_at: '2026-09-17T07:00:00Z',
+          lease_expires_at: expiry,
         }] };
       }
       if (sql.includes('INSERT INTO writing_flow.stage_attempt')) {
@@ -108,16 +115,23 @@ test('lease hết hạn đánh dấu lượt cũ chưa rõ rồi cấp lượt m
     executionId: 'execution-new',
   });
 
-  assert.equal(result.status, 'started');
-  assert.equal(result.attemptNo, 2);
-  assert.ok(queries.some(({ sql, params }) =>
+  assert.equal(result.status,expected);
+  if(expected==='needs_review'){
+    assert.ok(queries.some(({sql})=>sql.includes('INSERT INTO writing_flow.manual_review')));
+    assert.ok(!queries.some(({sql})=>sql.includes('INSERT INTO writing_flow.stage_attempt')));
+    return;
+  }
+  assert.equal(result.attemptNo, count+1);
+  if(state==='running')assert.ok(queries.some(({ sql, params }) =>
     sql.includes("SET status='unknown', error_code='STAGE_TIMEOUT'")
-      && params[3] === 1));
+      && params[3] === count));
   assert.ok(queries.some(({ sql, params }) =>
     sql.includes("SET status='running', attempt_count=$3")
-      && params[2] === 2
+      && params[2] === count+1
       && params[3] === 'execution-new'));
 });
+
+}
 
 test('kết quả đến muộn được lưu ở lượt cũ nhưng không ghi đè bước đã thành công', async () => {
   const queries = [];
@@ -202,3 +216,121 @@ test('biên nhận AI không còn giả đang gửi sau khi lượt xử lý đ�
   assert.match(handoffSource,
     /UPDATE writing_flow\.ai_call[\s\S]*error_code='STAGE_TIMEOUT'[\s\S]*status='sent'/u);
 });
+
+for (const status of ['unknown','sent']) {
+  test('A replaced '+status+' attempt cannot win in the same cycle',async()=>{
+    const queries=[];
+    const client={
+      async query(sql){
+        queries.push(sql);
+        const result=row=>({rowCount:1,rows:[row]});
+        if(sql.includes('SELECT pair_id, submission_revision'))return result(pairRow());
+        if(sql.includes('SELECT status,cycle_no,selected_attempt_no'))return result({
+          status:'running',cycle_no:1,attempt_count:2,selected_attempt_no:null
+        });
+        if(sql.includes('SELECT attempt_id,cycle_no,attempt_no,status'))return result({
+          attempt_id:attemptId,cycle_no:1,attempt_no:1,status
+        });
+        return result({});
+      },release(){}
+    };
+    const outcome=await stageWith(client).complete({pairId,revision,stageKey:'main',attemptId,
+      result:{corrections:[{item:1}]},nextStage:'critic'});
+    assert.equal(outcome.status,'late');
+    assert.deepEqual(queries.filter(q=>/UPDATE writing_flow\.(stage_result|pair)|INSERT INTO writing_flow\.handoff/u.test(q)),[]);
+  });
+}
+
+for (const [state,status,active,empty,review] of [
+  ['running','sent',false,true,true], ['running','sent',null,true,true],
+  ['pending','unknown',null,true,true], ['needs_review','unknown',null,true,false],
+  ['pending','failed',null,false,false], ['pending','unknown',null,false,false],
+  ['needs_review','late',null,false,false]
+]) {
+  test('Late result: '+[state,status,active,empty].join('/'),async()=>{
+    const writes=[];
+    const client={
+      async query(sql,args){
+        const row=value=>({rowCount:1,rows:[value]});
+        if(sql.includes('SELECT pair_id, submission_revision'))return row(pairRow());
+        if(sql.includes('SELECT status,cycle_no,selected_attempt_no'))return row({
+          status:state,cycle_no:1,attempt_count:1,lease_active:active,error_code:'STAGE_TIMEOUT'
+        });
+        if(sql.includes('SELECT attempt_id,cycle_no,attempt_no,status'))return row({
+          attempt_id:attemptId,cycle_no:1,attempt_no:1,status,empty_result:empty,error_code:'STAGE_TIMEOUT'
+        });
+        if(/UPDATE writing_flow|INSERT INTO writing_flow/u.test(sql))writes.push([sql,args]);
+        return row({});
+      },release(){}
+    };
+    const outcome=await stageWith(client).complete({pairId,revision,stageKey:'main',attemptId,
+      result:{corrections:[{item:1}]},nextStage:'critic'});
+    assert.equal(outcome.status,'late');
+    assert.equal(writes.some(([q])=>q.includes('manual_review')),review);
+    assert.equal(writes.some(([q])=>q.includes('INSERT INTO writing_flow.handoff')),false);
+    assert.equal(writes.some(([q])=>q.includes('stage_attempt')),empty);
+    if(!empty)assert.equal(writes.length,0);
+    if(review)assert.deepEqual(writes.find(([q])=>q.includes('handoff'))[1],[pairId,'main',sha256(attemptId)]);
+  });
+}
+
+test('Only live pairs advance and only actual timeout records enter review',async()=>{
+  for(const state of ['running','pending','needs_review']){
+    for(const status of ['sent','unknown','failed']){
+      for(const active of [true,false]){
+        for(const reason of ['both','stage','attempt','neither']){
+          const writes=[];
+          const client={async query(sql){
+            const row=v=>({rowCount:1,rows:[v]});
+            if(sql.includes('SELECT pair_id, submission_revision'))return row(pairRow());
+            if(sql.includes('SELECT status,cycle_no,selected_attempt_no'))return row({
+              status:state,cycle_no:2,attempt_count:1,lease_active:active,
+              error_code:['both','stage'].includes(reason)?'STAGE_TIMEOUT':'OTHER'});
+            if(sql.includes('SELECT attempt_id,cycle_no,attempt_no,status'))return row({
+              status,cycle_no:2,attempt_no:1,empty_result:true,
+              error_code:['both','attempt'].includes(reason)?'STAGE_TIMEOUT':'OTHER'});
+            if(/UPDATE writing_flow|INSERT INTO writing_flow/u.test(sql))writes.push(sql);
+            return row({handoff_id:handoffId});
+          },release(){}};
+          const outcome=await stageWith(client).complete({pairId,revision,stageKey:'main',
+            attemptId,result:{synthetic:true},nextStage:'critic'});
+          const running=state==='running'&&status==='sent';
+          const review=running?!active:state==='pending'&&status==='unknown'&&reason==='both';
+          const keep=state==='needs_review'&&status==='unknown'&&['both','attempt'].includes(reason);
+          assert.equal(outcome.status,running&&active?'succeeded':'late');
+          assert.equal(writes.some(q=>q.includes('INSERT INTO writing_flow.manual_review')),review);
+          assert.equal(writes.some(q=>q.includes('INSERT INTO writing_flow.handoff')),running&&active);
+          if(!running&&!review)assert.equal(writes.length,keep?1:0);
+        }
+      }
+    }
+  }
+});
+
+for(const [expiry,count,expected] of [
+  [null,1,'needs_review'],[expired,1,'retry_requested'],
+  [expired,2,'retry_requested'],[expired,3,'needs_review']
+]){
+test('Recovery: '+[count,expiry].join('/'),async()=>{
+  const writes=[];
+  const client={async query(sql){
+    const row=value=>({rowCount:1,rows:[value]});
+    if(sql.includes('SELECT status FROM writing_flow.pair'))return row({status:'running'});
+    if(sql.includes('SELECT cycle_no,attempt_count,status'))return row({
+      status:'running',cycle_no:1,attempt_count:count,lease_expires_at:expiry});
+    if(sql.includes('RETURNING attempt_id'))return row({attempt_id:attemptId});
+    writes.push(sql);
+    return row({});
+  },release(){}};
+  const service=createWritingFlowHandoff({pool:{
+    connect:async()=>client,
+    async query(sql){
+      assert.match(sql,/s\.lease_expires_at IS NULL/u);
+      return {rows:[{pair_id:pairId,stage_key:'main'}]};
+    }
+  }});
+  assert.deepEqual(await service.recoverExpired(),[{pairId,stageKey:'main',status:expected}]);
+  assert.equal(writes.filter(q=>q.includes('INSERT INTO writing_flow.manual_review')).length,expected==='needs_review'?1:0);
+  assert.equal(writes.some(q=>q.includes('INSERT INTO writing_flow.handoff')),expected==='retry_requested');
+});
+}

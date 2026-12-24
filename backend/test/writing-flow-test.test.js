@@ -4,6 +4,7 @@ import {
   calculateTestTaskScore,
   calculateTestWritingScore,
   normalizeWritingTestResult,
+  storeWritingTestMainResult,
   storeWritingTestDelivery,
 } from '../src/writing-flow-test.js';
 
@@ -93,4 +94,52 @@ test('điểm AI khai báo sai bị chặn; backend dùng công thức đã duy�
 test('kết quả có thể nằm trong vỏ result của workflow con', () => {
   const normalized = normalizeWritingTestResult(2, { result: result(2) });
   assert.equal(normalized.taskScore, 6.5);
+});
+
+for (const task of [1, 2]) {
+  test('Task ' + task + ' keeps real zero distinct from missing criterion scores', () => {
+    for (const zero of [0, '0', ' 0.0 ']) {
+      const input = result(task, [zero, 0, 0, 0]);
+      input.taskScore = 0;
+      assert.equal(normalizeWritingTestResult(task, input).taskScore, 0);
+    }
+    for (const absent of [null, false, true, undefined, '', '  ', [], [0], {}, Infinity, NaN]) {
+      const input = result(task, [absent, 0, 0, 0]);
+      input.taskScore = 0;
+      const invalid = e => e.code === 'TEST_RESULT_BAND_INVALID';
+      assert.throws(() => normalizeWritingTestResult(task, input), invalid);
+      assert.throws(() => calculateTestWritingScore(0, absent), invalid);
+      assert.throws(() => calculateTestWritingScore(absent, 0), invalid);
+    }
+  });
+}
+
+test('Only half bands from zero to nine may reach the final result',async()=>{
+  for(const n of [0,0.5,8.5,9,'9.0',-0.5,9.5,6.25,0.1,null,'',false,'NaN']){
+    const valid=[0,0.5,8.5,9,'9.0'].includes(n);
+    const compute=()=>calculateTestWritingScore(n,n);
+    const invalid=e=>e.code==='TEST_RESULT_BAND_INVALID';
+    if(valid){
+      const score=compute();
+      assert.ok(score===Number(n)); // Same numeric score for -0 and 0.
+      assert.equal(JSON.stringify(score),JSON.stringify(Number(n)));
+    }
+    else assert.throws(compute,invalid);
+    let final;
+    const client={async query(sql,args){
+      if(sql.includes('SELECT group_row.test_group_id'))return {rowCount:1,rows:[
+        {topology:'task_2_only',task_number:2,status:'graded',task_score:n,test_group_id:'group'}]};
+      if(sql.includes('INSERT INTO writing_flow.test_final'))final=args;
+      return {rowCount:1,rows:[]};
+    }};
+    const write=storeWritingTestMainResult(client,{pairId:'pair',taskNumber:2,
+      result:result(2),encryptionKey:Buffer.alloc(32,9)});
+    if(valid){
+      assert.equal((await write).writingScore,Number(n));
+      assert.equal(final[3],Number(n));
+    }else{
+      await assert.rejects(write,invalid);
+      assert.equal(final,undefined);
+    }
+  }
 });

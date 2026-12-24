@@ -327,8 +327,12 @@ export function createService({store, roster, lesson9Snapshot, secret, practiceR
   }
   const edit = async (ref, token, change, saveRequestId, practiceAccess=false) => {
     const owner=authorize(ref,token);
+    // Saving, revising and Check all persist learner work. Reading expiry
+    // and the separate practice channel must keep their existing behavior.
+    const verifySave=practiceAccess?null:await lesson9SaveCheck(owner,ref,id=>store.read(id),api.roster,fail,lesson9Snapshot);
     const result = await store.edit(ref, s=>{
       forWriting(s,owner);
+      verifySave?.(s);
       if(s.lesson5IdeaSource)authorizeHomework(ref,token);
       if(s.lesson7IdeaSource)authorizeLesson7(ref,token);
       if(s.fashionIdeaSource)authorizeFashion(ref,token);
@@ -1139,9 +1143,7 @@ export function createService({store, roster, lesson9Snapshot, secret, practiceR
     },
     async save(ref,token,input) {
       if (!object(input) || !Number.isSafeInteger(input.baseVersion) || !id(input.requestId) || !object(input.responses)) fail('SAVE_INVALID');
-      const verifySave=await lesson9SaveCheck(authorize(ref,token),ref,id=>store.read(id),api.roster,fail,lesson9Snapshot);
       return edit(ref,token,s=>{
-        verifySave?.(s);
         const signature=hash(input);
         if(s.saves[input.requestId]) {if(s.saves[input.requestId]!==signature)fail('REQUEST_ID_CONFLICT',409);return publicSession(s);}
         if(s.version!==input.baseVersion)fail('VERSION_CONFLICT',409);

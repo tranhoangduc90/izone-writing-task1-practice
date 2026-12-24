@@ -131,12 +131,21 @@ for(const count of [2,1])test('Fashion bridge preserves the Handout draft and im
   const pending={baseVersion:handout.payload.session.version,responses:{idea1:'Updated in class'},requestId:randomUUID()};
   const attempt=()=>service.save(legacy.session.ref,handout.payload.token,pending);
   const before=await store.read(legacy.session.ref);
+  const protectedWrites=async expected=>{
+    const args=[legacy.session.ref,handout.payload.token];
+    const data={requestId:randomUUID(),baseVersion:pending.baseVersion};
+    await assert.rejects(service.check(...args,{...data,section:'topic'}),expected);
+    await assert.rejects(service.revise(...args,{...data,field:'idea1',value:'New version'}),expected);
+    assert.deepEqual(await store.read(legacy.session.ref),before);
+  };
   for(removed of ['lesson9','lesson8']){
     await assert.rejects(attempt(),{status:403,message:'LESSON9_ROSTER_REMOVED'});
+    await protectedWrites({status:403,message:'LESSON9_ROSTER_REMOVED'});
     assert.deepEqual(await store.read(legacy.session.ref),before);
   }
   removed=null;unavailable=true;
   await assert.rejects(attempt(),{status:503,message:'LESSON9_ROSTER_PENDING'});
+  await protectedWrites({status:503,message:'LESSON9_ROSTER_PENDING'});
   assert.deepEqual(await store.read(legacy.session.ref),before);
   unavailable=false;
   const save=await fetch('http://127.0.0.1:'+server.address().port+'/api/handout67/v1/sessions/'+legacy.session.ref+'/responses',{

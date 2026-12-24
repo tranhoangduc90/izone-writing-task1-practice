@@ -1,3 +1,4 @@
+import {lesson9SaveCheck} from './lesson9-save.mjs';
 import {sources,readChain,resumeText,revise} from './share-chain.mjs';
 import {LIVING_IDEAS,LIVING_OUTLINE,livingIdeas,livingStages} from './writing-practice02-share.mjs';
 import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
@@ -586,7 +587,7 @@ export function createService({store, roster, secret, practiceReader, clock=Date
   const api = {
     authorizeSession(ref,token) {authorize(ref,token);},
     lesson(activity='lesson5'){return publicLesson(lessonFor(activity));},
-    async roster(activity='lesson5') {const lesson=lessonFor(activity);return (await roster(activity,lesson.rosterScope)).filter(c=>!lesson.classes||lesson.classes.includes(c.classRef));},
+    async roster(activity='lesson5',onlyClassRef) {const lesson=lessonFor(activity);return (await roster(activity,lesson.rosterScope,onlyClassRef)).filter(c=>!lesson.classes||lesson.classes.includes(c.classRef));},
     async publicRoster(activity){
       const rows=await api.roster(activity);
       return activity==='lesson9'&&legacyFashionClasses?rows.filter(row=>legacyFashionClasses.includes(row.classRef)):rows;
@@ -1138,7 +1139,9 @@ export function createService({store, roster, secret, practiceReader, clock=Date
     },
     async save(ref,token,input) {
       if (!object(input) || !Number.isSafeInteger(input.baseVersion) || !id(input.requestId) || !object(input.responses)) fail('SAVE_INVALID');
+      const verifySave=await lesson9SaveCheck(authorize(ref,token),ref,id=>store.read(id),api.roster,fail);
       return edit(ref,token,s=>{
+        verifySave?.(s);
         const signature=hash(input);
         if(s.saves[input.requestId]) {if(s.saves[input.requestId]!==signature)fail('REQUEST_ID_CONFLICT',409);return publicSession(s);}
         if(s.version!==input.baseVersion)fail('VERSION_CONFLICT',409);

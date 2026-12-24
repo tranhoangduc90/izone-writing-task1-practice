@@ -32,3 +32,14 @@ test('confirmed removal differs from unverified roster and invalid session',asyn
   for(const key of Object.keys(valid))
     await assert.rejects(probe(null,{...valid,[key]:''}),{message:'WRITING_ENTRY_MISMATCH',status:403});
 });
+test('check the local course snapshot again under the row lock',async()=>{
+  let snapshot={classes:[room]};
+  const verify=await lesson9SaveCheck('writing9-ref','ref',async()=>valid,async()=>[room],fail,()=>snapshot);
+  assert.equal(verify(valid),undefined);
+  snapshot={classes:[{...room,students:[]}]};
+  assert.throws(()=>verify(valid),{message:'LESSON9_ROSTER_REMOVED',status:403});
+  for(snapshot of [null,{classes:[]},{classes:[room]}])
+    assert.throws(()=>verify(valid),{message:'LESSON9_ROSTER_PENDING',status:503});
+  snapshot=null;
+  await assert.rejects(lesson9SaveCheck('writing9-ref','ref',async()=>valid,async()=>[room],fail,()=>snapshot),{message:'LESSON9_ROSTER_PENDING',status:503});
+});

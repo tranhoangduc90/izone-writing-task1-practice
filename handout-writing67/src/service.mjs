@@ -164,7 +164,7 @@ export function lesson6Progress(session, sharePolicy) {
   return {ref:session.ref,version:session.version,accepted,bodies,relation,completed:relation==='passed'};
 }
 
-export function createService({store, roster, secret, practiceReader, clock=Date.now, leaseMs=300000, sessionMs=43200000, maxLeases=null, maxJobMs=1800000, retryDelays=[0,0,0], renderJob, lesson5HomeworkImport=false, lesson7HomeworkImport=false, lesson7CanOpen=false, fashionHomeworkImport=false, legacyFashionClasses=null, q51GuidedClasses=[], promptVersion='lesson5-rubric-v3',lessons={lesson5:{...LEGACY_LESSON5,promptVersion}}}) {
+export function createService({store, roster, lesson9Snapshot, secret, practiceReader, clock=Date.now, leaseMs=300000, sessionMs=43200000, maxLeases=null, maxJobMs=1800000, retryDelays=[0,0,0], renderJob, lesson5HomeworkImport=false, lesson7HomeworkImport=false, lesson7CanOpen=false, fashionHomeworkImport=false, legacyFashionClasses=null, q51GuidedClasses=[], promptVersion='lesson5-rubric-v3',lessons={lesson5:{...LEGACY_LESSON5,promptVersion}}}) {
   if (typeof secret!=='string' || secret.length<32 || leaseMs<=180000) fail('CONFIG_INVALID');
   if(maxLeases!==null&&(!Number.isSafeInteger(maxLeases)||maxLeases<1))fail('CONFIG_INVALID');
   if(!Number.isSafeInteger(maxJobMs)||maxJobMs<leaseMs*3||retryDelays.length!==3||retryDelays.some(v=>!Number.isSafeInteger(v)||v<0))fail('CONFIG_INVALID');
@@ -1139,7 +1139,7 @@ export function createService({store, roster, secret, practiceReader, clock=Date
     },
     async save(ref,token,input) {
       if (!object(input) || !Number.isSafeInteger(input.baseVersion) || !id(input.requestId) || !object(input.responses)) fail('SAVE_INVALID');
-      const verifySave=await lesson9SaveCheck(authorize(ref,token),ref,id=>store.read(id),api.roster,fail);
+      const verifySave=await lesson9SaveCheck(authorize(ref,token),ref,id=>store.read(id),api.roster,fail,lesson9Snapshot);
       return edit(ref,token,s=>{
         verifySave?.(s);
         const signature=hash(input);

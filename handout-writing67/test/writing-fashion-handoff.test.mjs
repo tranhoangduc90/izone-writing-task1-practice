@@ -15,8 +15,12 @@ for(const count of [2,1])test('Fashion bridge preserves the Handout draft and im
   const classRef='IC9998',studentRef='qa-owner',wrongStudent='qa-other';
   const activity=(number,extra)=>({activity:'lesson'+number,topic:FASHION_TOPIC,classes:[classRef],promptVersion:'test-fashion',workflowMode:'whole-chain-v1',...extra});
   const store=createStore(db);
+  let removed, unavailable;
   const service=createService({store,secret:'isolated-fashion-test'.repeat(3),fashionHomeworkImport:true,
-    roster:async()=>[{classRef,students:[{studentRef},{studentRef:wrongStudent}]}],
+    roster:async activity=>{
+      if(unavailable)throw Error('ROSTER_UNAVAILABLE');
+      return [{classRef,students:activity===removed?[{studentRef:wrongStudent}]:[{studentRef},{studentRef:wrongStudent}]}];
+    },
     lessons:{lesson8:activity(8,{outlineOnly:true,handoutMode:'two-bodies-v1',sharePolicy:FASHION_SHARE_POLICY}),lesson9:activity(9,{body:1})}});
   const writingEntryKey='fashion-bridge-test-key';
   const server=createApi({service,origins:['https://pages.example.test'],internalSecret:'qa-test',writingEntryKey});
@@ -124,9 +128,29 @@ for(const count of [2,1])test('Fashion bridge preserves the Handout draft and im
   const handout=await post(bridge+'open-handout',sourceScope);
   assert.equal(handout.status,201);
   assert.equal(handout.payload.session.ref,legacy.session.ref);
+  const pending={baseVersion:handout.payload.session.version,responses:{idea1:'Updated in class'},requestId:randomUUID()};
+  const attempt=()=>service.save(legacy.session.ref,handout.payload.token,pending);
+  const before=await store.read(legacy.session.ref);
+  const protectedWrites=async expected=>{
+    const args=[legacy.session.ref,handout.payload.token];
+    const data={requestId:randomUUID(),baseVersion:pending.baseVersion};
+    await assert.rejects(service.check(...args,{...data,section:'topic'}),expected);
+    await assert.rejects(service.revise(...args,{...data,field:'idea1',value:'New version'}),expected);
+    assert.deepEqual(await store.read(legacy.session.ref),before);
+  };
+  for(removed of ['lesson9','lesson8']){
+    await assert.rejects(attempt(),{status:403,message:'LESSON9_ROSTER_REMOVED'});
+    await protectedWrites({status:403,message:'LESSON9_ROSTER_REMOVED'});
+    assert.deepEqual(await store.read(legacy.session.ref),before);
+  }
+  removed=null;unavailable=true;
+  await assert.rejects(attempt(),{status:503,message:'LESSON9_ROSTER_PENDING'});
+  await protectedWrites({status:503,message:'LESSON9_ROSTER_PENDING'});
+  assert.deepEqual(await store.read(legacy.session.ref),before);
+  unavailable=false;
   const save=await fetch('http://127.0.0.1:'+server.address().port+'/api/handout67/v1/sessions/'+legacy.session.ref+'/responses',{
     method:'PUT',headers:{'Content-Type':'application/json',Authorization:'Bearer '+handout.payload.token,'X-Handout67-Writing-Entry':writingEntryKey},
-    body:JSON.stringify({baseVersion:handout.payload.session.version,responses:{idea1:'Updated in class'},requestId:randomUUID()}),
+    body:JSON.stringify(pending),
   });
   assert.equal(save.status,200);
   assert.equal((await post(bridge+'open-handout',sourceScope)).payload.session.responses.idea1,'Updated in class');

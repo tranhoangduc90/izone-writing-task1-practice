@@ -1,3 +1,4 @@
+import {lesson9SaveCheck} from './lesson9-save.mjs';
 import {sources,readChain,resumeText,revise} from './share-chain.mjs';
 import {LIVING_IDEAS,LIVING_OUTLINE,livingIdeas,livingStages} from './writing-practice02-share.mjs';
 import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
@@ -163,7 +164,7 @@ export function lesson6Progress(session, sharePolicy) {
   return {ref:session.ref,version:session.version,accepted,bodies,relation,completed:relation==='passed'};
 }
 
-export function createService({store, roster, secret, practiceReader, clock=Date.now, leaseMs=300000, sessionMs=43200000, maxLeases=null, maxJobMs=1800000, retryDelays=[0,0,0], renderJob, lesson5HomeworkImport=false, lesson7HomeworkImport=false, lesson7CanOpen=false, fashionHomeworkImport=false, legacyFashionClasses=null, q51GuidedClasses=[], promptVersion='lesson5-rubric-v3',lessons={lesson5:{...LEGACY_LESSON5,promptVersion}}}) {
+export function createService({store, roster, lesson9Snapshot, secret, practiceReader, clock=Date.now, leaseMs=300000, sessionMs=43200000, maxLeases=null, maxJobMs=1800000, retryDelays=[0,0,0], renderJob, lesson5HomeworkImport=false, lesson7HomeworkImport=false, lesson7CanOpen=false, fashionHomeworkImport=false, legacyFashionClasses=null, q51GuidedClasses=[], promptVersion='lesson5-rubric-v3',lessons={lesson5:{...LEGACY_LESSON5,promptVersion}}}) {
   if (typeof secret!=='string' || secret.length<32 || leaseMs<=180000) fail('CONFIG_INVALID');
   if(maxLeases!==null&&(!Number.isSafeInteger(maxLeases)||maxLeases<1))fail('CONFIG_INVALID');
   if(!Number.isSafeInteger(maxJobMs)||maxJobMs<leaseMs*3||retryDelays.length!==3||retryDelays.some(v=>!Number.isSafeInteger(v)||v<0))fail('CONFIG_INVALID');
@@ -326,8 +327,12 @@ export function createService({store, roster, secret, practiceReader, clock=Date
   }
   const edit = async (ref, token, change, saveRequestId, practiceAccess=false) => {
     const owner=authorize(ref,token);
+    // Saving, revising and Check all persist learner work. Reading expiry
+    // and the separate practice channel must keep their existing behavior.
+    const verifySave=practiceAccess?null:await lesson9SaveCheck(owner,ref,id=>store.read(id),api.roster,fail,lesson9Snapshot);
     const result = await store.edit(ref, s=>{
       forWriting(s,owner);
+      verifySave?.(s);
       if(s.lesson5IdeaSource)authorizeHomework(ref,token);
       if(s.lesson7IdeaSource)authorizeLesson7(ref,token);
       if(s.fashionIdeaSource)authorizeFashion(ref,token);
@@ -586,7 +591,7 @@ export function createService({store, roster, secret, practiceReader, clock=Date
   const api = {
     authorizeSession(ref,token) {authorize(ref,token);},
     lesson(activity='lesson5'){return publicLesson(lessonFor(activity));},
-    async roster(activity='lesson5') {const lesson=lessonFor(activity);return (await roster(activity,lesson.rosterScope)).filter(c=>!lesson.classes||lesson.classes.includes(c.classRef));},
+    async roster(activity='lesson5',onlyClassRef) {const lesson=lessonFor(activity);return (await roster(activity,lesson.rosterScope,onlyClassRef)).filter(c=>!lesson.classes||lesson.classes.includes(c.classRef));},
     async publicRoster(activity){
       const rows=await api.roster(activity);
       return activity==='lesson9'&&legacyFashionClasses?rows.filter(row=>legacyFashionClasses.includes(row.classRef)):rows;

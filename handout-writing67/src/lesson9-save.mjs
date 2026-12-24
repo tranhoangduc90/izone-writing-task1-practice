@@ -21,8 +21,12 @@ export async function lesson9SaveCheck(owner, ref, read, roster, fail, snapshot)
       const matches = (await roster(lesson,classRef)).filter(row=>row.classRef===classRef);
       if (matches.length===1) room=matches[0];
     } catch { /* Treat an unreadable list as unknown below. */ }
-    if (!Array.isArray(room?.students) || room.students.some(row=>!row?.studentRef))
+    if (!Array.isArray(room?.students) || room.students.some(row=>!row?.studentRef)) {
+      // A filtered roster may omit an empty class. Only a current, complete
+      // snapshot can distinguish confirmed removal from unavailable data.
+      if (snapshot) verifyMember(snapshot());
       fail('LESSON9_ROSTER_PENDING',503);
+    }
     if (!room.students.some(row=>row.studentRef===studentRef))
       fail('LESSON9_ROSTER_REMOVED',403);
   }

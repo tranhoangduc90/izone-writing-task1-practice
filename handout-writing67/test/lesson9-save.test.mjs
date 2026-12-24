@@ -52,3 +52,13 @@ test('historical rows cannot substitute for missing or empty active membership',
   await assert.rejects(check({classes:[{...room,students:[]}]}),{message:'LESSON9_ROSTER_REMOVED',status:403});
   await assert.rejects(check({classes:[{...room,students:[{studentRef:'S2'}]}]}),{message:'LESSON9_ROSTER_REMOVED',status:403});
 });
+
+test('empty class filtered during Lesson 8 lookup differs from an unavailable roster',async()=>{
+  for(const [replacement,status] of [[{classes:[{...room,students:[]}]},403],[null,503],[{classes:[room]},503]]){
+    let snapshot={classes:[room]};
+    await assert.rejects(lesson9SaveCheck('writing9-ref','ref',async()=>valid,async lesson=>{
+      if(lesson==='lesson9')return [room];
+      snapshot=replacement;return [];
+    },fail,()=>snapshot),{status,message:status===403?'LESSON9_ROSTER_REMOVED':'LESSON9_ROSTER_PENDING'});
+  }
+});

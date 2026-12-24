@@ -36,10 +36,19 @@ test('check the local course snapshot again under the row lock',async()=>{
   let snapshot={classes:[room]};
   const verify=await lesson9SaveCheck('writing9-ref','ref',async()=>valid,async()=>[room],fail,()=>snapshot);
   assert.equal(verify(valid),undefined);
+  snapshot={classes:[{...room,classRef:'IC20',students:[{studentRef:'S1'}]},{...room,students:[{studentRef:'S2'}]}]};
+  assert.throws(()=>verify(valid),{message:'LESSON9_ROSTER_REMOVED',status:403});
   snapshot={classes:[{...room,students:[]}]};
   assert.throws(()=>verify(valid),{message:'LESSON9_ROSTER_REMOVED',status:403});
   for(snapshot of [null,{classes:[]},{classes:[room]}])
     assert.throws(()=>verify(valid),{message:'LESSON9_ROSTER_PENDING',status:503});
   snapshot=null;
   await assert.rejects(lesson9SaveCheck('writing9-ref','ref',async()=>valid,async()=>[room],fail,()=>snapshot),{message:'LESSON9_ROSTER_PENDING',status:503});
+});
+
+test('historical rows cannot substitute for missing or empty active membership',async()=>{
+  const check=snapshot=>lesson9SaveCheck('writing9-homework-ref','ref',async()=>valid,async()=>[room],fail,()=>snapshot);
+  await assert.rejects(check({classes:[{...room,classRef:'IC20'}]}),{message:'LESSON9_ROSTER_PENDING',status:503});
+  await assert.rejects(check({classes:[{...room,students:[]}]}),{message:'LESSON9_ROSTER_REMOVED',status:403});
+  await assert.rejects(check({classes:[{...room,students:[{studentRef:'S2'}]}]}),{message:'LESSON9_ROSTER_REMOVED',status:403});
 });

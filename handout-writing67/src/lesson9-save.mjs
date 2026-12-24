@@ -8,7 +8,13 @@ export async function lesson9SaveCheck(owner, ref, read, roster, fail, snapshot)
   const {activity,classRef,studentRef}=session;
   if (activity !== 'lesson9' || !classRef || !studentRef) fail('WRITING_ENTRY_MISMATCH',403);
   const revision=snapshot?.();
-  if(snapshot&&!revision) fail('LESSON9_ROSTER_PENDING',503);
+  function verifyMember(data){
+    const room=data?.classes.find(row=>row.classRef===classRef);
+    if (!room) fail('LESSON9_ROSTER_PENDING',503);
+    if (!room.students.some(row=>row.studentRef===studentRef))
+      fail('LESSON9_ROSTER_REMOVED',403);
+  }
+  if(snapshot) verifyMember(revision);
   for (const lesson of inClass ? ['lesson9','lesson8'] : ['lesson9']) {
     let room;
     try {
@@ -28,9 +34,7 @@ export async function lesson9SaveCheck(owner, ref, read, roster, fail, snapshot)
     if (!snapshot) return;
     const latest=snapshot();
     if (latest===revision) return;
-    const room=latest?.classes.find(row=>row.classRef===classRef);
-    if (room && !room.students.some(row=>row.studentRef===studentRef))
-      fail('LESSON9_ROSTER_REMOVED',403);
+    verifyMember(latest);
     fail('LESSON9_ROSTER_PENDING',503);
   };
 }

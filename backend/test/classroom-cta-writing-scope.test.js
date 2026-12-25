@@ -11,6 +11,8 @@ test('Writing scope: fresh approvals, joins, withdrawals and missing evidence ar
   await db.exec(`
     CREATE ROLE mapping_app;
     CREATE SCHEMA mapping;
+    CREATE TABLE mapping.k67_practice_rooms(class_id bigint,class_code text,membership_observed_at timestamptz,student_ref uuid,label text);
+    INSERT INTO mapping.k67_practice_rooms VALUES (3,'IC102',now(),'12345678-abcd-4abc-8def-111111111111','Demo ERP');
     CREATE TABLE mapping.k67_cta_classes(class_id bigint,class_code text,course_id text,membership_observed_at timestamptz);
     CREATE TABLE mapping.student_mapping_review(erp_course_class_id bigint,erp_student_contact_id bigint,
        classroom_course_id text,classroom_user_id text,status text,public_id text,erp_student_name_snapshot text);
@@ -39,6 +41,11 @@ test('Writing scope: fresh approvals, joins, withdrawals and missing evidence ar
   }
   const people=d=>d.classes.flatMap(c=>c.students.map(s=>s.studentRef));
   let d=await snapshot();
+  assert.equal(d.erpPracticeRooms.length,1);
+  assert.equal(d.erpPracticeRooms[0].classRef,'IC102');
+  assert.equal(d.erpPracticeRooms[0].classroomCourseId,null);
+  assert.equal(d.erpPracticeRooms[0].erpPracticeId,'3');
+  assert.deepEqual(d.erpPracticeRooms[0].students,[{studentRef:'12345678-abcd-4abc-8def-111111111111',displayName:'Demo ERP'}]);
   assert.deepEqual(people(d),['a']);
   assert.equal(d.membershipComplete,true);
   assert.deepEqual(d.teachers[0].classes,['IC100']);

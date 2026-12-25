@@ -37,7 +37,7 @@ REVOKE ALL ON writing_classroom_access.unpaired_practice FROM PUBLIC;
 CREATE VIEW mapping.k67_practice_rooms WITH (security_barrier=true) AS
  SELECT class_id,class_code,membership_observed_at,student_ref,label
  FROM writing_classroom_access.unpaired_practice;
-REVOKE ALL ON mapping.k67_practice_rooms FROM PUBLIC;
+REVOKE ALL ON mapping.k67_practice_rooms FROM PUBLIC, mapping_app;
 GRANT SELECT ON mapping.k67_practice_rooms TO mapping_app;
 
 CREATE FUNCTION writing_classroom_access.practice_member(text,text,text)

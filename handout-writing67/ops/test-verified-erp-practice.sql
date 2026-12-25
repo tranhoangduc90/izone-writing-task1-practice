@@ -4,6 +4,7 @@ CREATE SCHEMA learning;
 CREATE SCHEMA writing_classroom_access;
 CREATE ROLE mapping_app;
 CREATE ROLE homework_writing_classroom_reader;
+ALTER DEFAULT PRIVILEGES IN SCHEMA mapping GRANT SELECT,INSERT,UPDATE,DELETE ON TABLES TO mapping_app;
 GRANT USAGE ON SCHEMA writing_classroom_access TO homework_writing_classroom_reader;
 GRANT USAGE ON SCHEMA mapping TO mapping_app;
 CREATE TABLE mapping.course67_matching_scope(class_id bigint,class_code text,course_key text,source_key text,active bool,membership_observed_at timestamptz);
@@ -29,7 +30,8 @@ DO $$ BEGIN
 END $$;
 RESET ROLE;
 SET LOCAL ROLE mapping_app;
-DO $$ BEGIN ASSERT (SELECT count(*) FROM mapping.k67_practice_rooms)=1; END $$;
+DO $$ BEGIN ASSERT (SELECT count(*) FROM mapping.k67_practice_rooms)=1;
+ASSERT NOT has_table_privilege(current_user,'mapping.k67_practice_rooms','INSERT,UPDATE,DELETE'); END $$;
 RESET ROLE;
 SAVEPOINT c0;
 UPDATE mapping.course67_matching_scope SET active=false;

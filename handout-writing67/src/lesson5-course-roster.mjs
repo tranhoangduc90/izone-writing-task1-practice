@@ -1,3 +1,4 @@
+import {erpRoom,withPracticeRooms} from './erp-practice-rooms.mjs';
 import {readFileSync, statSync} from 'node:fs';
 
 const maxAgeMs = 36 * 60 * 60 * 1000;
@@ -41,14 +42,15 @@ export function parseLesson5Roster(value, now = Date.now()) {
   })};
 }
 
-export function createLesson5CourseRoster(path, onError) {
+export function createLesson5CourseRoster(path, onError, independent=false) {
   let fileVersion, snapshot, lastError;
   return () => {
     try {
       const stat = statSync(path);
       const version = `${stat.ino}:${stat.mtimeMs}:${stat.size}`;
       if (fileVersion !== version) {
-        snapshot = parseLesson5Roster(JSON.parse(readFileSync(path, 'utf8')));
+        const raw=JSON.parse(readFileSync(path, 'utf8'));
+        snapshot = parseLesson5Roster(independent?withPracticeRooms(raw,Date.now()):raw);
         fileVersion = version;
       }
       if (snapshot.observed > Date.now() || Date.now() - snapshot.observed > maxAgeMs) throw Error('LESSON5_ROSTER_STALE');
@@ -88,7 +90,7 @@ export function fashionScope(raw,configured,readRoster){
     if(!refs.length)return null;
     const current=readRoster();
     if(!current)return null;
-    const classes=current.classes.filter(row=>(all?validPair(row):refs.includes(row.classRef))&&row.students.length);
+    const classes=current.classes.filter(row=>all&&erpRoom(row)||(all?validPair(row):refs.includes(row.classRef))&&row.students.length);
     const allowed=new Set(classes.map(row=>row.classRef));
     const teachers=current.teachers.map(grant=>({...grant,classes:grant.classes.filter(ref=>allowed.has(ref))}))
       .filter(grant=>grant.classes.length);

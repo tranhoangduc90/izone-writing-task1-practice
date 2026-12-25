@@ -40,7 +40,7 @@ await pool.query('SELECT job_ref FROM handout67.grading_attempt LIMIT 1');
 const renderJob=await promptRenderer(settings.promptFile,{classes:settings.classes}),lessons=renderJob.lessons;
 const staticRoster=rosterAdapter(settings);
 const courseRosterPath=process.env.HANDOUT67_LESSON5_COURSE_ROSTER_FILE;
-const lesson5CourseRoster=courseRosterPath?createLesson5CourseRoster(courseRosterPath,code=>console.error('Handout67: '+code)):()=>null;
+const lesson5CourseRoster=courseRosterPath?createLesson5CourseRoster(courseRosterPath,code=>console.error('Handout67: '+code),process.env.HANDOUT67_VERIFIED_PRACTICE==='1'):()=>null;
 if(courseRosterPath){
   const {defaultClass}=lessons.lesson5;
   Object.defineProperties(lessons.lesson5,{
@@ -131,7 +131,7 @@ if((!allK67Q51&&q51CourseScope.some(ref=>!/^IC[0-9]+$/.test(ref)))||new Set(q51C
 if(q51CourseScope.length){
   const allowed=new Set(q51CourseScope);
   const available=()=>lesson5CourseRoster()?.classes.filter(row=>
-    allK67Q51?/^IC[0-9]+$/.test(row.classRef):allowed.has(row.classRef))??null;
+    !row.erpPracticeId&&(allK67Q51?/^IC[0-9]+$/.test(row.classRef):allowed.has(row.classRef)))??null;
   for(const activity of q51Activities){
     Object.defineProperty(lessons[activity],'classes',{enumerable:true,
       get:()=>allK67Q51?(available()?.map(row=>row.classRef)??[]):q51CourseScope});

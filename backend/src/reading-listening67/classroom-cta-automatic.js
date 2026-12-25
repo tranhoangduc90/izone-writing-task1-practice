@@ -1,3 +1,21 @@
+import {inspectSnapshot} from './classroom-cta-snapshot.js';
+
+// Only these audited pre-rollout source and content pairs, never a course-wide exception.
+const issuedSnapshots=new Map([
+  ["7bc6c9ec6d86f7f86d78f12d4bfbb00474f804e1ab2abf5b6b376e98dd1c61bd","24c401a3ce158eecfa552194278b877a7a83d16e5d2ecc9ff3926ee546661273"],
+  ["534b4bf5033ac8b26f68ff7a7c4bc6ef80175cf2f275ef7dc2baab0eaa1ec8e0","4a26056beb68575844e5bc076451649e3160625f0d7e65da7dbad32cbda9577b"],
+  ["4a7bc28709a7643eb7907ea4fc57b4cda6d665e92c7e8a058baecccdc0e931f9","b535a6624366434838145ff7c0e7772ee19fa147f0a6ebdc699ba68994e5ebc0"],
+  ["9b125e43488ea818755d0bba79fa056449f5bec7c22d0e5bc1347a58173548d6","d0dffa938bc9bccb889a8fdd0e4d8f0a826f7dc078ce2d445f42cd9fe51d72a3"],
+  ["5f66c33528da9850ed7e8c553cd50cf8161a0bdd5735b8a18ba0c3245a6d3eac","dfdcfed0a532ed819db5d116d7e0ba2827c10c094e7677c24ad06932beb68906"],
+  ["838adf873279c7cafb216df146cc36368c089a2d3df9b6c952248ea9494e95b4","25ef59eab820d9792dc0821673404f1f96f15d8214562eb1e212a7a6090d318c"],
+  ["0bc02b3003c483d1fec9be5f094c212ad211c2fa5c36ccea3f990132dc13a398","a0a8ea628e3f65e8f35e554200742fe9fc766c55a85b3f72eb65dfe490c0f2db"],
+  ["79905b063e79df21160b7dc6cf49aaed99e551b125a98f9769734ca1f064dacf","455deb05aa48f4c95381eba400b1d69dfa657dfc05b7d3c52ed5acec3b20ec4b"],
+  ["4252bbb6468eed8dbac8ba6782d49647e9903326b3d1e914083173128de7fb64","2b53fad781df6d001f1877a82c75bdde45d977f8e732db190a687ceb621fb2e8"],
+  ["4d4c7c5afbd871cafac06f71b3faca9afb843818745a779494506859abf2fc87","20fbc0ab55ef511e1e1023f65176f1540e3e06b450b2224dc275fc0e4b450368"],
+  ["ddc02b106ed5f3667241599c29429b989e0aaed76f8e33f9e3ae94946769fcd7","8720c46aebff61516490f29b7bbe2f0d801cca31233350488fe65b667a26a52b"],
+  ["999f4f350bc2c1984ed4c62be0ada1732229be5986e9dbce6695bd011e7a0adc","1e0dda82223f4e1cff4268b197259af47409da2e0050d95f383a3237de6d8126"],
+  ["98bd055284f8b4cafd465dcdf78c31577e3b92d02e08de10c96eec041cc638c4","ce84f1518e565658fe7bbde86524211bb27a34cf7315ad5e5b2420aa8a444d87"],
+]);
 import { createInventoryMemo, createTemplateReads, createInspectionDelay } from './classroom-cta-cadence.js';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -716,6 +734,22 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
                     ...(linkStatus ? {linkStatus} : {}) });
                 } catch (error) {
                   const errorId = automaticCtaErrorCode(error);
+                  // A pinned old copy only explains an inventory error. Preserve every other failure.
+                  if(beforeRollout&&readOnly&&!target){
+                    const historical=await inspectSnapshot({beforeRollout,readOnly,target,course:courseId,
+                      work:courseworkId,version:sourceVersion,template:match.id,id:classroom.submissionId,
+                      user:classroom.studentId,document:documentId,product:product.name,code:match.code,error:errorId},
+                      {classroom:readClassroom,file:id=>selectedReader.docs.file(id),
+                        canRead:(id,email)=>selectedReader.docs.learnerCanRead(id,email),
+                        document:id=>readTemplate(selectedReader.docs,id)},issuedSnapshots).catch(()=>false);
+                    if(historical){
+                      const reason='CTA_HISTORICAL_COPY_CONFIRMED';
+                      result.historicalCopies=(result.historicalCopies??0)+1;
+                      if(delayKey)inspectionDelay.record(delayKey,version,reason);
+                      emit('automatic_classroom_copy',runId,{...logScope,sourceTag,status:'historical',reason});
+                      return;
+                    }
+                  }
                   if(delayKey)inspectionDelay.record(delayKey,version,errorId);
                   if (errorId === 'CTA_PENDING') result.pending++;
                   else {

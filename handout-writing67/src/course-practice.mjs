@@ -3,7 +3,7 @@ export const practiceActivities=Object.freeze(['lesson3','lesson5','lesson7','le
 
 export function coursePractice({read,lessonFor,store,makeSession,fail,project}){
   return async function open(input){
-    if(!practiceActivities.includes(input?.activity))fail('WRITING_ENTRY_REQUIRED',403);
+    if(!practiceActivities.includes(input?.activity)&&!['lesson4','lesson6','lesson8'].includes(input?.activity))fail('WRITING_ENTRY_REQUIRED',403);
     const {activity,...scope}=input;
     const check=()=>checkPracticeMember(scope,read,fail);
     check();

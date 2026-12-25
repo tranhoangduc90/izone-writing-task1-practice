@@ -1,4 +1,5 @@
 // Read-only class metadata. Student/teacher authorization remains in live context.
+import {courseEnrollment} from './web-course67-enrollment.js';
 import {z} from 'zod';
 import {sha256,WebGradingError} from './web-grader.js';
 const row=z.object({classId:z.string().regex(/^[1-9]\d*$/),classCode:z.string().trim().min(1).max(100),courseId:z.string().min(1).max(100)}).strict();
@@ -20,5 +21,5 @@ export function createCourse67Scope({url,key,fetcher=fetch,clock=Date.now}){
   pending=load();try{return await pending;}catch{fail();}finally{pending=undefined;}
  }
  async function allowed(ids){return new Set([...ids.map(String),...(await classes()).map(c=>c.classId)]);}
- return {classes,allowed};
+ return {classes,allowed,enrollment:courseEnrollment({url,key,fetcher,clock})};
 }

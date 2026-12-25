@@ -47,19 +47,21 @@ export function createReading67WebIdentity({db,context,allowedClassIds,verifyGoo
   if(ids.size!==1)return {ok:true,status:ids.size?'ambiguous':'missing',identity:null,aliases:[]};
   return {ok:true,status:'unique',identity:{authority:'erp-contact',id:[...ids][0]},aliases:rows.map(r=>({classId:r.erp_course_class_id,classCode:s.classes.find(c=>c.erp_course_class_id===r.erp_course_class_id).erp_class_name_snapshot,studentRef:r.public_id,studentName:r.erp_student_name_snapshot}))};
  }
- async function loginStudent({classId,studentRef}){
-  const identity=await member(classId,studentRef),token=secret();
-  await db.query('INSERT INTO reading_listening67.web_student_session VALUES($1,$2,$3,$4,$5)',[sha256(token),identity.ownerId,identity.courseId,identity.erpId,new Date(clock()+30*DAY).toISOString()]);
+ const enrollment=classScope?.enrollment;
+ const studentHash=token=>sha256(enrollment?'course67:verified:'+token:token);
+ async function loginStudent({classId,studentRef},proof){
+  const identity=enrollment?await enrollment.login(classId,studentRef,proof):await member(classId,studentRef),token=secret();
+  await db.query('INSERT INTO reading_listening67.web_student_session VALUES($1,$2,$3,$4,$5)',[studentHash(token),identity.ownerId,identity.courseId,identity.erpId,new Date(clock()+30*DAY).toISOString()]);
   return {ok:true,token,identity};
  }
  async function authenticate(q){
   const token=bearer(q);if(!token)return null;
-  const row=(await db.query('SELECT * FROM reading_listening67.web_student_session WHERE token_hash=$1 AND expires_at>$2',[sha256(token),new Date(clock()).toISOString()])).rows[0];
+  const row=(await db.query('SELECT * FROM reading_listening67.web_student_session WHERE token_hash=$1 AND expires_at>$2',[studentHash(token),new Date(clock()).toISOString()])).rows[0];
   if(!row)return null;
-  const identity=await member(row.course_id,row.owner_id);if(identity.erpId!==row.erp_id)denied();
+  const identity=await (enrollment?.member??member)(row.course_id,row.owner_id);if(identity.erpId!==row.erp_id)denied();
   return identity;
  }
- async function logoutStudent(q){const token=bearer(q);if(token)await db.query('DELETE FROM reading_listening67.web_student_session WHERE token_hash=$1',[sha256(token)]);}
+ async function logoutStudent(q){const token=bearer(q);if(token)await db.query('DELETE FROM reading_listening67.web_student_session WHERE token_hash=$1',[studentHash(token)]);}
  function writeCookie(q,r,token,row){
   r.cookie(cookieName,token,{path:cookiePath,httpOnly:true,secure:q.secure,sameSite:q.secure?'none':'lax',partitioned:q.secure,...(!token?{maxAge:0}:row?.remembered?{maxAge:Math.max(0,Date.parse(row.expires_at)-clock())}:{})});
  }
@@ -85,5 +87,5 @@ export function createReading67WebIdentity({db,context,allowedClassIds,verifyGoo
  }
  async function teacherClasses(q){const session=await readTeacher(q),list=await classes(),result=[];for(const c of list)if(await context.teacher(c.id,session.email,session.google_subject))result.push(c);if(!result.length)denied();return result;}
  async function logoutTeacher(q,r){const token=cookie(q);if(token)await db.query('DELETE FROM reading_listening67.web_teacher_session WHERE token_hash=$1',[sha256(token)]);writeCookie(q,r,'');}
- return {scopeClasses,classes,roster,member,resolve,loginStudent,authenticate,logoutStudent,loginTeacher,authorizeTeacher,teacherClasses,logoutTeacher};
+ return {enrollment,scopeClasses,classes,roster,member,resolve,loginStudent,authenticate,logoutStudent,loginTeacher,authorizeTeacher,teacherClasses,logoutTeacher};
 }

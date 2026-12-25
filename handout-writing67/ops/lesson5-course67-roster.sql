@@ -41,6 +41,16 @@ WITH classes AS (
 )
 SELECT json_build_object(
   'course', '67',
+  'erpPracticeRooms', coalesce((SELECT json_agg(json_build_object(
+    'classRef', e.class_code, 'className', e.class_code,
+    'erpPracticeId',e.class_id::text, 'classroomCourseId',NULL,
+    'practiceObservedAt',e.membership_observed_at,'students',e.students
+  ) ORDER BY e.class_code) FROM (
+    SELECT class_id,class_code,membership_observed_at,
+      coalesce(json_agg(json_build_object('studentRef',student_ref,'displayName',label)
+        ORDER BY label,student_ref) FILTER (WHERE student_ref IS NOT NULL),'[]'::json) AS students
+    FROM mapping.k67_practice_rooms GROUP BY class_id,class_code,membership_observed_at
+  ) e),'[]'::json),
   'observedAt', (SELECT min(membership_observed_at) FROM classes),
   -- A withdrawn student is represented by a state change, not a missing
   -- source snapshot. Never replace an entire roster from a partial refresh.

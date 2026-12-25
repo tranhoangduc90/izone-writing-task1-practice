@@ -7,6 +7,8 @@ export function createValidationStore({db,assertOwner}){
     const unfinished=(await tx.query("SELECT call_id,status FROM reading_listening67.web_validation_round WHERE job_id=$1 AND status IN ('calling','unknown') ORDER BY created_at DESC LIMIT 1",[job.jobId])).rows[0];
     // Khi response đã lưu nhưng checkpoint chưa lưu, worker phát lại đúng response; không gọi AI mới.
     const received=(await tx.query("SELECT * FROM reading_listening67.web_validation_round WHERE job_id=$1 AND status='received' ORDER BY created_at DESC LIMIT 1",[job.jobId])).rows[0];
+    // Đã nhận nhưng không còn nội dung để phát lại. Giữ biên nhận, chờ đối soát thay vì gọi AI lần nữa.
+    if(received && received.response == null) return {state,unfinished:unfinished ?? received};
     return {state,unfinished,received};
   });}
   async function checkpoint(job,state){return owned(job,async tx=>{

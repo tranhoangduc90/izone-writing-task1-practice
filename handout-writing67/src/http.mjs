@@ -194,12 +194,14 @@ export function createApi({service,subjectService=null,teacher=null,processor=nu
         }
       }
       else if(req.method==='POST'&&[prefix+'/integrations/homework/lesson8/progress',
+        prefix+'/integrations/homework/lesson9/open-practice',
         prefix+'/integrations/homework/lesson9/open-writing',prefix+'/integrations/homework/lesson9/writing-outline',
         prefix+'/integrations/homework/lesson9/transfer',prefix+'/integrations/homework/lesson9/handout-offer',
         prefix+'/integrations/homework/lesson9/open-handout',prefix+'/integrations/homework/lesson9/transfer-handout'].includes(path)){
         if(origin||!writingEntryKey||!equal(req.headers.authorization,'Bearer '+writingEntryKey))fail('WRITING_ENTRY_REQUIRED',403);
         const input=await jsonBody(req);
         if(path.endsWith('/progress'))value={progress:await service.readFashionIdeasProgress(input)};
+        else if(path.endsWith('/open-practice')){value=await service.openFashionPractice(input);status=201;}
         else if(path.endsWith('/open-writing')){value=await service.openLesson9Writing(input);status=201;}
         else if(path.endsWith('/writing-outline'))value={outline:await service.readLesson9WritingOutline(input)};
         else if(path.endsWith('/handout-offer'))value={available:await service.offerFashionHandout(input)};

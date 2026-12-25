@@ -229,7 +229,36 @@ test('A Classroom Fashion source imports once into the paired class and reopens 
     await assert.rejects(transfer({...request,...malformed}),{message:'LESSON9_TRANSFER_INVALID',status:422});
   }
 
+  const direct={classRef,studentRef,courseId};
+  const key='fixture-only';
+  const server=createApi({service,origins:['https://pages.example.test'],internalSecret:'qa-internal',writingEntryKey:key});
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  t.after(()=>new Promise(resolve=>server.close(resolve)));
+  const open=async headers=>fetch('http://127.0.0.1:'+server.address().port+'/api/handout67/v1/integrations/homework/lesson9/open-practice',{
+    method:'POST',headers:{'Content-Type':'application/json',...headers},body:JSON.stringify(direct)});
+  assert.equal((await open({})).status,403);
+  const auth={Authorization:'Bearer '+key};
+  assert.equal((await open({...auth,Origin:'https://pages.example.test'})).status,403);
+  const accepted=await open(auth);
+  assert.equal(accepted.status,201);
+  const viaApi=await accepted.json();
+  const practice=await service.openFashionPractice(direct);
+  assert.equal(practice.session.ref,viaApi.session.ref);
+  const again=await service.openFashionPractice(direct);
+  assert.equal(again.session.ref,practice.session.ref);
+  assert.equal(again.session.version,practice.session.version);
+  assert.equal(again.session.fashionIdeas,undefined);
+  assert.match(practice.token,/^writing9-/);
+  await assert.rejects(withoutRoster.openFashionPractice(direct),{status:503});
+  for(const changes of [{classRef:other.classRef},{courseId:null},{courseId:'71235'},
+      {studentRef:randomUUID()},{assignmentId},{classRef:sourceClassRef}]){
+    await assert.rejects(service.openFashionPractice({...direct,...changes}),{status:403});
+  }
+  released=false;
+  await assert.rejects(service.openFashionPractice(direct),{status:403});
+  released=true;
   const target=(await service.open({activity:'lesson9',classRef,studentRef})).session;
+  assert.equal(target.ref,practice.session.ref);
   await store.edit(target.ref,draft=>{
     draft.responses.idea1='Keep this existing idea.';
     draft.fashionIdeaSource={assignmentId,contentVersion:2,classRef:sourceClassRef};
@@ -254,6 +283,7 @@ test('A Classroom Fashion source imports once into the paired class and reopens 
   snapshot={classes:[room,other]};
   assert.deepEqual((await transfer(request)).fields,['idea2']);
   const first=await service.openFashionHandout(sourceScope);
+  assert.deepEqual((await service.openFashionPractice(direct)).session,first.session);
   assert.equal(first.session.ref,target.ref);
   assert.equal(first.session.workflowMode,'whole-chain-v1');
   assert.equal(first.session.responses.idea1,'Keep this existing idea.');
@@ -264,6 +294,7 @@ test('A Classroom Fashion source imports once into the paired class and reopens 
   assert.equal((await db.query("SELECT count(*)::int AS total FROM handout67.session WHERE payload->>'activity'='lesson9'")).rows[0].total,1);
   await assert.rejects(service.openFashionHandout({...sourceScope,assignmentId:sourceScope.assignmentId+'0'}),{status:403});
   snapshot={classes:[{...room,students:[]},other]};
+  await assert.rejects(service.openFashionPractice(direct),{status:403});
   assert.equal(await service.offerFashionHandout(sourceScope),false);
   await assert.rejects(service.openFashionHandout(sourceScope),{status:403});
   assert.deepEqual((await store.read(target.ref)).responses,first.session.responses);

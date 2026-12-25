@@ -1,3 +1,4 @@
+import {checkPracticeMember} from './practice-member.mjs';
 import {lesson9SaveCheck} from './lesson9-save.mjs';
 import {sources,readChain,resumeText,revise} from './share-chain.mjs';
 import {LIVING_IDEAS,LIVING_OUTLINE,livingIdeas,livingStages} from './writing-practice02-share.mjs';
@@ -976,6 +977,21 @@ export function createService({store, roster, lesson9Snapshot, secret, practiceR
       if(!classroomSource)return true;
       const imported=(await store.readIdentity(fashionHandoutKey(target)))?.fashionIdeaSource;
       return !imported||matchesFashionImport(imported,input);
+    },
+    // Internal bridge only. The caller has authenticated the learner. Recheck
+    // current course membership without manufacturing a Homework assignment.
+    async openFashionPractice(input){
+      const check=()=>checkPracticeMember(input,lesson9Snapshot,fail);
+      check();
+      const {classRef,studentRef}=input;
+      const target=await fashionRosterScope({classRef,studentRef},'lesson9');
+      check();
+      const session=await store.open(fashionHandoutKey(target),makeSession(target,lessonFor('lesson9')));
+      if(session.activity!=='lesson9'||session.classRef!==classRef||session.studentRef!==studentRef)
+        fail('WRITING_ENTRY_MISMATCH',403);
+      const result=await openedFashionHandout(session);
+      check();
+      return result;
     },
     async openFashionHandout(input){
       const target=await fashionHandoutScope(input);

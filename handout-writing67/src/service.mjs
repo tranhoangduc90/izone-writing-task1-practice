@@ -1,3 +1,4 @@
+import {coursePractice,practiceActivities} from './course-practice.mjs';
 import {checkPracticeMember} from './practice-member.mjs';
 import {lesson9SaveCheck} from './lesson9-save.mjs';
 import {sources,readChain,resumeText,revise} from './share-chain.mjs';
@@ -165,7 +166,7 @@ export function lesson6Progress(session, sharePolicy) {
   return {ref:session.ref,version:session.version,accepted,bodies,relation,completed:relation==='passed'};
 }
 
-export function createService({store, roster, lesson9Snapshot, secret, practiceReader, clock=Date.now, leaseMs=300000, sessionMs=43200000, maxLeases=null, maxJobMs=1800000, retryDelays=[0,0,0], renderJob, lesson5HomeworkImport=false, lesson7HomeworkImport=false, lesson7CanOpen=false, fashionHomeworkImport=false, legacyFashionClasses=null, q51GuidedClasses=[], promptVersion='lesson5-rubric-v3',lessons={lesson5:{...LEGACY_LESSON5,promptVersion}}}) {
+export function createService({store, roster, lesson9Snapshot, courseSnapshot, secret, practiceReader, clock=Date.now, leaseMs=300000, sessionMs=43200000, maxLeases=null, maxJobMs=1800000, retryDelays=[0,0,0], renderJob, lesson5HomeworkImport=false, lesson7HomeworkImport=false, lesson7CanOpen=false, fashionHomeworkImport=false, legacyFashionClasses=null, q51GuidedClasses=[], promptVersion='lesson5-rubric-v3',lessons={lesson5:{...LEGACY_LESSON5,promptVersion}}}) {
   if (typeof secret!=='string' || secret.length<32 || leaseMs<=180000) fail('CONFIG_INVALID');
   if(maxLeases!==null&&(!Number.isSafeInteger(maxLeases)||maxLeases<1))fail('CONFIG_INVALID');
   if(!Number.isSafeInteger(maxJobMs)||maxJobMs<leaseMs*3||retryDelays.length!==3||retryDelays.some(v=>!Number.isSafeInteger(v)||v<0))fail('CONFIG_INVALID');
@@ -612,7 +613,15 @@ export function createService({store, roster, lesson9Snapshot, secret, practiceR
     authorizeSession(ref,token) {authorize(ref,token);},
     lesson(activity='lesson5'){return publicLesson(lessonFor(activity));},
     async roster(activity='lesson5',onlyClassRef) {const lesson=lessonFor(activity);return (await roster(activity,lesson.rosterScope,onlyClassRef)).filter(c=>!lesson.classes||lesson.classes.includes(c.classRef));},
+    openCoursePractice:coursePractice({read:courseSnapshot,lessonFor,store,makeSession,fail,project:session=>({
+      session:publicSession(session),token:signed('writing-guided-'+session.ref+'.'+(clock()+sessionMs))
+    })}),
     async publicRoster(activity){
+      if(courseSnapshot&&practiceActivities.includes(activity)){
+        const snapshot=courseSnapshot();
+        if(!snapshot)fail('ROSTER_UNAVAILABLE',503);
+        return (await api.roster(activity)).filter(row=>!snapshot.refs.includes(row.classRef));
+      }
       const rows=await api.roster(activity);
       return activity==='lesson9'&&legacyFashionClasses?rows.filter(row=>legacyFashionClasses.includes(row.classRef)):rows;
     },
@@ -633,6 +642,11 @@ export function createService({store, roster, lesson9Snapshot, secret, practiceR
           session.writingEntry?.assignmentId!==writingEntry.assignmentId||session.writingEntry.contentVersion!==writingEntry.contentVersion)
           fail('WRITING_ENTRY_MISMATCH',409);
         return opened(session);
+      }
+      if(courseSnapshot&&!verifiedLesson5&&!verifiedClassroomIdeas&&practiceActivities.includes(input.activity)){
+        const snapshot=courseSnapshot();
+        if(!snapshot)fail('ROSTER_UNAVAILABLE',503);
+        if(snapshot.refs.includes(input.classRef))fail('WRITING_ENTRY_REQUIRED',403);
       }
       if(input.activity==='lesson9'&&legacyFashionClasses&&!legacyFashionClasses.includes(input.classRef))
         fail('LESSON9_HOMEWORK_AUTH_REQUIRED',403);

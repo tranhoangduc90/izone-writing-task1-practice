@@ -53,3 +53,24 @@ test('Lesson 5 teacher grants cannot authorize a different class, lesson or Goog
   assert.equal(hasTeacherClass(added,'IC1234','lesson4'),false);
   assert.deepEqual(lesson5TeacherRegistry(current,null),current);
 });
+
+test('the optional feed adds practice without extending teacher grants or Classroom access',async()=>{
+ const {fashionScope}=await import('../src/lesson5-course-roster.mjs');
+ const dir=mkdtempSync(join(tmpdir(),'course-practice-'));
+ try{
+  const path=join(dir,'roster.json');
+  const extra={...row('IC1235',[student('three')]),classroomCourseId:null,erpPracticeId:'85',practiceObservedAt:new Date().toISOString()};
+  const data={...fixture(),erpPracticeRooms:[extra]};
+  data.classes[0].classroomCourseId='200';
+  writeFileSync(path,JSON.stringify(data));
+  const read=createLesson5CourseRoster(path,assert.fail,true);
+  const original=createLesson5CourseRoster(path,assert.fail);
+  assert.deepEqual(original().refs,['IC1234']);
+  assert.deepEqual(read().refs,['IC1234','IC1235']);
+  assert.deepEqual(read().teachers,[]);
+  assert.deepEqual(fashionScope('*',[],read).read().classes,[read().classes[0],extra]);
+  const next=join(dir,'next.json');
+  writeFileSync(next,JSON.stringify(fixture()));renameSync(next,path);
+  assert.deepEqual(read().refs,['IC1234']);
+ }finally{rmSync(dir,{recursive:true,force:true});}
+});

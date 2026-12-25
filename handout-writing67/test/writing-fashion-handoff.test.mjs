@@ -239,9 +239,41 @@ test('A Classroom Fashion source imports once into the paired class and reopens 
   assert.equal((await open({})).status,403);
   const auth={Authorization:'Bearer '+key};
   assert.equal((await open({...auth,Origin:'https://pages.example.test'})).status,403);
+  const inspect=headers=>fetch('http://127.0.0.1:'+server.address().port+'/api/handout67/v1/integrations/homework/lesson9/practice-scope',{
+    method:'POST',headers:{'Content-Type':'application/json',...headers},body:JSON.stringify(direct)});
+  assert.equal((await inspect({})).status,403);
+  assert.equal((await inspect({...auth,Origin:'https://pages.example.test'})).status,403);
+  assert.equal((await inspect(auth)).status,404);
+  assert.equal(await store.readIdentity(JSON.stringify(['lesson9',classRef,studentRef]))??null,null);
+  await assert.rejects(service.readFashionPracticeScope(direct),{message:'SESSION_NOT_FOUND',status:404});
+  const existing={activity:'lesson9',studentRef,classRef,ref:'fixture'};
+  for(const change of [{activity:'lesson8'},{classRef:other.classRef},{studentRef:randomUUID()},{ref:42},{ref:' '}]){
+    const wrong=createService({...options,store:{...store,readIdentity:async()=>({...existing,...change})}});
+    await assert.rejects(wrong.readFashionPracticeScope(direct),{message:'WRITING_ENTRY_MISMATCH',status:403});
+  }
+  for(const when of ['before','roster','identity']){
+    let revoked=when==='before',reads=0,lookups=0;
+    const evolving=createService({...options,
+      lesson9Snapshot:()=>revoked?{classes:[]}:snapshot,
+      roster:async()=>{lookups++;if(when==='roster')revoked=true;return [room,other];},
+      store:{...store,readIdentity:async()=>{reads++;revoked=true;return existing;}}
+    });
+    await assert.rejects(evolving.readFashionPracticeScope(direct),{message:'STUDENT_OUT_OF_SCOPE',status:403});
+    assert.equal(lookups,when==='before'?0:1);
+    assert.equal(reads,when==='identity'?1:0);
+  }
   const accepted=await open(auth);
   assert.equal(accepted.status,201);
   const viaApi=await accepted.json();
+  const beforeScope=await store.readIdentity(JSON.stringify(['lesson9',classRef,studentRef]));
+  for(let i=0;i<2;i++){
+    const result=await inspect(auth);
+    assert.equal(result.status,200);
+    assert.deepEqual(await result.json(),{ok:true,scope:{activity:'lesson9',ref:viaApi.session.ref,classRef,studentRef}});
+  }
+  assert.deepEqual(await store.readIdentity(JSON.stringify(['lesson9',classRef,studentRef])),beforeScope);
+  await assert.rejects(withoutRoster.readFashionPracticeScope(direct),{status:503});
+  await assert.rejects(service.readFashionPracticeScope({...direct,courseId:'71235'}),{status:403});
   const practice=await service.openFashionPractice(direct);
   assert.equal(practice.session.ref,viaApi.session.ref);
   const again=await service.openFashionPractice(direct);

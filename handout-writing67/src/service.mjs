@@ -980,6 +980,19 @@ export function createService({store, roster, lesson9Snapshot, secret, practiceR
     },
     // Internal bridge only. The caller has authenticated the learner. Recheck
     // current course membership without manufacturing a Homework assignment.
+    async readFashionPracticeScope(input){
+      const check=()=>checkPracticeMember(input,lesson9Snapshot,fail);
+      check();
+      const {classRef,studentRef}=input;
+      const target=await fashionRosterScope({classRef,studentRef},'lesson9');
+      check();
+      const session=await store.readIdentity(fashionHandoutKey(target));
+      check();
+      if(!session)fail('SESSION_NOT_FOUND',404);
+      if(session.activity!=='lesson9'||session.classRef!==classRef||session.studentRef!==studentRef||
+        typeof session.ref!=='string'||!session.ref.trim())fail('WRITING_ENTRY_MISMATCH',403);
+      return {classRef,studentRef,activity:'lesson9',ref:session.ref};
+    },
     async openFashionPractice(input){
       const check=()=>checkPracticeMember(input,lesson9Snapshot,fail);
       check();

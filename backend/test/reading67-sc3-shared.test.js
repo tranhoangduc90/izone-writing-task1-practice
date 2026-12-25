@@ -181,3 +181,49 @@ test('SC3 xác minh đúng lượt sát lúc gửi, giữ chỗ cũ không cho g
   assert.equal(sent,0);
  }
 });
+
+test('SC3 hạn mức chỉ gửi một lần, nhả khóa trước khi chờ và ghi đúng biên nhận',async()=>{
+ let locked=false,owner='claim',requests=0,writes=0,checks=0;
+ const db={async transaction(fn){
+  assert.equal(locked,false);locked=true;
+  try{return await fn(db)}finally{locked=false}
+ },async query(sql,args){
+  if(sql.includes('web_job')){
+   checks++;
+   assert.match(sql,/j\.status='processing' AND j\.lease_token=\$4 AND j\.lease_until>clock_timestamp\(\) AND a\.assignment_code=\$2 AND a\.content_version=\$3/);
+   assert.deepEqual(args,['job',code,version,'claim']);
+   assert.equal(sql.endsWith('FOR UPDATE OF j NOWAIT'),locked);
+   return {rows:owner===args[3]?[{course_id:'class',remaining_ms:90000}]:[]};
+  }
+  if(sql.startsWith('SELECT * FROM sc3_ai_budget'))return {rows:[{hold:1500,ceiling:9000}]};
+  if(sql.startsWith('SELECT COALESCE'))return {rows:[{used:0,uncertain:0}]};
+  writes++;
+  return {rows:[{ticket:args[0]}]};
+ }};
+ const send=async req=>{
+  requests++;assert.equal(locked,true);assert.equal(JSON.stringify(req).includes('claim'),false);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(locked,false);
+  return {gatewayMeta:{operation_id:req.ticket,model_id:req.model,thinking_level:'medium',provider:'google',
+   fallback_used:false,attempts:[{status:'success'}]},usageMetadata:{promptTokenCount:4,totalTokenCount:7,candidatesTokenCount:3}};
+ };
+ const {gateway}=rollout({db,send,content:{code,version:lesson.version},config:{allowedClassIds:['class'],
+  homework:{enabled:true},sentenceCompletion:{mode:'capped',courses:['class'],batch:'sc3-test'}}});
+ const spec={prompt:'test',maxOutputTokens:2048};
+ for(const token of [undefined,'',123]){
+  await assert.rejects(gateway.forJob('job',token).reserve(field,1,spec),/INELIGIBLE/);
+ }
+ assert.equal(checks,0);
+ owner='other';
+ await assert.rejects(gateway.forJob('job','claim').reserve(field,1,spec),/INELIGIBLE/);
+ assert.equal(writes,0);
+ owner='claim';
+ const io=gateway.forJob('job','claim'),ticket=await io.reserve(field,1,spec);
+ const payload={prompt:'test',model_id:'gemini-3.6-flash',thinking_level:'medium',anh_minh_hoa:'',
+  generation_config:{candidate_count:1,response_mime_type:'application/json',max_output_tokens:2048}};
+ const signal=new AbortController().signal;
+ await io.post(payload,[field,1],signal);
+ await io.record({id:field,ticket,tokens:7,elapsed:5});
+ await assert.rejects(io.post(payload,[field,1],signal),/DISPATCH/);
+ assert.deepEqual({requests,writes,checks},{requests:1,writes:3,checks:4});
+});

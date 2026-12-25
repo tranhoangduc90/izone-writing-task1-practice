@@ -96,13 +96,15 @@ function releasedRoster(activity){
     return null;
   }
 }
+const automaticPractice=process.env.HANDOUT67_VERIFIED_PRACTICE==='1';
+if(automaticPractice&&(!courseRosterPath||!releaseFile))throw Error('COURSE_PRACTICE_CONFIG_REQUIRED');
 const existingReleaseClasses=new Map();
 for(const activity of confirmedActivities){
   if(!lessons[activity]||(!releaseFile&&(activity!=='lesson7'||!lesson7Scope.length)))continue;
   const {classes,defaultClass}=lessons[activity];
   existingReleaseClasses.set(activity,classes||settings.classes);
   Object.defineProperties(lessons[activity],{
-    classes:{enumerable:true,get:()=>[...new Set([...existingReleaseClasses.get(activity),
+    classes:{enumerable:true,get:()=>[...new Set([...existingReleaseClasses.get(activity),...(automaticPractice?lesson5CourseRoster()?.refs||[]:[]),
       ...(activity==='lesson7'?lesson7CourseRoster()?.refs||[]:[]),...(releasedRoster(activity)?.refs||[])])]},
     defaultClass:{enumerable:true,get(){return this.classes.includes(defaultClass)?defaultClass:this.classes[0];}},
   });
@@ -171,6 +173,14 @@ const roster=async(activity,scope,onlyClassRef)=>{
     }
     return [...combined.values()];
   }
+  if(automaticPractice&&existingReleaseClasses.has(activity)){
+    const current=lesson5CourseRoster();
+    if(!current)throw Object.assign(Error('ROSTER_UNAVAILABLE'),{status:503});
+    if(onlyClassRef&&current.refs.includes(onlyClassRef))return current.classes;
+    const historic=existingReleaseClasses.get(activity);
+    const legacy=historic.some(ref=>!current.refs.includes(ref))?await staticRoster(activity,scope):[];
+    return mergeCourseMembers(current,legacy,historic,current);
+  }
   if(existingReleaseClasses.has(activity)){
     const current=activity==='lesson7'?lesson7CourseRoster()?.classes||[]:[];
     const published=releasedRoster(activity)?.classes||[];
@@ -199,7 +209,8 @@ const writingEntryKey=process.env.HANDOUT67_WRITING_ENTRY_KEY_FILE?
 if((subjectActive||livingActive||lesson4ShareEnabled(lessons.lesson4)||lesson6ShareEnabled(lessons.lesson6)||fashionShareEnabled(lessons.lesson8)||practice01ShareEnabled(lessons[PRACTICE01_IDEAS])||lessons['practice01-outline'])&&(!writingEntryKey||writingEntryKey.length<32||
   [settings.internalSecret,settings.secret].includes(writingEntryKey)))throw Error('WRITING_ENTRY_CONFIG_REQUIRED');
 const q51GuidedClasses=(process.env.HANDOUT67_Q51_GUIDED_CLASSES||'').split(',').map(value=>value.trim()).filter(Boolean);
-const service=createService({store,roster,lesson9Snapshot:fashionAccess.enabled?lesson5CourseRoster:undefined,practiceReader:(activity,url)=>[LIVING_IDEAS,PRACTICE01_IDEAS].includes(activity)?readQ51Share(url):readSpeakingShare(url),secret:settings.secret,renderJob,lessons,q51GuidedClasses,
+if(automaticPractice&&(!writingEntryKey||writingEntryKey.length<32))throw Error('WRITING_ENTRY_CONFIG_REQUIRED');
+const service=createService({store,roster,courseSnapshot:automaticPractice?lesson5CourseRoster:null,lesson9Snapshot:fashionAccess.enabled?lesson5CourseRoster:undefined,practiceReader:(activity,url)=>[LIVING_IDEAS,PRACTICE01_IDEAS].includes(activity)?readQ51Share(url):readSpeakingShare(url),secret:settings.secret,renderJob,lessons,q51GuidedClasses,
   fashionHomeworkImport:process.env.HANDOUT67_LESSON9_HOMEWORK==='1',legacyFashionClasses,
   lesson5HomeworkImport:process.env.HANDOUT67_LESSON5_HOMEWORK==='1',
   lesson7HomeworkImport:process.env.HANDOUT67_LESSON7_HOMEWORK==='1',lesson7CanOpen:lesson7Scope.length>0||!!releaseFile,retryDelays:[0,5000,15000]});

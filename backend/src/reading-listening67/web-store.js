@@ -195,7 +195,7 @@ export function createReading67WebStore({db,grader,homework,resultSummary=readin
   return {draft,save,submit,attempt,history,archives,reset,firstCompleted,claim,recordProvider,finish,fail,recoverExpired,validation};
 }
 
-export function createReading67WebWorker({store,grader,materialsRevisions,onError=()=>{}}){
+export function createReading67WebWorker({store,grader,passLease=false,materialsRevisions,onError=()=>{}}){
   let running=null,timer=null,closed=false,lastRecovery=0;
   async function tick(){
     if(running||closed)return;
@@ -206,7 +206,7 @@ export function createReading67WebWorker({store,grader,materialsRevisions,onErro
         const saved=store.validation?await store.validation.load(job):null;
         if(saved?.unfinished)throw new WebGradingError('AI_OUTCOME_UNKNOWN',503);
         const prepared=activeGrader.prepareWeb(job.answers,job.jobId);
-        const result=await activeGrader.finish(prepared,{replayResponse:job.replayResponse,validationState:saved?.state,recoveredRound:saved?.received,onCheckpoint:s=>store.validation?.checkpoint(job,s),onRound:e=>store.validation?.round(job,e),onProviderResponse:r=>store.recordProvider(job,r)});
+        const result=await activeGrader.finish(prepared,{...(passLease?{leaseToken:job.leaseToken}:{}),replayResponse:job.replayResponse,validationState:saved?.state,recoveredRound:saved?.received,onCheckpoint:s=>store.validation?.checkpoint(job,s),onRound:e=>store.validation?.round(job,e),onProviderResponse:r=>store.recordProvider(job,r)});
         await store.finish(job,result);
       }catch(error){try{if(error.code==='AI_REPAIR_PENDING'&&store.validation)await store.validation.defer(job,error);else await store.fail(job,error);}catch(storeError){onError(storeError);}if(error.code!=='AI_REPAIR_PENDING')onError(error);}
     })();

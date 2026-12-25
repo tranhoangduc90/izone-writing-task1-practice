@@ -9,10 +9,10 @@ import {createJudge} from '../src/reading-listening67/sc3/semantic.mjs';
 
 const field='l6.sc.a.level1';
 const active={query:async(_,args)=>{
- assert.deepEqual(args,['job',code,version]);
+ assert.deepEqual(args,['job',code,version,'claim']);
  return {rows:[{course_id:'class'}]};
 }};
-const make=send=>leasedGateway(active,['class'],send).forJob('job');
+const make=send=>leasedGateway(active,['class'],send).forJob('job','claim');
 const sample={k:'A',lesson,row:{id:field,value:'Áp lực',sample:'Bài trả lời mẫu đầy đủ'}};
 const response=payload=>{
  const {student}=JSON.parse(payload.prompt.slice(payload.prompt.indexOf('{"type"')));
@@ -35,7 +35,7 @@ test('SC3 từ chối tác vụ hết hạn, sai lớp, ngoài bốn ô và gử
  const send=p=>{count++;return response(p)};
  for(const rows of [[],[{course_id:'other'}]]){
   const gateway=leasedGateway({query:async()=>({rows})},['class'],send);
-  await assert.rejects(createJudge(gateway.forJob('job'))(sample),/SC3_LEASE/);
+  await assert.rejects(createJudge(gateway.forJob('job','claim'))(sample),/SC3_LEASE/);
  }
  const io=make(send),spec={prompt:'{"type":"demo","student":"abc"}',maxOutputTokens:2048};
  for(const id of ['l6.sc.q20.answer','l6.sc.q20.supporter_evidence','l6.sc.q19.paraphrase','l6.sc.c.level1'])
@@ -71,7 +71,7 @@ test('SC3 chấm đúng bốn ô, chỉ gọi lại ô thay đổi, lỗi giữ 
  const f=Object.fromEntries(ids.map(id=>[id,'sai']));
  for(const q of lesson.questions)f[q.targets.answer]=review.answers[q.number][0];
  for(const k of ['A','B'])for(const r of review.assess(k,{}))f[r.id]=r.sample;
- const run=()=>grader.finish(grader.prepareWeb({...f},'job'));
+ const run=()=>grader.finish(grader.prepareWeb({...f},'job'),{leaseToken:'claim'});
  prior=await run();
  assert.equal(n,8);
  assert.deepEqual(prior.grading.summary,{correct:4,total:4});
@@ -138,5 +138,43 @@ test('SC3 không tính phản hồi thiếu hướng dẫn hay lộ mẫu vào h
    return r;
   }));
   await assert.rejects(judge({...sample,row:{...sample.row,id:'l6.sc.a.level2',sample:'Áp lực thi đấu → ví dụ minh họa.'}}),/AI_VALIDATION_NEEDS_REVIEW/);
+ }
+});
+
+test('SC3 xác minh đúng lượt sát lúc gửi, giữ chỗ cũ không cho gửi lại',async()=>{
+ const spec={prompt:'demo',maxOutputTokens:2048};
+ const payload={prompt:spec.prompt,model_id:'gemini-3.6-flash',thinking_level:'medium',anh_minh_hoa:'',
+  generation_config:{candidate_count:1,response_mime_type:'application/json',max_output_tokens:2048}};
+ for(const mode of ['shared','capped'])for(const reason of ['expired','replaced','aborted','delayed']){
+  const ac=new AbortController();
+  let sent=0,live=true,owner='claim',checks=0;
+  const send=async()=>{sent++;throw Error('unexpected dispatch')};
+  const db={transaction:fn=>fn(db),async query(sql,args){
+   if(sql.includes('web_job')){
+    checks++;
+    assert.match(sql,/j\.lease_token=\$4/);
+    assert.match(sql,/lease_until>clock_timestamp\(\)/);
+    assert.equal(sql.includes('55 seconds'),mode==='shared');
+    assert.deepEqual(args,['job',code,version,'claim']);
+    if(reason==='delayed'&&mode==='shared'&&checks===2)ac.abort();
+    return {rows:live&&owner===args[3]?[{course_id:'class'}]:[]};
+   }
+   if(sql.startsWith('SELECT * FROM sc3_ai_budget'))return {rows:[{hold:1500,ceiling:9000}]};
+   if(sql.startsWith('SELECT COALESCE'))return {rows:[{used:0,uncertain:0}]};
+   if(sql.startsWith('INSERT INTO sc3_ai_request'))return {rows:[{ticket:args[1]}]};
+   assert.match(sql,/^UPDATE sc3_ai_request/);
+   if(reason==='delayed')live=false;
+   return {rows:[{ticket:args[0]}]};
+  }};
+  const gateway=mode==='shared'?leasedGateway(db,['class'],send):rollout({db,send,content:{code,version:lesson.version},
+   config:{allowedClassIds:['class'],homework:{enabled:true},sentenceCompletion:{mode,courses:['class'],batch:'sc3-test'}}}).gateway;
+  const io=gateway.forJob('job','claim');
+  await io.reserve(field,1,spec);
+  if(reason==='expired')live=false;
+  if(reason==='replaced')owner='replacement';
+  if(reason==='aborted')ac.abort();
+  await assert.rejects(io.post(payload,[field,1],ac.signal),/SC3_LEASE|INELIGIBLE|DISPATCH/);
+  await assert.rejects(io.post(payload,[field,1],ac.signal),/SC3_TICKET|DISPATCH/);
+  assert.equal(sent,0);
  }
 });

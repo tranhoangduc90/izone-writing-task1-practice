@@ -21,6 +21,17 @@ function channel(config){
  };
 }
 
+// The lease is worker-only. Never store it in results, receipts or provider requests.
+export async function hasGradingLease(db,courses,job,leaseToken,shared){
+ if(typeof leaseToken!=='string'||!leaseToken)return false;
+ const margin=shared?" + interval '55 seconds'":"";
+ const {rows}=await db.query(
+  "SELECT a.course_id FROM reading_listening67.web_job j JOIN reading_listening67.web_attempt a ON a.id=j.attempt_id "+
+  "WHERE j.id=$1 AND j.status='processing' AND j.lease_token=$4 AND j.lease_until>clock_timestamp()"+margin+
+  " AND a.assignment_code=$2 AND a.content_version=$3",[job,code,version,leaseToken]);
+ return rows.length===1&&courses.includes(String(rows[0].course_id));
+}
+
 export function sharedGateway({db,config,courses}){
  return leasedGateway(db,courses,channel(config));
 }
@@ -28,7 +39,7 @@ export function sharedGateway({db,config,courses}){
 // The non-validation K67 worker holds an exclusive 15-minute lease. Expired
 // jobs go to review. Never retry a failed POST or dispatch outside its lease.
 export function leasedGateway(db,courses,send){
- return {forJob(job){
+ return {forJob(job,leaseToken){
   let ticket=null,field,round=0;
   return {timeoutMs,maxOutputTokens,
    async reserve(id,i,{prompt,maxOutputTokens:limit}){
@@ -37,11 +48,7 @@ export function leasedGateway(db,courses,send){
      throw Error('SC3_SCOPE');
     field=id;
     ticket={id,i,prompt,ready:false};
-    const {rows}=await db.query(
-     "SELECT a.course_id FROM reading_listening67.web_job j JOIN reading_listening67.web_attempt a ON a.id=j.attempt_id "+
-     "WHERE j.id=$1 AND j.status='processing' AND j.lease_token IS NOT NULL AND j.lease_until>clock_timestamp()+interval '55 seconds' "+
-     "AND a.assignment_code=$2 AND a.content_version=$3",[job,code,version]);
-    if(rows.length!==1||!courses.includes(String(rows[0].course_id)))throw Error('SC3_LEASE');
+    if(!await hasGradingLease(db,courses,job,leaseToken,true))throw Error('SC3_LEASE');
     ticket.ready=true;
     return ticket;
    },
@@ -50,6 +57,7 @@ export function leasedGateway(db,courses,send){
        payload.model_id!=='gemini-3.6-flash'||payload.thinking_level!=='medium'||
        payload.generation_config?.max_output_tokens!==maxOutputTokens)throw Error('SC3_TICKET');
     ticket.ready=false;
+    if(signal?.aborted||!await hasGradingLease(db,courses,job,leaseToken,true)||signal?.aborted)throw Error('SC3_LEASE');
     try{
      const result=await send(payload,signal);
      const m=result.gatewayMeta,usage=result.usageMetadata||result.usage||m?.usage;

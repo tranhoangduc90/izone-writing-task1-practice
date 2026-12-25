@@ -136,6 +136,10 @@ export function createApi({service,subjectService=null,teacher=null,processor=nu
         const verified=!origin&&writingEntryKey&&equal(req.headers.authorization,'Bearer '+writingEntryKey);
         value={classes:await (!verified&&service.publicRoster?service.publicRoster(activity):service.roster(activity))};
       }
+      else if(path===prefix+'/integrations/homework/course-practice/outline'&&req.method==='POST'){
+        if(origin||!writingEntryKey||!equal(req.headers.authorization,'Bearer '+writingEntryKey))fail('WRITING_ENTRY_REQUIRED',403);
+        value=await service.readCourseApproval(await jsonBody(req));
+      }
       else if(path===prefix+'/integrations/homework/course-practice/open'&&req.method==='POST'){
         if(origin||!writingEntryKey||!equal(req.headers.authorization,'Bearer '+writingEntryKey))fail('WRITING_ENTRY_REQUIRED',403);
         value=await service.openCoursePractice(await jsonBody(req));status=201;

@@ -10,7 +10,19 @@ const fail=(code,status=409)=>{throw new WebGradingError(code,status);};
 export function createReading67CtaDispatcher({docs,registrars}){
  if(!registrars?.length||new Set(registrars.map(r=>r.code)).size!==registrars.length)throw Error('CTA_REGISTRARS_INVALID');
  return async (event,{allowPending=true}={})=>{
+  const guards=registrars.filter(r=>typeof r.registerCta.authorize==='function');
+  let approved;
+  if(guards.length){
+   if(guards.length!==registrars.length)fail('DOC_IDENTITY_MISMATCH');
+   let verified=false,denied;
+   for(const r of guards){
+    try{approved=await r.registerCta.authorize(event);verified=true;break;}
+    catch(error){if(!['CLASSROOM_HOMEWORK_SUBMITTED_LINK_UNVERIFIED','DOCUMENT_OWNER_MISMATCH'].includes(error.code))throw error;denied=error;}
+   }
+   if(!verified)throw denied;
+  }
   const document=await docs.read(event.doc_id);
+  approved?.(document);
   if(document.documentId!==event.doc_id)fail('DOC_IDENTITY_MISMATCH');
   const matching=document=>registrars.filter(r=>homeworkMarkerTabs(document,r.code).length);
   const matches=matching(document);
@@ -22,9 +34,23 @@ export function createReading67CtaDispatcher({docs,registrars}){
  };
 }
 export function createReading67CtaRegistrar({homework,owner,docs,identity,metadata,ownerEntry,publishPending,verifyClassroomCopy,waitMs=12000,sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms)),locate=locateReading67Homework,planWrite=planReading67HomeworkWrite}){
- return async (event,{documentGuard,allowPending=true}={})=>{
+ async function authorize(event){
+  if(!owner.checkLegacyOwner)return;
+  const target={courseId:event.classroom_course_id,courseWorkId:event.coursework_id,submissionId:event.submission_id,
+   documentId:event.doc_id,googleUserId:event.student_id};
+  try{return await owner.checkLegacyOwner(target);}
+  catch(error){
+   if(error.code!=='CLASSROOM_HOMEWORK_SUBMITTED_LINK_UNVERIFIED')throw error;
+   const source=await owner.resolveClassroom({courseId:target.courseId,googleUserId:target.googleUserId});
+   return owner.checkLegacyOwner({...target,classId:source.classId,studentRef:source.studentRef,
+    code:metadata.code,version:metadata.version,lookupIssuedTab:true});
+  }
+ }
+ const register=async (event,{documentGuard,allowPending=true}={})=>{
   await ownerEntry?.refresh?.();
+  const check=await authorize(event);
   const document=await docs.read(event.doc_id);
+  check?.(document);
   if(document.documentId!==event.doc_id)fail('DOC_IDENTITY_MISMATCH');
   documentGuard?.(document);
   const found=homeworkMarkerTabs(document,metadata.code);
@@ -58,6 +84,8 @@ export function createReading67CtaRegistrar({homework,owner,docs,identity,metada
   await homework.register(scope,target,{documentGuard});
   return waitForReading67Cta({scope,event,tabId,homework,metadata,docs,planWrite,waitMs,sleep});
  };
+ if(owner.checkLegacyOwner)register.authorize=authorize;
+ return register;
 }
 
 export async function waitForReading67Cta({scope,event,tabId,homework,metadata,docs,planWrite,waitMs=12000,

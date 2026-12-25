@@ -92,7 +92,9 @@ export function createReading67Homework({db,metadata,pageBase,owner,docs,managed
   if(target.classId!==s.courseId||target.studentRef!==s.ownerId||target.code!==s.code||target.version!==s.version)fail('DOC_IDENTITY_MISMATCH');
   const verified=await owner.verify(target);
   const reader=verified.sourceMode==='classroom_homework'?classroomDocs:docs;
-  const document=await reader.read(verified.documentId);documentGuard?.(document);
+  const document=await reader.read(verified.documentId);
+  verified.checkIssued?.(document);
+  documentGuard?.(document);
   const ctaPlan=planCta(document,s,verified);
   await db.transaction(async tx=>{
    const b=await ensure(tx,s);
@@ -130,27 +132,38 @@ export function createReading67Homework({db,metadata,pageBase,owner,docs,managed
    const classroom=classroomHomework?.isScope(s.courseId);
    const shared=classroom?selectClassroomWriter?.(s):job.kind==='status'&&selectSharedStatusWriter?.(s);
    if(job.shared_docs_attempt&&!shared)fail('DOC_NEEDS_RECONCILIATION',503);
-   const target=await owner.resolve(s,b.target,shared?{deferDocumentCheck:true}:undefined);
+   const target=await owner.resolve(s,b.target,shared&&b.target?{deferDocumentCheck:true}:undefined);
    await ownerEntry?.refresh?.();
    if(target.classId!==s.courseId||target.studentRef!==s.ownerId||target.code!==s.code||target.version!==s.version)fail('DOC_IDENTITY_MISMATCH');
    if(b.target&&['courseId','courseWorkId','submissionId','documentId','tabId'].some(k=>b.target[k]!==target[k]))fail('DOC_TARGET_CHANGED');
-   await db.query('UPDATE reading_listening67.web_homework_binding SET target=$2::jsonb WHERE id=$1',[b.id,JSON.stringify(target)]);
+   const pinTarget=async(conn=db)=>{
+    if(b.target)return;
+    const pinned=await conn.query('UPDATE reading_listening67.web_homework_binding SET target=$2::jsonb WHERE id=$1 AND target IS NULL RETURNING id',[b.id,JSON.stringify(target)]);
+    if(!pinned.rows.length)fail('DOC_TARGET_CHANGED');
+    b.target=target;
+   };
+   const planCurrent=(document,...args)=>{
+    target.checkIssued?.(document);
+    return planWrite(document,...args);
+   };
    const effective={...b,document_id:target.documentId,tab_id:target.tabId,code:s.code,sourceMode:target.sourceMode};
    const effectiveJob=job.kind==='cta'?{...job,payload:{...job.payload,url:entryFor(s,target)}}:job;
    const acknowledge=sharedAttempt=>db.transaction(async tx=>{
+    await pinTarget(tx);
     const clear=sharedAttempt?',shared_docs_attempt=NULL':'';
     const row=(await tx.query("UPDATE reading_listening67.web_homework_job SET status='verified',verified_at=now(),error_code=NULL,lease_until=NULL"+clear+" WHERE id=$1 AND lease_id=$2 AND status='processing' AND lease_until>now() RETURNING id",[job.id,job.leaseId])).rows[0];
     if(!row)fail('DOC_LEASE_LOST');
     if(job.kind==='status')await tx.query('UPDATE reading_listening67.web_homework_binding SET last_doc_sequence=$2,last_doc_text=$3,last_doc_link=$4 WHERE id=$1 AND last_doc_sequence<$2',[b.id,job.sequence,job.payload.text,job.payload.link]);
    });
    if(shared){
-    await shared({job:effectiveJob,target,binding:effective,planWrite,acknowledge});
+    await shared({job:effectiveJob,target,binding:effective,planWrite:planCurrent,acknowledge,pinTarget});
    }else{
-    let plan=planWrite(await docs.read(target.documentId),effective,effectiveJob);
+    let plan=planCurrent(await docs.read(target.documentId),effective,effectiveJob);
     if(!plan.verified){
      requireReading67DocsRevision(plan);
+     await pinTarget();
      await docs.write(target.documentId,plan);
-     plan=planWrite(await docs.read(target.documentId),{...effective,ctaTerminators:plan.terminators,
+     plan=planCurrent(await docs.read(target.documentId),{...effective,ctaTerminators:plan.terminators,
       last_doc_text:job.kind==='status'?job.payload.text:b.last_doc_text},effectiveJob);
     }
     if(!plan.verified)fail('DOC_READBACK_FAILED');
@@ -160,7 +173,7 @@ export function createReading67Homework({db,metadata,pageBase,owner,docs,managed
    const code=error.name==='TimeoutError'?'DOC_TIMEOUT':typeof error.code==='string'?error.code:'DOC_RETRY';
    const missing=code==='HOMEWORK_NOT_FOUND';
    const recoverable=/^(?:DOC_(?:WRITE_UNAVAILABLE|TIMEOUT|NO_WRITABLE_ACCOUNT|TRANSPORT_UNAVAILABLE|NEEDS_RECONCILIATION|GOOGLE_AUTH_UNAVAILABLE|DOCUMENT_BUSY)|OWNER_SOURCE_UNAVAILABLE|COURSE67_SCOPE_UNAVAILABLE|(?:DOC|HOMEWORK)_HTTP_(?:429|5\d\d)|HOMEWORK_LOOKUP_TIMEOUT)$/.test(code);
-   const hard=/^(?:DOC_(?:IDENTITY|TAB|CODE|STATUS|CTA|MANUAL|LINK|RANGE|TARGET)|CLASSROOM_HOMEWORK_REQUIRES_ERP_REVIEW|OWNER_MISMATCH|DOCUMENT_OWNER_MISMATCH|HOMEWORK_LESSON_MISMATCH|DOC_HTTP_40[134]|HOMEWORK_HTTP_40[134])/.test(code);
+   const hard=/^(?:DOC_(?:IDENTITY|TAB|CODE|STATUS|CTA|MANUAL|LINK|RANGE|TARGET)|CLASSROOM_HOMEWORK_REQUIRES_ERP_REVIEW|CLASSROOM_HOMEWORK_SUBMITTED_|OWNER_MISMATCH|DOCUMENT_OWNER_MISMATCH|HOMEWORK_LESSON_MISMATCH|DOC_HTTP_40[134]|HOMEWORK_HTTP_40[134])/.test(code);
    const blocked=hard||(!missing&&!recoverable&&job.attempts>=8);
    const delay=missing?300:recoverable
     ?homeworkRetrySeconds([60,300,900][job.attempts-1]||3600,error.retryAfter,clock())

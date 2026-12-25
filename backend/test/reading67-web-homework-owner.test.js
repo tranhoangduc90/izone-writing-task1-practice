@@ -10,14 +10,14 @@ const scope={ownerId:A,courseId:'1124',code,version};
 const target={classId:'1124',studentRef:A,code,version,courseId:'course-A',courseWorkId:'work78',submissionId:'submission-A',documentId:'copy-A',tabId:'child'};
 const p=(start,text)=>({paragraph:{elements:[{startIndex:start,textRun:{content:text+'\n'}}]}});
 function doc(id){return {documentId:id,revisionId:'revision-fixture',tabs:[{tabProperties:{tabId:'parent'},childTabs:[{tabProperties:{tabId:'child'},documentTab:{body:{content:[{table:{tableRows:[{tableCells:[{content:[p(1,HOMEWORK_CTA),p(100,code)]}]},{tableCells:[{content:[p(300,HOMEWORK_STATUS)]}]},{tableCells:[{content:[p(500,'Chữ tay giữ nguyên')]}]}]}}]}}}]}]};}
-function fixture(){
+function fixture(checkLegacyOwner){
  let now=Date.parse('2026-10-22T06:00:00Z');
  const source={apiVersion:1,classId:'1124',studentRef:A,courseId:'course-A',googleUserId:'google-A'};
  const work={id:'work78',courseId:'course-A',title:'HW Lesson 5',state:'PUBLISHED',workType:'ASSIGNMENT',materials:[{driveFile:{shareMode:'STUDENT_COPY',driveFile:{id:'template'}}}]};
  const submission={id:'submission-A',courseId:'course-A',courseWorkId:'work78',userId:'google-A',assignmentSubmission:{attachments:[{driveFile:{id:'copy-A'}}]}};
  const state={source,work,submission,age:0,extra:[],duplicate:false,calls:[],pages:true,manualDoc:doc('copy-A'),badHash:false};
  const response=value=>new Response(JSON.stringify(value));
- const api=createReading67HomeworkOwner({url:'https://owner.test',key:'private-test-key',auth:{getAccessToken:async()=>({token:'fake'})},docs:{read:async id=>{state.calls.push('doc:'+id);return {...structuredClone(state.manualDoc),documentId:id};}},metadata:{code,version,homeworkLesson:78},clock:()=>now,fetcher:async url=>{
+ const api=createReading67HomeworkOwner({checkLegacyOwner,url:'https://owner.test',key:'private-test-key',auth:{getAccessToken:async()=>({token:'fake'})},docs:{read:async id=>{state.calls.push('doc:'+id);return {...structuredClone(state.manualDoc),documentId:id};}},metadata:{code,version,homeworkLesson:78},clock:()=>now,fetcher:async url=>{
   const u=new URL(url);state.calls.push(u.pathname+u.search);
   if(u.hostname==='owner.test'){
    const hash=createHash('sha256').update(JSON.stringify(source)).digest('hex');
@@ -68,4 +68,30 @@ test('Chưa có Homework giữ lỗi chờ; nhiều đích, tab/mã sai hoặc �
  const other=fixture();await assert.rejects(other.api.resolve(scope,{...target,studentRef:B}),e=>e.code==='DOC_IDENTITY_MISMATCH');
  await assert.rejects(other.api.verify({...target,tabId:'missing'}),e=>e.code==='DOC_TAB_NOT_FOUND');
  await assert.rejects(other.api.verify({...target,version:'other'}),e=>e.code==='DOC_CODE_MISMATCH');
+});
+
+test('Chặn trước đọc khi chủ Drive sai, kể cả đích đã lưu và đường ghi chung',async()=>{
+ for(const [cached,opts] of [[undefined,undefined],[target,undefined],[target,{deferDocumentCheck:true}]]){
+  const checked=[];
+  const f=fixture(async candidate=>{
+   checked.push([candidate.documentId,candidate.googleUserId,candidate.submissionId]);
+   throw Object.assign(new Error('owner'),{code:'DOCUMENT_OWNER_MISMATCH'});
+  });
+  await assert.rejects(f.api.resolve(scope,cached,opts),{code:'DOCUMENT_OWNER_MISMATCH'});
+  assert.deepEqual(checked,[['copy-A','google-A','submission-A']]);
+  assert.ok(!f.state.calls.some(c=>c.startsWith('doc:')));
+ }
+});
+
+test('Đích đã cấp phải kiểm lại thẻ trên bản đang đọc, không lưu hàm kiểm vào nháp',async()=>{
+ let calls=0;
+ const f=fixture(async()=>doc=>{
+  calls++;
+  if(doc.revisionId!=='revision-fixture')throw new Error('changed');
+ });
+ const result=await f.api.resolve(scope,target);
+ assert.equal(calls,1);
+ assert.equal(typeof result.checkIssued,'function');
+ assert.equal(Object.hasOwn(JSON.parse(JSON.stringify(result)),'checkIssued'),false);
+ assert.throws(()=>result.checkIssued({revisionId:'changed'}),/changed/);
 });

@@ -613,6 +613,29 @@ export function createService({store, roster, lesson9Snapshot, courseSnapshot, s
     authorizeSession(ref,token) {authorize(ref,token);},
     lesson(activity='lesson5'){return publicLesson(lessonFor(activity));},
     async roster(activity='lesson5',onlyClassRef) {const lesson=lessonFor(activity);return (await roster(activity,lesson.rosterScope,onlyClassRef)).filter(c=>!lesson.classes||lesson.classes.includes(c.classRef));},
+    async readCourseApproval(input){
+      const {activity,...member}=input;
+      if(!practiceActivities.includes(activity)&&activity!=='lesson9')fail('WRITING_ENTRY_REQUIRED',403);
+      const check=()=>checkPracticeMember(member,activity==='lesson9'?lesson9Snapshot:courseSnapshot,fail);
+      check();
+      const {classRef,studentRef}=member;
+      const target={activity,classRef,studentRef};
+      const session=await store.readIdentity(JSON.stringify([activity,classRef,studentRef]));
+      check();
+      if(!session)return {...target,approved:false};
+      if(session.activity!==activity||session.studentRef!==studentRef||session.classRef!==classRef||session.writingEntry)
+        fail('WRITING_ENTRY_MISMATCH',403);
+      let approved;
+      if(activity==='lesson3')approved=session.outlineOnly===true&&outlineRelation(session)==='passed';
+      else if(activity==='lesson9')approved=projectFashionWritingOutline(session,target).approved;
+      else if(['lesson5','lesson7'].includes(activity))approved=projectGuidedWritingOutline(session,activity,classRef,studentRef).approved;
+      else{
+        const policy=workflowFor(session);
+        const handoff=activity==='lesson11'?policy:{...policy,fields:{...policy.fields,outline:requiredFields(session,'outline')}};
+        approved=effectiveOutline(session,handoff).complete===true;
+      }
+      return {...target,approved};
+    },
     openCoursePractice:coursePractice({read:courseSnapshot,lessonFor,store,makeSession,fail,project:session=>({
       session:publicSession(session),token:signed('writing-guided-'+session.ref+'.'+(clock()+sessionMs))
     })}),

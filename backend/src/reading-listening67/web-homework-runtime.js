@@ -65,9 +65,31 @@ export async function createReading67HomeworkRuntime({config,db,content,identity
    const matching=targets.filter(t=>t.courseId===input.courseId&&t.googleUserId===input.googleUserId);
    if(matching.length!==1)fail('OWNER_MISMATCH');return matching[0];
   }};
- }else if(config.owner.kind==='http')owner=createReading67HomeworkOwner({url:config.owner.url,key:(await fs.readFile(config.owner.keyFile,'utf8')).trim(),auth,docs,metadata,ownerSource,locate});
+ }else if(config.owner.kind==='http')owner=createReading67HomeworkOwner({url:config.owner.url,key:(await fs.readFile(config.owner.keyFile,'utf8')).trim(),auth,docs,metadata,ownerSource,locate,
+  checkLegacyOwner:config.classroomHomework?.enabled===true?target=>legacySource.checkLegacyOwner(target,issuedLink):undefined});
  else throw Error('DOC_OWNER_CONFIG_REQUIRED');
  let classroomHomework,mappingDb,classroomSharedDocs;
+ let legacySource;
+ async function issuedLink(target){
+  if(!target.tabId&&!target.lookupIssuedTab)return null;
+  const {rows}=await db.query(`SELECT b.target,j.payload FROM reading_listening67.web_homework_binding b
+   JOIN reading_listening67.web_homework_job j ON j.binding_id=b.id AND j.kind='cta' AND j.sequence=0
+   AND j.status='verified' AND j.verified_at IS NOT NULL
+   WHERE b.owner_id=$1 AND b.course_id=$2 AND b.assignment_code=$3 AND b.content_version=$4`,
+   [target.studentRef,target.classId,metadata.code,metadata.version]);
+  if(rows.length!==1)return null;
+  const {target:bound,payload}=rows[0];
+  if(target.lookupIssuedTab&&!target.tabId)target.tabId=bound?.tabId;
+  const keys=['studentRef','classId','code','version','courseId','courseWorkId','submissionId','documentId','tabId'];
+  if(keys.some(k=>!target[k]||bound?.[k]!==target[k])||bound.googleUserId!==target.googleUserId||
+     payload?.code!==metadata.code||payload.version!==metadata.version||payload.url!==homework.entryUrl)return null;
+  await ownerEntry?.refresh?.();
+  const expected=ownerEntry?.url(payload.url,{ownerId:target.studentRef,courseId:target.classId,
+    code:metadata.code,version:metadata.version},target);
+  if(!expected||expected===payload.url)return null;
+  const link=new URL(expected);
+  return link.searchParams.get('documentId')===target.documentId?expected:null;
+ }
  let classroomDocs=docs;
  if(config.classroomHomework?.enabled===true){
   if(typeof verifyGoogle!=='function'||!config.classroomHomework.mappingConnectionFile)
@@ -106,6 +128,7 @@ export async function createReading67HomeworkRuntime({config,db,content,identity
    writeScopes:config.classroomHomework.writeScopes,
    log:event=>console.log(JSON.stringify(event)),
   });
+  legacySource=source;
   const legacyOwner=owner;
   owner={...legacyOwner,
    verify:target=>classroomHomework.isScope(target?.classId)?classroomHomework.verify(target):legacyOwner.verify(target),

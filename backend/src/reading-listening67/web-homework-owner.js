@@ -10,7 +10,7 @@ import {homeworkMarkerTabs,locateReading67Homework} from './web-homework-docs.js
 const fail=(code,status=409)=>{throw new WebGradingError(code,status);};
 const sourceSchema=z.object({apiVersion:z.literal(1),classId:z.string(),studentRef:z.uuid(),courseId:z.string().min(1),googleUserId:z.string().min(1),capturedAt:z.iso.datetime(),sourceRevision:z.string().regex(/^[a-f0-9]{64}$/)}).strict();
 
-export function createReading67HomeworkOwner({url,key,headerName='x-reading-owner-key',auth,docs,metadata,ownerSource,fetcher=fetch,clock=Date.now,locate=locateReading67Homework}){
+export function createReading67HomeworkOwner({url,key,headerName='x-reading-owner-key',auth,docs,metadata,ownerSource,checkLegacyOwner,fetcher=fetch,clock=Date.now,locate=locateReading67Homework}){
  async function mapping(input,reverse=false){
   if(ownerSource)return reverse?ownerSource.resolveClassroom(input):ownerSource.member(input.classId,input.studentRef);
   const query=new URLSearchParams(reverse?{courseId:input.courseId,googleUserId:input.googleUserId}:{classId:input.classId,studentRef:input.studentRef});
@@ -60,8 +60,15 @@ export function createReading67HomeworkOwner({url,key,headerName='x-reading-owne
   const s=await classroom(base+'/studentSubmissions/'+encodeURIComponent(target.submissionId));checkSubmission(s,source,work.id);
   const files=(s.assignmentSubmission?.attachments||[]).filter(a=>a.driveFile?.id===target.documentId);
   if(s.id!==target.submissionId||files.length!==1)fail('DOCUMENT_OWNER_MISMATCH',403);
-  if(!deferDocumentCheck)locate(await docs.read(target.documentId),{document_id:target.documentId,tab_id:target.tabId,code:metadata.code});
-  return {...target,googleUserId:source.googleUserId,sourceRevision:source.sourceRevision,verifiedAt:new Date(clock()).toISOString()};
+  const result={...target,googleUserId:source.googleUserId,sourceRevision:source.sourceRevision,verifiedAt:new Date(clock()).toISOString()};
+  const checkIssued=await checkLegacyOwner?.(result);
+  if(checkIssued)Object.defineProperty(result,'checkIssued',{value:checkIssued});
+  if(!deferDocumentCheck){
+   const doc=await docs.read(target.documentId);
+   checkIssued?.(doc);
+   locate(doc,{document_id:target.documentId,tab_id:target.tabId,code:metadata.code});
+  }
+  return result;
  }
  async function resolve(scope,cached,options){
   const identity={classId:scope.courseId,studentRef:scope.ownerId,code:scope.code,version:scope.version};
@@ -80,6 +87,8 @@ export function createReading67HomeworkOwner({url,key,headerName='x-reading-owne
    for(const a of s.assignmentSubmission?.attachments||[]){
     const documentId=a.driveFile?.id;if(!documentId||templates.includes(documentId))continue;
     if(!documents.has(documentId)){
+     if(checkLegacyOwner)await checkLegacyOwner({...identity,courseId:source.courseId,courseWorkId:s.courseWorkId,
+      submissionId:s.id,documentId,googleUserId:source.googleUserId});
      const remaining=deadline-clock();
      if(remaining<=0)fail('HOMEWORK_LOOKUP_TIMEOUT',503);
      const doc=await docs.read(documentId,{timeoutMs:remaining});
@@ -97,5 +106,5 @@ export function createReading67HomeworkOwner({url,key,headerName='x-reading-owne
   if(!targets.size)fail('HOMEWORK_NOT_FOUND');
   return verify(targets.values().next().value,options);
  }
- return {verify,resolve,resolveClassroom:input=>mapping(input,true)};
+ return {verify,resolve,checkLegacyOwner,resolveClassroom:input=>mapping(input,true)};
 }

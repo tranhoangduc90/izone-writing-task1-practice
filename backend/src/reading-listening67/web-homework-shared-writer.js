@@ -13,7 +13,7 @@ const rowOrLost = result => {
 export function createHomeworkSharedStatusWriter({db,product,accounts,withDocumentLock,managedCodes,log}) {
  const guarded=Object.fromEntries(Object.entries(accounts).map(([role,account])=>
   [role,guardReading67HomeworkDocs(account,managedCodes)]));
- return async ({job,target,binding,planWrite,acknowledge,capture})=>{
+ return async ({job,target,binding,planWrite,acknowledge,capture,pinTarget})=>{
   const key=[job.id,job.leaseId];
   const {documentId,tabId}=target;
   const classroomCta=job.kind==='cta'&&target.sourceMode==='classroom_homework';
@@ -56,6 +56,7 @@ export function createHomeworkSharedStatusWriter({db,product,accounts,withDocume
     return planWrite(doc,ctaTerminators?{...binding,ctaTerminators}:binding,job).verified;
    },
    async recordAttempt({accountRole,revisionId}){
+    await pinTarget?.();
     // Persisting the attempt fences the lease and fixes the account and formatting before Google.
     rowOrLost(await db.query('UPDATE reading_listening67.web_homework_job SET shared_docs_attempt=$3::jsonb WHERE '+lease+
      ' AND shared_docs_attempt IS NULL RETURNING id',[...key,JSON.stringify({accountRole,revisionId,documentId,tabId,terminators})]));

@@ -177,7 +177,7 @@ for(const count of [2,1])test('Fashion bridge preserves the Handout draft and im
   assert.equal((await db.query("select COUNT(*)::int AS count from handout67.activity_event where kind='lesson9_homework_ideas_applied'")).rows[0].count,1);
 });
 
-test('A Classroom Fashion source imports once into the paired class and reopens the existing A–X–B draft',async t=>{
+for(const cleared of ['never','old','new'])test(cleared+' A Classroom Fashion source imports once into the paired class and reopens the existing A–X–B draft',async t=>{
   const db=new PGlite();
   t.after(()=>db.close());
   for(const file of ['001-initial.sql','002-activity-log.sql'])
@@ -313,13 +313,19 @@ test('A Classroom Fashion source imports once into the paired class and reopens 
   snapshot=null;
   await assert.rejects(service.offerFashionHandout(sourceScope),{status:503});
   snapshot={classes:[room,other]};
-  assert.deepEqual((await transfer(request)).fields,['idea2']);
+  if(cleared!=='never'){
+    await store.edit(target.ref,draft=>{draft.responses.idea2='Remove me';draft.version++;});
+    await store.edit(target.ref,draft=>{draft.responses.idea2='';draft.version++;});
+    if(cleared==='old')await db.query("UPDATE handout67.session SET payload=payload-'clearedIdeas' WHERE ref=$1",[target.ref]);
+    else await db.query("DELETE FROM handout67.activity_event WHERE session_ref=$1 AND kind='responses_saved'",[target.ref]);
+  }
+  assert.deepEqual((await transfer(request)).fields,cleared==='never'?['idea2']:[]);
   const first=await service.openFashionHandout(sourceScope);
   assert.deepEqual((await service.openFashionPractice(direct)).session,first.session);
   assert.equal(first.session.ref,target.ref);
   assert.equal(first.session.workflowMode,'whole-chain-v1');
   assert.equal(first.session.responses.idea1,'Keep this existing idea.');
-  assert.equal(first.session.responses.idea2,'Trends help people fit in.');
+  assert.equal(first.session.responses.idea2,cleared==='never'?'Trends help people fit in.':'');
   assert.deepEqual(first.session.fashionIdeas.classroomSource,{assignmentId:sourceScope.assignmentId,contentVersion:1});
   assert.equal((await transfer({...request,requestId:randomUUID()})).status,'unchanged');
   assert.deepEqual((await service.openFashionHandout(sourceScope)).session,first.session);

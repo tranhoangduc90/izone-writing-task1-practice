@@ -1,3 +1,4 @@
+import {canFillIdea} from './idea-import.mjs';
 import {coursePractice,practiceActivities} from './course-practice.mjs';
 import {checkPracticeMember} from './practice-member.mjs';
 import {lesson9SaveCheck} from './lesson9-save.mjs';
@@ -552,7 +553,7 @@ export function createService({store, roster, lesson9Snapshot, courseSnapshot, s
       steps,vocabulary:session.vocabulary,...(session.fashionIdeaSource?{fashionIdeas:fashionContext(session.fashionIdeaSource)}:{}),
     };
   }
-  function importClassroomGuidedIdeas(source,session) {
+  function importClassroomGuidedIdeas(source,session,previous) {
     const {activity}=session;
     const sourceField={lesson5:'lesson5IdeaSource',lesson7:'lesson7IdeaSource',lesson9:'fashionIdeaSource'}[activity];
     if(session[sourceField]||session.steps.topic?.status!=='draft'||session.steps.topic.history.length||
@@ -563,7 +564,7 @@ export function createService({store, roster, lesson9Snapshot, courseSnapshot, s
       fashion?fashionSourceComplete(source):information.completed&&information.bodies.every(body=>body.passed);
     if(!ready)return;
     const ideas=fashion?Object.fromEntries(['idea1','idea2'].map(field=>[field,source.responses[bodyKey(1,field)]])):sourceIdeas(source);
-    const additions=Object.entries(ideas).filter(([field,value])=>string(value)&&!session.responses[field]?.trim());
+    const additions=Object.entries(ideas).filter(([field,value])=>string(value)&&canFillIdea(session,field,previous));
     if(!additions.length&&!fashion)return;
     Object.assign(session.responses,Object.fromEntries(additions));
     session[sourceField]={
@@ -695,11 +696,12 @@ export function createService({store, roster, lesson9Snapshot, courseSnapshot, s
         }
       }
       const s=await store.open(key,makeSession(input,lesson,writingEntry));
-      if(source)return store.edit(s.ref,current=>{
+      if(source)return store.edit(s.ref,async(current,readPrevious)=>{
         // Apply once, before the first Topic Check. Never alter a submitted outline or later progress.
         if(lesson5HomeworkImport&&!current.lesson5IdeaSource&&current.steps.topic?.status==='draft'&&
            !current.jobs.some(job=>job.kind==='grade'&&job.section==='topic')){
-          const additions=Object.entries(sourceIdeas(source)).filter(([field])=>!current.responses[field]?.trim());
+          const previous=await readPrevious();
+          const additions=Object.entries(sourceIdeas(source)).filter(([field])=>canFillIdea(current,field,previous));
           if(additions.length){
             Object.assign(current.responses,Object.fromEntries(additions));
             current.version++;
@@ -884,9 +886,9 @@ export function createService({store, roster, lesson9Snapshot, courseSnapshot, s
             if(!source||source.activity!==sourceActivity||source.classRef!==sourceClassRef||source.studentRef!==studentRef||
               source.writingEntry?.assignmentId!==assignmentId||source.writingEntry.contentVersion!==contentVersion)
               fail('WRITING_ENTRY_MISMATCH',409);
-          },(source,session)=>{
+          },(source,session,previous)=>{
             assertClassroomGuidedSession(session,target);
-            importClassroomGuidedIdeas(source,session);
+            importClassroomGuidedIdeas(source,session,previous);
             return opened(session);
           });
         }
@@ -985,12 +987,12 @@ export function createService({store, roster, lesson9Snapshot, courseSnapshot, s
         if(source.version!==sourceVersion)fail('LESSON7_SOURCE_CHANGED',409);
         if(!lesson7Offer(source).lesson7Transfer?.eligible)fail('LESSON7_SOURCE_INCOMPLETE',409);
       };
-      return store.transferOutline(sourceKey,targetKey,makeSession(target,lessonFor('lesson7')),validate,(source,session)=>{
+      return store.transferOutline(sourceKey,targetKey,makeSession(target,lessonFor('lesson7')),validate,(source,session,previous)=>{
         if(session.lesson7IdeaSource&&session.lesson7IdeaSource.assignmentId!==assignmentId)fail('WRITING_ENTRY_MISMATCH',403);
         let fields=[];
         if(!session.lesson7IdeaSource&&session.steps.topic?.status==='draft'&&!session.steps.topic.history.length&&
           !session.jobs.some(job=>job.kind==='grade'&&job.section==='topic')){
-          const additions=Object.entries(sourceIdeas(source)).filter(([field])=>!session.responses[field]?.trim());
+          const additions=Object.entries(sourceIdeas(source)).filter(([field])=>canFillIdea(session,field,previous));
           fields=additions.map(([field])=>field);
           if(fields.length){
             Object.assign(session.responses,Object.fromEntries(additions));
@@ -1080,7 +1082,7 @@ export function createService({store, roster, lesson9Snapshot, courseSnapshot, s
         if(!fashionSourceMatches(source,input)||source.ref!==sourceRef)fail('WRITING_ENTRY_MISMATCH',403);
         if(source.version!==sourceVersion)fail('LESSON9_SOURCE_CHANGED',409);
         if(!fashionSourceComplete(source))fail('LESSON9_SOURCE_INCOMPLETE',409);
-      },(source,session)=>{
+      },(source,session,previous)=>{
         assertFashionAssignment(session,writingAssignment);
         if(classroomSource&&session.fashionIdeaSource&&!matchesFashionImport(session.fashionIdeaSource,input))
           fail('WRITING_ENTRY_MISMATCH',403);
@@ -1090,7 +1092,7 @@ export function createService({store, roster, lesson9Snapshot, courseSnapshot, s
         if(session.steps.topic?.status==='draft'&&!session.steps.topic.history.length&&
           !session.jobs.some(job=>job.kind==='grade'&&job.section==='topic')){
           for(const field of ['idea1','idea2']){
-            if(!session.responses[field]?.trim()){
+            if(canFillIdea(session,field,previous)){
               session.responses[field]=source.responses[bodyKey(1,field)];
               fields.push(field);
             }

@@ -1,3 +1,4 @@
+import {rememberClears} from './idea-import.mjs';
 import { randomUUID } from 'node:crypto';
 import {auditChange,createAudit} from './audit.mjs';
 import {markDashboardActivity} from './dashboard.mjs';
@@ -32,7 +33,17 @@ export function createStore(db,{clock=Date.now,onQueueCommitted,onQueueError=()=
   function notifyCommitted(ready) {
     if (ready) void Promise.resolve().then(onQueueCommitted).catch(onQueueError);
   }
+  // Look up legacy drafts under the same row lock as the import. Read field names only.
+  async function previousIdeas(tx,session){
+    if(!['lesson5','lesson7','lesson9'].includes(session.activity))return new Set();
+    const {rows}=await tx.query(`SELECT DISTINCT field FROM handout67.activity_event
+      CROSS JOIN LATERAL jsonb_array_elements_text(details->'fields') AS f(field)
+      WHERE session_ref=$1 AND kind IN ('responses_saved','content_edited')
+        AND field IN ('idea1','idea2')`,[session.ref]);
+    return new Set(rows.map(row=>row.field));
+  }
   async function saveChanged(tx,before,session,saveRequestId) {
+    rememberClears(before,session);
     const now=clock();
     markDashboardActivity(before,session,now);
     await tx.query('UPDATE handout67.session SET payload=$2::jsonb, updated_at=now() WHERE ref=$1', [before.ref,JSON.stringify(session)]);
@@ -67,7 +78,7 @@ export function createStore(db,{clock=Date.now,onQueueCommitted,onQueueError=()=
         const {rows:[target]}=await tx.query('SELECT payload FROM handout67.session WHERE identity_key=$1 FOR UPDATE',[targetIdentity]);
         const before=target.payload;
         const session=structuredClone(before);
-        const result=change(source.payload,session);
+        const result=change(source.payload,session,await previousIdeas(tx,session));
         if(JSON.stringify(before)!==JSON.stringify(session))await saveChanged(tx,before,session);
         return result;
       });
@@ -137,7 +148,7 @@ export function createStore(db,{clock=Date.now,onQueueCommitted,onQueueError=()=
         if (!result.rows[0]) return undefined;
         const session = result.rows[0].payload;
         const before=structuredClone(session);
-        const answer = await change(session);
+        const answer = await change(session,()=>previousIdeas(tx,session));
         if(JSON.stringify(before)===JSON.stringify(session))return answer;
         ready=await saveChanged(tx,before,session,saveRequestId);
         return answer;

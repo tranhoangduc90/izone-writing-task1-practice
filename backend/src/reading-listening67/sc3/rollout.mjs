@@ -16,6 +16,6 @@ export function rollout({db,config,content,send}){
  if(plan.mode==='review')return {courses,resumeCourses,reviewOnly:true};
  if(plan.mode==='shared')return {courses,resumeCourses,gateway:sharedGateway({db,config,courses})};
  if(typeof send!=='function'||typeof plan.batch!=='string'||plan.batch.startsWith('reading67-sc3-202612'))throw Error('SC3_TRANSPORT');
- const gateway=quotaGateway({db,batch:plan.batch,transport:send,eligible:({job,leaseToken})=>hasGradingLease(db,courses,job,leaseToken,false)});
+ const gateway=quotaGateway({db,batch:plan.batch,transport:send,eligible:({job,leaseToken},tx)=>hasGradingLease(tx??db,courses,job,leaseToken,false,!!tx)});
  return {courses,resumeCourses,gateway};
 }

@@ -8,9 +8,9 @@ import {cardsFor} from '../src/reading-listening67/sc3/grade.mjs';
 import {createJudge} from '../src/reading-listening67/sc3/semantic.mjs';
 
 const field='l6.sc.a.level1';
-const active={query:async(_,args)=>{
+const active={transaction:fn=>fn(active),query:async(_,args)=>{
  assert.deepEqual(args,['job',code,version,'claim']);
- return {rows:[{course_id:'class'}]};
+ return {rows:[{course_id:'class',remaining_ms:120000}]};
 }};
 const make=send=>leasedGateway(active,['class'],send).forJob('job','claim');
 const sample={k:'A',lesson,row:{id:field,value:'Áp lực',sample:'Bài trả lời mẫu đầy đủ'}};
@@ -145,7 +145,7 @@ test('SC3 xác minh đúng lượt sát lúc gửi, giữ chỗ cũ không cho g
  const spec={prompt:'demo',maxOutputTokens:2048};
  const payload={prompt:spec.prompt,model_id:'gemini-3.6-flash',thinking_level:'medium',anh_minh_hoa:'',
   generation_config:{candidate_count:1,response_mime_type:'application/json',max_output_tokens:2048}};
- for(const mode of ['shared','capped'])for(const reason of ['expired','replaced','aborted','delayed']){
+ for(const mode of ['shared','capped'])for(const reason of ['expired','replaced','aborted','delayed','staleReply']){
   const ac=new AbortController();
   let sent=0,live=true,owner='claim',checks=0;
   const send=async()=>{sent++;throw Error('unexpected dispatch')};
@@ -157,7 +157,10 @@ test('SC3 xác minh đúng lượt sát lúc gửi, giữ chỗ cũ không cho g
     assert.equal(sql.includes('55 seconds'),mode==='shared');
     assert.deepEqual(args,['job',code,version,'claim']);
     if(reason==='delayed'&&mode==='shared'&&checks===2)ac.abort();
-    return {rows:live&&owner===args[3]?[{course_id:'class'}]:[]};
+    const final=checks===(mode==='shared'?2:3);
+    assert.equal(sql.includes('FOR UPDATE OF j NOWAIT'),final);
+    const remaining_ms=reason==='staleReply'&&final?0:120000;
+    return {rows:live&&owner===args[3]?[{course_id:'class',remaining_ms}]:[]};
    }
    if(sql.startsWith('SELECT * FROM sc3_ai_budget'))return {rows:[{hold:1500,ceiling:9000}]};
    if(sql.startsWith('SELECT COALESCE'))return {rows:[{used:0,uncertain:0}]};

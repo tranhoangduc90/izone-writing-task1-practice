@@ -1,4 +1,5 @@
 // Server-only. Hold the entire approved maximum. Token readings are never invoices.
+import {dispatchOnce} from './shared.mjs';
 import {createHash,randomUUID} from 'node:crypto';
 const digest=x=>createHash('sha256').update(x).digest('hex');
 const model='gemini-3.6-flash',positive=x=>Number.isSafeInteger(x)&&x>0;
@@ -47,8 +48,7 @@ export function quotaGateway({db,batch,transport,eligible,maxMs=60000}){
    const q=await db.query("UPDATE sc3_ai_request r SET sent=now() FROM sc3_ai_budget b WHERE r.ticket=$1 AND b.batch=r.batch AND r.batch=$2 AND NOT b.closed AND b.expires>clock_timestamp() AND sent IS NULL RETURNING r.ticket",[row.ticket,batch]);
    guard(q.rows.length===1&&!signal.aborted,'CLOSED');
    // A delayed budget write can outlive the claim. Keep the hold for reconciliation.
-   guard(await canSend(),'INELIGIBLE');
-   const result=await transport({batch,ticket:row.ticket,field,round:i,hash:row.hash,model,prompt:req.prompt,maxOutputTokens:2048,signal});
+   const result=await dispatchOnce(db,tx=>eligible({job,leaseToken,field,i,hash:row.hash},tx),signal,()=>transport({batch,ticket:row.ticket,field,round:i,hash:row.hash,model,prompt:req.prompt,maxOutputTokens:2048,signal}));
    const m=result?.gatewayMeta,u=result?.usageMetadata;
    const p=u?.promptTokenCount,n=u?.totalTokenCount,c=u?.candidatesTokenCount,t=u?.thoughtsTokenCount??0;
    guard(m?.operation_id===row.ticket&&m.model_id===model&&m.thinking_level==='medium'&&m.provider==='google'&&m.fallback_used===false&&

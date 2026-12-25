@@ -134,7 +134,11 @@ export function createApi({service,subjectService=null,teacher=null,processor=nu
         const activity=requestUrl.searchParams.get('activity')||'lesson5';
         if(privateWritingActivities.has(activity)&&!equal(req.headers.authorization,writingEntryKey&&'Bearer '+writingEntryKey))fail('WRITING_ENTRY_REQUIRED',403);
         const verified=!origin&&writingEntryKey&&equal(req.headers.authorization,'Bearer '+writingEntryKey);
-        value={classes:await (activity==='lesson9'&&!verified?service.publicRoster(activity):service.roster(activity))};
+        value={classes:await (!verified&&service.publicRoster?service.publicRoster(activity):service.roster(activity))};
+      }
+      else if(path===prefix+'/integrations/homework/course-practice/open'&&req.method==='POST'){
+        if(origin||!writingEntryKey||!equal(req.headers.authorization,'Bearer '+writingEntryKey))fail('WRITING_ENTRY_REQUIRED',403);
+        value=await service.openCoursePractice(await jsonBody(req));status=201;
       }
       else if(path===prefix+'/sessions'&&req.method==='POST'){
         const input=await jsonBody(req);

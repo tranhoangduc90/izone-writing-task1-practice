@@ -221,7 +221,9 @@ export function createService({store, roster, lesson9Snapshot, secret, practiceR
     const owner=authorize(ref,token);
     if(owner!=='writing9-'+ref&&owner!=='writing9-homework-'+ref&&owner!=='writing-guided-'+ref)fail('LESSON9_HOMEWORK_AUTH_REQUIRED',403);
   }
-  const fashionContext=({sourceVersion,whyMessage,effects})=>({sourceVersion,whyMessage,effects});
+  const fashionContext=({sourceVersion,whyMessage,effects,classRef,assignmentId,contentVersion})=>({
+    sourceVersion,whyMessage,effects,...(classRef?{classroomSource:{assignmentId,contentVersion}}:{}),
+  });
   async function fashionScope(input,activity){
     if(!object(input)||!/^IC[0-9]+$/.test(input.classRef||'')||!id(input.studentRef)||
       !homeworkAssignment(input.assignmentId,activity)||!Number.isSafeInteger(input.contentVersion)||input.contentVersion<1)
@@ -232,10 +234,27 @@ export function createService({store, roster, lesson9Snapshot, secret, practiceR
     const lesson=lessonFor(activity);
     if(lesson.topic!==FASHION_TOPIC||activity==='lesson9'&&(!isWhole(lesson)||isMulti(lesson)||lesson.body!==1))
       fail('WRITING_ENTRY_MISMATCH',409);
-    const room=(await api.roster(activity)).find(row=>row.classRef===classRef);
+    const room=(await api.roster(activity,classRef)).find(row=>row.classRef===classRef);
     if(!room?.students.some(student=>student.studentRef===studentRef))fail('STUDENT_OUT_OF_SCOPE',403);
     return {activity,classRef,studentRef};
   }
+  const classroomFashionEntry=input=>object(input)&&classroomIdeasEntry(input,'lesson8');
+  async function classroomFashionTarget(input){
+    if(!/^IC[0-9]+$/.test(input.targetClassRef||''))fail('STUDENT_OUT_OF_SCOPE',403);
+    const snapshot=lesson9Snapshot?.();
+    if(!snapshot)fail('ROSTER_UNAVAILABLE',503);
+    const room=snapshot.classes.find(row=>row.classRef===input.targetClassRef);
+    if(room?.classroomCourseId!==input.classRef.slice('classroom-'.length)||
+      !room.students.some(student=>student.studentRef===input.studentRef))fail('STUDENT_OUT_OF_SCOPE',403);
+    return fashionRosterScope({classRef:room.classRef,studentRef:input.studentRef},'lesson9');
+  }
+  async function fashionHandoutScope(input){
+    if(classroomFashionEntry(input))return classroomFashionTarget(input);
+    await fashionScope(input,'lesson8');
+    return fashionRosterScope(input,'lesson9');
+  }
+  const matchesFashionImport=(source,input)=>source.assignmentId===input.assignmentId&&
+    (!classroomFashionEntry(input)||source.classRef===input.classRef&&source.contentVersion===input.contentVersion);
   const fashionSourceKey=({classRef,studentRef,assignmentId,contentVersion})=>
     JSON.stringify(['lesson8',classRef,studentRef,assignmentId,contentVersion]);
   const fashionHandoutKey=({classRef,studentRef})=>JSON.stringify(['lesson9',classRef,studentRef]);
@@ -947,18 +966,23 @@ export function createService({store, roster, lesson9Snapshot, secret, practiceR
     },
     async offerFashionHandout(input){
       if(!fashionHomeworkImport||!lessons.lesson9)return false;
-      await fashionScope(input,'lesson8');
-      try{await fashionRosterScope(input,'lesson9');}
+      const classroomSource=classroomFashionEntry(input);
+      if(!classroomSource)await fashionScope(input,'lesson8');
+      let target;
+      try{target=classroomSource?await classroomFashionTarget(input):await fashionRosterScope(input,'lesson9');}
       catch(error){if(error.message==='STUDENT_OUT_OF_SCOPE')return false;throw error;}
       const source=await store.readIdentity(fashionSourceKey(input));
-      return Boolean(fashionSourceMatches(source,input)&&fashionSourceComplete(source));
+      if(!fashionSourceMatches(source,input)||!fashionSourceComplete(source))return false;
+      if(!classroomSource)return true;
+      const imported=(await store.readIdentity(fashionHandoutKey(target)))?.fashionIdeaSource;
+      return !imported||matchesFashionImport(imported,input);
     },
     async openFashionHandout(input){
-      await fashionScope(input,'lesson8');
-      await fashionRosterScope(input,'lesson9');
-      const session=await store.readIdentity(fashionHandoutKey(input));
-      if(!session?.fashionIdeaSource)fail('SESSION_NOT_FOUND',404);
-      if(session.fashionIdeaSource.assignmentId!==input.assignmentId)fail('WRITING_ENTRY_MISMATCH',403);
+      const target=await fashionHandoutScope(input);
+      const session=await store.readIdentity(fashionHandoutKey(target));
+      const source=session?.fashionIdeaSource;
+      if(!source)fail('SESSION_NOT_FOUND',404);
+      if(!matchesFashionImport(source,input))fail('WRITING_ENTRY_MISMATCH',403);
       return openedFashionHandout(session);
     },
     async openLesson9Writing(input){
@@ -976,11 +1000,13 @@ export function createService({store, roster, lesson9Snapshot, secret, practiceR
     },
     async transferFashionIdeas(input,{inClass=false}={}){
       if(!fashionHomeworkImport)fail('LESSON9_TRANSFER_UNAVAILABLE',404);
-      await fashionScope(input,'lesson8');
+      if(!inClass)await fashionScope(input,'lesson8');
+      const targetHandout=inClass?await fashionHandoutScope(input):null;
       const {assignmentId,contentVersion,sourceRef,sourceVersion,requestId,targetAssignmentId,targetContentVersion}=input;
+      const classroomSource=inClass&&classroomIdeasEntry(input,'lesson8');
       const writingAssignment=assignmentId.replace('writing-lesson8-','writing-lesson9-');
       if(!inClass&&targetAssignmentId!==writingAssignment)fail('WRITING_ENTRY_MISMATCH',403);
-      const target=inClass?await fashionRosterScope(input,'lesson9'):
+      const target=inClass?targetHandout:
         await fashionScope({...input,assignmentId:targetAssignmentId,contentVersion:targetContentVersion},'lesson9');
       if(!uuid.test(sourceRef||'')||!uuid.test(requestId||'')||!Number.isSafeInteger(sourceVersion)||sourceVersion<0)
         fail('LESSON9_TRANSFER_INVALID',422);
@@ -990,6 +1016,8 @@ export function createService({store, roster, lesson9Snapshot, secret, practiceR
         if(!fashionSourceComplete(source))fail('LESSON9_SOURCE_INCOMPLETE',409);
       },(source,session)=>{
         assertFashionAssignment(session,writingAssignment);
+        if(classroomSource&&session.fashionIdeaSource&&!matchesFashionImport(session.fashionIdeaSource,input))
+          fail('WRITING_ENTRY_MISMATCH',403);
         if(session.fashionIdeaSource)return {status:'unchanged',fields:[],sourceVersion:session.fashionIdeaSource.sourceVersion,
           sourceChanged:session.fashionIdeaSource.sourceVersion!==sourceVersion,targetVersion:session.version};
         const fields=[];
@@ -1003,7 +1031,8 @@ export function createService({store, roster, lesson9Snapshot, secret, practiceR
           }
         }
         session.fashionIdeaSource={
-          assignmentId,contentVersion,...(!inClass?{targetAssignmentId,targetContentVersion}:{}),sourceRef,sourceVersion,requestId,fields,
+          assignmentId,contentVersion,...(!inClass?{targetAssignmentId,targetContentVersion}:{}),
+          ...(classroomSource?{classRef:input.classRef}:{}),sourceRef,sourceVersion,requestId,fields,
           whyMessage:source.responses.body1_topicSentence,
           effects:{stance:source.practice.stance,message:source.responses.body2_topicSentence,ideas:[source.responses.body2_idea1,source.responses.body2_idea2].filter(string)},
         };

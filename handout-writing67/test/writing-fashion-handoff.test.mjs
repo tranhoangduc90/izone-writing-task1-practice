@@ -176,3 +176,95 @@ for(const count of [2,1])test('Fashion bridge preserves the Handout draft and im
   assert.deepEqual(writing.fashionIdeas.effects.ideas,[answers.body2_idea1,answers.body2_idea2].filter(Boolean));
   assert.equal((await db.query("select COUNT(*)::int AS count from handout67.activity_event where kind='lesson9_homework_ideas_applied'")).rows[0].count,1);
 });
+
+test('A Classroom Fashion source imports once into the paired class and reopens the existing A–X–B draft',async t=>{
+  const db=new PGlite();
+  t.after(()=>db.close());
+  for(const file of ['001-initial.sql','002-activity-log.sql'])
+    await db.exec(await readFile(new URL('../db/'+file,import.meta.url),'utf8'));
+  const store=createStore(db);
+  const studentRef=randomUUID();
+  const classRef='IC1001', courseId='71234';
+  const sourceScope={classRef:'classroom-'+courseId,targetClassRef:classRef,studentRef,
+    assignmentId:'hw-classroom-writing-lesson8-'+courseId+'-85678',contentVersion:1};
+  const room={classRef,classroomCourseId:courseId,students:[{studentRef}]};
+  const other={classRef:'IC1002',classroomCourseId:'71235',students:[{studentRef}]};
+  let snapshot={classes:[room,other]}, released=true;
+  const activity=(number,options)=>({activity:'lesson'+number,topic:FASHION_TOPIC,promptVersion:'test-fashion',
+    classes:[classRef,other.classRef],workflowMode:'whole-chain-v1',...options});
+  const options={store,secret:'isolated-fashion-test'.repeat(3),fashionHomeworkImport:true,
+    roster:async name=>name==='lesson9'&&released?[room,other]:[],
+    lesson9Snapshot:()=>snapshot,
+    lessons:{lesson8:activity(8,{outlineOnly:true,handoutMode:'two-bodies-v1',sharePolicy:FASHION_SHARE_POLICY}),
+      lesson9:activity(9,{body:1})}};
+  const service=createService(options);
+  const {classRef:sourceClassRef,assignmentId,contentVersion}=sourceScope;
+  const source=(await service.open({activity:'lesson8',classRef:sourceClassRef,studentRef,
+    writingEntry:{assignmentId,contentVersion}},undefined,{verifiedClassroomIdeas:true})).session;
+  const request={...sourceScope,sourceRef:source.ref,sourceVersion:3,requestId:randomUUID()};
+  const transfer=input=>service.transferFashionIdeas(input,{inClass:true});
+  assert.equal(await service.offerFashionHandout(sourceScope),false);
+  await assert.rejects(service.openFashionHandout(sourceScope),{message:'SESSION_NOT_FOUND'});
+  await store.edit(source.ref,draft=>{
+    Object.assign(draft.responses,{body1_topicSentence:'Trends satisfy personal and social needs.',
+      body1_idea1:'Personal style builds confidence.',body1_idea2:'Trends help people fit in.',
+      body2_topicSentence:'Trends encourage waste.',body2_idea1:'Clothing is replaced early.'});
+    draft.version=3;
+    draft.practice={id:randomUUID(),status:'accepted',policy:FASHION_SHARE_POLICY,stance:'negative',queuedAt:Date.now()};
+    for(const key of ['body1_topic','body2_topic']){
+      draft.steps[key].status='passed';
+      draft.steps[key].history=[{status:'passed',jobRef:randomUUID()}];
+    }
+    draft.steps.body2_topic.fashionStance='negative';
+  });
+
+  assert.equal(await service.offerFashionHandout(sourceScope),true,'a first transfer needs no existing draft');
+  const disabled=createService({...options,fashionHomeworkImport:false});
+  assert.equal(await disabled.offerFashionHandout(sourceScope),false);
+  await assert.rejects(disabled.transferFashionIdeas(request,{inClass:true}),{message:'LESSON9_TRANSFER_UNAVAILABLE',status:404});
+  const withoutRoster=createService({...options,lesson9Snapshot:undefined});
+  await assert.rejects(withoutRoster.offerFashionHandout(sourceScope),{message:'ROSTER_UNAVAILABLE',status:503});
+  await assert.rejects(transfer({...request,targetClassRef:'IC1999'}),{message:'STUDENT_OUT_OF_SCOPE',status:403});
+  for(const malformed of [{requestId:'invalid'},{sourceVersion:-1}]){
+    await assert.rejects(transfer({...request,...malformed}),{message:'LESSON9_TRANSFER_INVALID',status:422});
+  }
+
+  const target=(await service.open({activity:'lesson9',classRef,studentRef})).session;
+  await store.edit(target.ref,draft=>{
+    draft.responses.idea1='Keep this existing idea.';
+    draft.fashionIdeaSource={assignmentId,contentVersion:2,classRef:sourceClassRef};
+  });
+  assert.equal(await service.offerFashionHandout(sourceScope),false,'do not offer to replace a different import');
+  await assert.rejects(transfer(request),{message:'WRITING_ENTRY_MISMATCH',status:403});
+  await assert.rejects(service.openFashionHandout(sourceScope),{message:'WRITING_ENTRY_MISMATCH',status:403});
+  assert.equal((await store.read(target.ref)).responses.idea1,'Keep this existing idea.');
+  await store.edit(target.ref,draft=>{delete draft.fashionIdeaSource;});
+  for(const input of [
+    {...request,targetClassRef:other.classRef}, {...request,studentRef:randomUUID()},
+    {...request,classRef:'classroom-71235'}, {...request,contentVersion:2},
+  ])await assert.rejects(transfer(input),{status:403});
+  await assert.rejects(transfer({...request,sourceRef:randomUUID()}),{message:'WRITING_ENTRY_MISMATCH'});
+  await assert.rejects(transfer({...request,sourceVersion:2}),{message:'LESSON9_SOURCE_CHANGED'});
+  released=false;
+  assert.equal(await service.offerFashionHandout(sourceScope),false);
+  await assert.rejects(transfer(request),{status:403});
+  released=true;
+  snapshot=null;
+  await assert.rejects(service.offerFashionHandout(sourceScope),{status:503});
+  snapshot={classes:[room,other]};
+  assert.deepEqual((await transfer(request)).fields,['idea2']);
+  const first=await service.openFashionHandout(sourceScope);
+  assert.equal(first.session.ref,target.ref);
+  assert.equal(first.session.workflowMode,'whole-chain-v1');
+  assert.equal(first.session.responses.idea1,'Keep this existing idea.');
+  assert.equal(first.session.responses.idea2,'Trends help people fit in.');
+  assert.deepEqual(first.session.fashionIdeas.classroomSource,{assignmentId:sourceScope.assignmentId,contentVersion:1});
+  assert.equal((await transfer({...request,requestId:randomUUID()})).status,'unchanged');
+  assert.deepEqual((await service.openFashionHandout(sourceScope)).session,first.session);
+  assert.equal((await db.query("SELECT count(*)::int AS total FROM handout67.session WHERE payload->>'activity'='lesson9'")).rows[0].total,1);
+  await assert.rejects(service.openFashionHandout({...sourceScope,assignmentId:sourceScope.assignmentId+'0'}),{status:403});
+  snapshot={classes:[{...room,students:[]},other]};
+  assert.equal(await service.offerFashionHandout(sourceScope),false);
+  await assert.rejects(service.openFashionHandout(sourceScope),{status:403});
+  assert.deepEqual((await store.read(target.ref)).responses,first.session.responses);
+});

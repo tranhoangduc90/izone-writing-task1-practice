@@ -8,11 +8,11 @@ import {cardsFor} from '../src/reading-listening67/sc3/grade.mjs';
 import {createJudge} from '../src/reading-listening67/sc3/semantic.mjs';
 
 const field='l6.sc.a.level1';
-const active={query:async(_,args)=>{
- assert.deepEqual(args,['job',code,version]);
- return {rows:[{course_id:'class'}]};
+const active={transaction:fn=>fn(active),query:async(_,args)=>{
+ assert.deepEqual(args,['job',code,version,'claim']);
+ return {rows:[{course_id:'class',remaining_ms:120000}]};
 }};
-const make=send=>leasedGateway(active,['class'],send).forJob('job');
+const make=send=>leasedGateway(active,['class'],send).forJob('job','claim');
 const sample={k:'A',lesson,row:{id:field,value:'Áp lực',sample:'Bài trả lời mẫu đầy đủ'}};
 const response=payload=>{
  const {student}=JSON.parse(payload.prompt.slice(payload.prompt.indexOf('{"type"')));
@@ -35,7 +35,7 @@ test('SC3 từ chối tác vụ hết hạn, sai lớp, ngoài bốn ô và gử
  const send=p=>{count++;return response(p)};
  for(const rows of [[],[{course_id:'other'}]]){
   const gateway=leasedGateway({query:async()=>({rows})},['class'],send);
-  await assert.rejects(createJudge(gateway.forJob('job'))(sample),/SC3_LEASE/);
+  await assert.rejects(createJudge(gateway.forJob('job','claim'))(sample),/SC3_LEASE/);
  }
  const io=make(send),spec={prompt:'{"type":"demo","student":"abc"}',maxOutputTokens:2048};
  for(const id of ['l6.sc.q20.answer','l6.sc.q20.supporter_evidence','l6.sc.q19.paraphrase','l6.sc.c.level1'])
@@ -71,7 +71,7 @@ test('SC3 chấm đúng bốn ô, chỉ gọi lại ô thay đổi, lỗi giữ 
  const f=Object.fromEntries(ids.map(id=>[id,'sai']));
  for(const q of lesson.questions)f[q.targets.answer]=review.answers[q.number][0];
  for(const k of ['A','B'])for(const r of review.assess(k,{}))f[r.id]=r.sample;
- const run=()=>grader.finish(grader.prepareWeb({...f},'job'));
+ const run=()=>grader.finish(grader.prepareWeb({...f},'job'),{leaseToken:'claim'});
  prior=await run();
  assert.equal(n,8);
  assert.deepEqual(prior.grading.summary,{correct:4,total:4});
@@ -139,4 +139,91 @@ test('SC3 không tính phản hồi thiếu hướng dẫn hay lộ mẫu vào h
   }));
   await assert.rejects(judge({...sample,row:{...sample.row,id:'l6.sc.a.level2',sample:'Áp lực thi đấu → ví dụ minh họa.'}}),/AI_VALIDATION_NEEDS_REVIEW/);
  }
+});
+
+test('SC3 xác minh đúng lượt sát lúc gửi, giữ chỗ cũ không cho gửi lại',async()=>{
+ const spec={prompt:'demo',maxOutputTokens:2048};
+ const payload={prompt:spec.prompt,model_id:'gemini-3.6-flash',thinking_level:'medium',anh_minh_hoa:'',
+  generation_config:{candidate_count:1,response_mime_type:'application/json',max_output_tokens:2048}};
+ for(const mode of ['shared','capped'])for(const reason of ['expired','replaced','aborted','delayed','staleReply']){
+  const ac=new AbortController();
+  let sent=0,live=true,owner='claim',checks=0;
+  const send=async()=>{sent++;throw Error('unexpected dispatch')};
+  const db={transaction:fn=>fn(db),async query(sql,args){
+   if(sql.includes('web_job')){
+    checks++;
+    assert.match(sql,/j\.lease_token=\$4/);
+    assert.match(sql,/lease_until>clock_timestamp\(\)/);
+    assert.equal(sql.includes('55 seconds'),mode==='shared');
+    assert.deepEqual(args,['job',code,version,'claim']);
+    if(reason==='delayed'&&mode==='shared'&&checks===2)ac.abort();
+    const final=checks===(mode==='shared'?2:3);
+    assert.equal(sql.includes('FOR UPDATE OF j NOWAIT'),final);
+    const remaining_ms=reason==='staleReply'&&final?0:120000;
+    return {rows:live&&owner===args[3]?[{course_id:'class',remaining_ms}]:[]};
+   }
+   if(sql.startsWith('SELECT * FROM sc3_ai_budget'))return {rows:[{hold:1500,ceiling:9000}]};
+   if(sql.startsWith('SELECT COALESCE'))return {rows:[{used:0,uncertain:0}]};
+   if(sql.startsWith('INSERT INTO sc3_ai_request'))return {rows:[{ticket:args[1]}]};
+   assert.match(sql,/^UPDATE sc3_ai_request/);
+   if(reason==='delayed')live=false;
+   return {rows:[{ticket:args[0]}]};
+  }};
+  const gateway=mode==='shared'?leasedGateway(db,['class'],send):rollout({db,send,content:{code,version:lesson.version},
+   config:{allowedClassIds:['class'],homework:{enabled:true},sentenceCompletion:{mode,courses:['class'],batch:'sc3-test'}}}).gateway;
+  const io=gateway.forJob('job','claim');
+  await io.reserve(field,1,spec);
+  if(reason==='expired')live=false;
+  if(reason==='replaced')owner='replacement';
+  if(reason==='aborted')ac.abort();
+  await assert.rejects(io.post(payload,[field,1],ac.signal),/SC3_LEASE|INELIGIBLE|DISPATCH/);
+  await assert.rejects(io.post(payload,[field,1],ac.signal),/SC3_TICKET|DISPATCH/);
+  assert.equal(sent,0);
+ }
+});
+
+test('SC3 hạn mức chỉ gửi một lần, nhả khóa trước khi chờ và ghi đúng biên nhận',async()=>{
+ let locked=false,owner='claim',requests=0,writes=0,checks=0;
+ const db={async transaction(fn){
+  assert.equal(locked,false);locked=true;
+  try{return await fn(db)}finally{locked=false}
+ },async query(sql,args){
+  if(sql.includes('web_job')){
+   checks++;
+   assert.match(sql,/j\.status='processing' AND j\.lease_token=\$4 AND j\.lease_until>clock_timestamp\(\) AND a\.assignment_code=\$2 AND a\.content_version=\$3/);
+   assert.deepEqual(args,['job',code,version,'claim']);
+   assert.equal(sql.endsWith('FOR UPDATE OF j NOWAIT'),locked);
+   return {rows:owner===args[3]?[{course_id:'class',remaining_ms:90000}]:[]};
+  }
+  if(sql.startsWith('SELECT * FROM sc3_ai_budget'))return {rows:[{hold:1500,ceiling:9000}]};
+  if(sql.startsWith('SELECT COALESCE'))return {rows:[{used:0,uncertain:0}]};
+  writes++;
+  return {rows:[{ticket:args[0]}]};
+ }};
+ const send=async req=>{
+  requests++;assert.equal(locked,true);assert.equal(JSON.stringify(req).includes('claim'),false);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(locked,false);
+  return {gatewayMeta:{operation_id:req.ticket,model_id:req.model,thinking_level:'medium',provider:'google',
+   fallback_used:false,attempts:[{status:'success'}]},usageMetadata:{promptTokenCount:4,totalTokenCount:7,candidatesTokenCount:3}};
+ };
+ const {gateway}=rollout({db,send,content:{code,version:lesson.version},config:{allowedClassIds:['class'],
+  homework:{enabled:true},sentenceCompletion:{mode:'capped',courses:['class'],batch:'sc3-test'}}});
+ const spec={prompt:'test',maxOutputTokens:2048};
+ for(const token of [undefined,'',123]){
+  await assert.rejects(gateway.forJob('job',token).reserve(field,1,spec),/INELIGIBLE/);
+ }
+ assert.equal(checks,0);
+ owner='other';
+ await assert.rejects(gateway.forJob('job','claim').reserve(field,1,spec),/INELIGIBLE/);
+ assert.equal(writes,0);
+ owner='claim';
+ const io=gateway.forJob('job','claim'),ticket=await io.reserve(field,1,spec);
+ const payload={prompt:'test',model_id:'gemini-3.6-flash',thinking_level:'medium',anh_minh_hoa:'',
+  generation_config:{candidate_count:1,response_mime_type:'application/json',max_output_tokens:2048}};
+ const signal=new AbortController().signal;
+ await io.post(payload,[field,1],signal);
+ await io.record({id:field,ticket,tokens:7,elapsed:5});
+ await assert.rejects(io.post(payload,[field,1],signal),/DISPATCH/);
+ assert.deepEqual({requests,writes,checks},{requests:1,writes:3,checks:4});
 });

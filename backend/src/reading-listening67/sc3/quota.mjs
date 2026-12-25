@@ -1,4 +1,5 @@
 // Server-only. Hold the entire approved maximum. Token readings are never invoices.
+import {dispatchOnce} from './shared.mjs';
 import {createHash,randomUUID} from 'node:crypto';
 const digest=x=>createHash('sha256').update(x).digest('hex');
 const model='gemini-3.6-flash',positive=x=>Number.isSafeInteger(x)&&x>0;
@@ -16,7 +17,7 @@ export async function installQuota(db) {
 export function quotaGateway({db,batch,transport,eligible,maxMs=60000}){
  guard(typeof transport==='function'&&typeof eligible==='function'&&positive(maxMs)&&maxMs<=90000&&/^[a-z0-9-]{1,60}$/.test(batch));
  return {
- forJob(job){
+ forJob(job,leaseToken){
   guard(typeof job==='string'&&job.length>0);
   const pending=new Map();
   const key=(field,i)=>digest(JSON.stringify([job,field,i]));
@@ -24,7 +25,7 @@ export function quotaGateway({db,batch,transport,eligible,maxMs=60000}){
    guard(/^l6\.sc\.[ab]\.level[12]$/.test(field)&&Number.isInteger(i)&&i>=1&&i<=4&&maxOutputTokens===2048&&
     typeof prompt==='string'&&prompt.trim()&&Buffer.byteLength(prompt)<=3000,'SCOPE');
    const hash=digest(prompt),ticket=randomUUID(),k=key(field,i);
-   guard(await eligible({job,field,i,hash})===true,'INELIGIBLE');
+   guard(await eligible({job,leaseToken,field,i,hash})===true,'INELIGIBLE');
    await db.transaction(async tx=>{
     const b=(await tx.query("SELECT * FROM sc3_ai_budget WHERE batch=$1 AND NOT closed AND expires>clock_timestamp() FOR UPDATE",[batch])).rows[0];
     guard(b&&b.hold>=1500,'CLOSED');
@@ -42,9 +43,12 @@ export function quotaGateway({db,batch,transport,eligible,maxMs=60000}){
    guard(row&&!row.sent&&!signal.aborted&&digest(req.prompt)===row.hash&&req.model_id===model&&req.thinking_level==='medium'&&req.anh_minh_hoa===''&&
      g?.candidate_count===1&&g.response_mime_type==='application/json'&&g.max_output_tokens===2048,'DISPATCH');
    row.sent=true;
+   const canSend=async()=>await eligible({job,leaseToken,field,i,hash:row.hash})===true&&!signal.aborted;
+   guard(await canSend(),'INELIGIBLE');
    const q=await db.query("UPDATE sc3_ai_request r SET sent=now() FROM sc3_ai_budget b WHERE r.ticket=$1 AND b.batch=r.batch AND r.batch=$2 AND NOT b.closed AND b.expires>clock_timestamp() AND sent IS NULL RETURNING r.ticket",[row.ticket,batch]);
    guard(q.rows.length===1&&!signal.aborted,'CLOSED');
-   const result=await transport({batch,ticket:row.ticket,field,round:i,hash:row.hash,model,prompt:req.prompt,maxOutputTokens:2048,signal});
+   // A delayed budget write can outlive the claim. Keep the hold for reconciliation.
+   const result=await dispatchOnce(db,tx=>eligible({job,leaseToken,field,i,hash:row.hash},tx),signal,()=>transport({batch,ticket:row.ticket,field,round:i,hash:row.hash,model,prompt:req.prompt,maxOutputTokens:2048,signal}));
    const m=result?.gatewayMeta,u=result?.usageMetadata;
    const p=u?.promptTokenCount,n=u?.totalTokenCount,c=u?.candidatesTokenCount,t=u?.thoughtsTokenCount??0;
    guard(m?.operation_id===row.ticket&&m.model_id===model&&m.thinking_level==='medium'&&m.provider==='google'&&m.fallback_used===false&&

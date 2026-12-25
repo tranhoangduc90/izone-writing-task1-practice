@@ -11,9 +11,9 @@ export function sentenceRuntime(ctx,{courses,accounts=[],resumeCourses=[],gatewa
     (reviewOnly!==true&&typeof gateway?.forJob!=='function'&&!['reserve','post','record'].every(k=>typeof gateway?.[k]==='function'))||
     !['enqueue','status'].every(k=>typeof docs?.[k]==='function'))throw Error('SC3_SERVICES_REQUIRED');
  const judge=reviewOnly===true||gateway.forJob?null:createJudge(gateway);
- const grader=createGrader({...ctx,reviewOnly:reviewOnly===true,async judge(input,job){
+ const grader=createGrader({...ctx,reviewOnly:reviewOnly===true,async judge(input,job,leaseToken){
   if(reviewOnly===true)return {kind:'pending',guide:true,source:'ungraded',hint:'Phần nén chờ kiểm tra. Em không cần nộp lại.'};
-  try{const assess=judge??createJudge(gateway.forJob(job));return {...await assess(input),source:'ai'}}
+  try{const assess=judge??createJudge(gateway.forJob(job,leaseToken));return {...await assess(input),source:'ai'}}
   catch{return {kind:'pending',guide:true,source:'ungraded',hint:'Cần kiểm tra thêm. Em chưa phải sửa ô này.'}}
  }});
  async function selected(s,tx=db){
@@ -43,7 +43,7 @@ export function sentenceRuntime(ctx,{courses,accounts=[],resumeCourses=[],gatewa
  const store=createReading67WebStore({db,grader,jobScope:{code,version},beforeWrite:guard,
   beforeSubmit:async(tx,s)=>{await guard(tx,s);await beforeSubmit(tx,s)},
   afterSubmit:(tx,s,id)=>docs.enqueue(tx,s,id),resultSummary:r=>r.grading.summary});
- const worker=createReading67WebWorker({store,grader,onError:ctx.onError});
+ const worker=createReading67WebWorker({store,grader,passLease:true,onError:ctx.onError});
  const mutate=mutator(db,store);
  async function present(s,a){
   const result=expose(a);

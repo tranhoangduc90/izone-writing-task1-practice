@@ -21,6 +21,32 @@ function channel(config){
  };
 }
 
+// The lease is worker-only. Never store it in results, receipts or provider requests.
+export async function hasGradingLease(db,courses,job,leaseToken,shared,lock=false){
+ if(typeof leaseToken!=='string'||!leaseToken)return false;
+ const margin=shared?" + interval '55 seconds'":"";
+ const started=performance.now();
+ const {rows}=await db.query(
+  "SELECT a.course_id,extract(epoch from (j.lease_until-clock_timestamp()))*1000 AS remaining_ms FROM reading_listening67.web_job j JOIN reading_listening67.web_attempt a ON a.id=j.attempt_id "+
+  "WHERE j.id=$1 AND j.status='processing' AND j.lease_token=$4 AND j.lease_until>clock_timestamp()"+margin+
+  " AND a.assignment_code=$2 AND a.content_version=$3"+(lock?" FOR UPDATE OF j NOWAIT":""),[job,code,version,leaseToken]);
+ return rows.length===1&&courses.includes(String(rows[0].course_id))&&
+  (!lock||Number(rows[0].remaining_ms)>performance.now()-started);
+}
+
+// Lock only through initiation. The provider response is awaited outside the transaction.
+// Never re-enter dispatch, even if the transaction wrapper retries after a commit error.
+export async function dispatchOnce(db,owned,signal,start){
+ let pending,started=false;
+ await db.transaction(async tx=>{
+  if(started||signal?.aborted||!await owned(tx)||signal?.aborted)throw Error('SC3_LEASE');
+  started=true;
+  pending=Promise.resolve(start());
+  pending.catch(()=>{}); // May reject before COMMIT. The caller still observes the original error.
+ });
+ return pending;
+}
+
 export function sharedGateway({db,config,courses}){
  return leasedGateway(db,courses,channel(config));
 }
@@ -28,7 +54,7 @@ export function sharedGateway({db,config,courses}){
 // The non-validation K67 worker holds an exclusive 15-minute lease. Expired
 // jobs go to review. Never retry a failed POST or dispatch outside its lease.
 export function leasedGateway(db,courses,send){
- return {forJob(job){
+ return {forJob(job,leaseToken){
   let ticket=null,field,round=0;
   return {timeoutMs,maxOutputTokens,
    async reserve(id,i,{prompt,maxOutputTokens:limit}){
@@ -37,11 +63,7 @@ export function leasedGateway(db,courses,send){
      throw Error('SC3_SCOPE');
     field=id;
     ticket={id,i,prompt,ready:false};
-    const {rows}=await db.query(
-     "SELECT a.course_id FROM reading_listening67.web_job j JOIN reading_listening67.web_attempt a ON a.id=j.attempt_id "+
-     "WHERE j.id=$1 AND j.status='processing' AND j.lease_token IS NOT NULL AND j.lease_until>clock_timestamp()+interval '55 seconds' "+
-     "AND a.assignment_code=$2 AND a.content_version=$3",[job,code,version]);
-    if(rows.length!==1||!courses.includes(String(rows[0].course_id)))throw Error('SC3_LEASE');
+    if(!await hasGradingLease(db,courses,job,leaseToken,true))throw Error('SC3_LEASE');
     ticket.ready=true;
     return ticket;
    },
@@ -51,7 +73,7 @@ export function leasedGateway(db,courses,send){
        payload.generation_config?.max_output_tokens!==maxOutputTokens)throw Error('SC3_TICKET');
     ticket.ready=false;
     try{
-     const result=await send(payload,signal);
+     const result=await dispatchOnce(db,tx=>hasGradingLease(tx,courses,job,leaseToken,true,true),signal,()=>send(payload,signal));
      const m=result.gatewayMeta,usage=result.usageMetadata||result.usage||m?.usage;
      const tokens=usage?.totalTokenCount??usage?.total_tokens;
      if(m?.model_id!==payload.model_id||m.thinking_level!=='medium'||!m.worker||
@@ -62,7 +84,8 @@ export function leasedGateway(db,courses,send){
      const fenced=typeof part?.text==='string'&&/^\s*\x60{3}(?:json)?\s*([\s\S]+?)\s*\x60{3}\s*$/i.exec(part.text);
      if(fenced)part.text=fenced[1];
      return {...result,usageMetadata:{...usage,totalTokenCount:tokens}};
-    }catch{
+    }catch(error){
+     if(error?.message==='SC3_LEASE')throw error;
      console.warn(JSON.stringify({event:'reading_sc3_unconfirmed',field,round:i}));
      throw Error('SC3_UNCONFIRMED');
     }

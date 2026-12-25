@@ -68,7 +68,7 @@ export function createGrader({db,reading67AnswerFingerprint,judge,previousFor,re
   prepareWeb(answers,operationId){
    return {answers,operationId,sourceDigest:reading67AnswerFingerprint(inspectWeb(answers).parsed)};
   },
-  async finish({answers,operationId,sourceDigest}){
+  async finish({answers,operationId,sourceDigest},{leaseToken}={}){
    const previous=await db.query(
     'SELECT r.data FROM reading_listening67.web_job j JOIN reading_listening67.web_attempt a ON a.id=j.attempt_id '+
     'JOIN reading_listening67.web_attempt b ON (b.owner_id,b.course_id,b.assignment_code,b.content_version,b.run_no,b.grader_hash)=(a.owner_id,a.course_id,a.assignment_code,a.content_version,a.run_no,a.grader_hash) '+
@@ -95,7 +95,7 @@ export function createGrader({db,reading67AnswerFingerprint,judge,previousFor,re
       return {kind:old.kind,hint:old.hint,coaching:old.coaching,source:'ai',reused:true};
      }
     }
-    return judge(input,operationId);
+    return judge(input,operationId,leaseToken);
    }
    const {feedback,changed}=await grade(answers,prior,judge?assess:null);
    const target_results=ids.map(target_id=>({target_id,verdict:['reference','pending'].includes(feedback[target_id].kind)?'ungraded':feedback[target_id].kind}));

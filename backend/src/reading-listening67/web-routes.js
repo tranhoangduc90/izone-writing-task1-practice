@@ -113,7 +113,7 @@ export function createReading67WebRouter({sc3,store,content,grader,authenticate,
     }));
   }
   if(identity){
-    router.get('/config',route(async(_q,r)=>{await ownerEntry?.refresh?.();r.json({ok:true,version:4,autoRole:true,title:content.title,code:content.code,lesson:content.lesson||10,type:content.type||'materials',...config,capabilities:{compactDraftAck:true,stateStream:observing,practiceState:observing&&!!practice},...(ownerEntry?{ownerEntry:ownerEntry.publicPolicy}:{})});}));
+    router.get('/config',route(async(_q,r)=>{await ownerEntry?.refresh?.();r.json({ok:true,version:4,autoRole:true,title:content.title,code:content.code,lesson:content.lesson||10,type:content.type||'materials',...config,accountRequired:!!identity.enrollment,capabilities:{compactDraftAck:true,stateStream:observing,practiceState:observing&&!!practice},...(ownerEntry?{ownerEntry:ownerEntry.publicPolicy}:{})});}));
     if(ownerEntry||classroomHomework)router.get('/entry',route(async(q,r)=>{
       requireOpen();
       const documentId=parse(documentIdInput,q.query.documentId);
@@ -121,11 +121,11 @@ export function createReading67WebRouter({sc3,store,content,grader,authenticate,
       if(!entry)throw new WebGradingError('HOMEWORK_ENTRY_NOT_FOUND',404);
       r.set('Cache-Control','no-store').json({ok:true,entry});
     }));
-    router.get('/classes',route(async(_q,r)=>r.json({ok:true,classes:await identity.classes()})));
-    router.get('/classes/:classId/students',route(async(q,r)=>r.json({ok:true,students:await identity.roster(q.params.classId)})));
+    router.get('/classes',route(async(_q,r)=>r.json({ok:true,classes:await (identity.enrollment??identity).classes()})));
+    router.get('/classes/:classId/students',route(async(q,r)=>r.json({ok:true,students:await (identity.enrollment??identity).roster(q.params.classId)})));
     const identityInput=z.object({studentRef:z.uuid().optional(),identity:z.object({authority:z.literal('erp-contact'),id:z.string().regex(/^[1-9]\d{0,18}$/)}).strict().optional(),classCode:z.string().regex(/^[A-Z0-9._-]{2,32}$/).optional()}).strict().refine(v=>!!v.studentRef!==!!v.identity);
-    router.post('/identity/resolve',route(async(q,r)=>r.json(await identity.resolve(parse(identityInput,q.body)))));
-    router.post('/student/login',route(async(q,r)=>{requireOpen();const selected=parse(ref,q.body);if(ownerEntry&&q.headers[READING_ENTRY_HEADER])await ownerEntry.assert(q.headers[READING_ENTRY_HEADER],{ownerId:selected.studentRef,courseId:selected.classId});r.json(await identity.loginStudent(selected));}));
+    router.post('/identity/resolve',route(async(q,r)=>r.json(await (identity.enrollment??identity).resolve(parse(identityInput,q.body)))));
+    router.post('/student/login',route(async(q,r)=>{requireOpen();const selected=parse(ref,q.body);if(ownerEntry&&q.headers[READING_ENTRY_HEADER])await ownerEntry.assert(q.headers[READING_ENTRY_HEADER],{ownerId:selected.studentRef,courseId:selected.classId});r.json(await identity.loginStudent(selected,{code:content.code,ticket:/^Bearer ([\w-]{43})$/.exec(q.headers.authorization||'')?.[1]}));}));
     router.post('/student/logout',route(async(q,r)=>{await classroomHomework?.logout(q);await identity.logoutStudent(q);r.json({ok:true});}));
     router.post('/teacher/login',route(async(q,r)=>r.json(await identity.loginTeacher(q,r,parse(z.object({credential:z.string().min(10).max(10000),remember:z.boolean().default(true)}).strict(),q.body)))));
     router.post('/teacher/logout',route(async(q,r)=>{if(q.headers['x-izone-csrf']!=='1')throw new WebGradingError('CSRF_REJECTED',403);await identity.logoutTeacher(q,r);r.json({ok:true});}));

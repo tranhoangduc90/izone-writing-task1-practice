@@ -93,10 +93,10 @@ function classroomIdeasEntry(input,activity) {
     uuid.test(input.studentRef||'') && Number.isSafeInteger(input.contentVersion) && input.contentVersion===1;
 }
 
-const classroomGuidedSource = Object.freeze({lesson5:'lesson4',lesson7:'lesson6',lesson9:'lesson8',lesson11:null,lesson13:null});
+const classroomGuidedSource = Object.freeze({lesson5:'lesson4',lesson7:'lesson6',lesson9:'lesson8',lesson11:null,lesson13:null,lesson15:null});
 function classroomGuidedEntry(input) {
   if (!object(input) || !Object.hasOwn(classroomGuidedSource,input.activity)) fail('WRITING_ENTRY_REQUIRED',403);
-  const match = /^hw-classroom-writing-(lesson(?:[579]|11|13))-([1-9][0-9]{0,19})-([1-9][0-9]{0,19})$/.exec(input.assignmentId||'');
+  const match = /^hw-classroom-writing-(lesson(?:[579]|11|13|15))-([1-9][0-9]{0,19})-([1-9][0-9]{0,19})$/.exec(input.assignmentId||'');
   if (match?.[1]!==input.activity || input.classRef!=='classroom-'+match[2] || !uuid.test(input.studentRef||'') ||
       (input.contentVersion!==1 && (input.activity!=='lesson9' || input.contentVersion!==2)))
     fail('WRITING_ENTRY_REQUIRED',403);
@@ -788,10 +788,10 @@ export function createService({store, roster, lesson9Snapshot, secret, practiceR
       const {activity,classRef,studentRef,writingEntry,key}=target;
       const lesson=lessonFor(activity);
       const fashion=activity==='lesson9';
-      if (activity === 'lesson11' || activity === 'lesson13') {
+      if (activity === 'lesson11' || activity === 'lesson13' || activity === 'lesson15') {
         if (!isMulti(lesson) || !isWhole(lesson) || !isPrepared(lesson) || isBodyOutline(lesson) || input.source != null)
           fail('WRITING_ENTRY_MISMATCH',409);
-        if(activity==='lesson13'&&input.sourceClass){
+        if(['lesson13','lesson15'].includes(activity)&&input.sourceClass){
           const from=input.sourceClass;
           if(!/^IC[0-9]+$/.test(from))fail('WRITING_ENTRY_MISMATCH',409);
           const existing=await store.readIdentity(key);
@@ -862,11 +862,11 @@ export function createService({store, roster, lesson9Snapshot, secret, practiceR
       const session=await store.readIdentity(target.key);
       if(!session)fail('SESSION_NOT_FOUND',404);
       assertClassroomGuidedSession(session,target);
-      if (target.activity === 'lesson11' || target.activity === 'lesson13') {
+      if (target.activity === 'lesson11' || target.activity === 'lesson13' || target.activity === 'lesson15') {
         const lesson = lessonFor(target.activity);
         const policy = workflowFor(session);
         // Match Check: only partial agreement requires a position limit.
-        const handoff = target.activity === 'lesson13'
+        const handoff = ['lesson13','lesson15'].includes(target.activity)
           ? {...policy,fields:{...policy.fields,outline:requiredFields(session,'outline')}}
           : policy;
         const {one,sections,responses,complete}=effectiveOutline(session,handoff);

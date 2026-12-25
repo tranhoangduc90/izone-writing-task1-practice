@@ -9,6 +9,11 @@ const lesson2Listening = '67-listening-scandinavian-studies';
 const listeningAnchor = 'NHẤN VÀO ĐÂY ĐỂ LUYỆN TẬP LISTENING';
 const readingOld = '67-reading-materials-beyond-concrete-matching-information-nen-cap-1';
 
+test('Lawbreakers is a single distinct Writing button',()=>{
+  const law='hw-writing-67-lawbreakers';
+  assert.equal(findWritingHomeworkCode(doc(law)),law);
+  assert.throws(()=>findWritingHomeworkCode(doc(law,'hw-writing-67-young-leaders')));
+});
 test('Writing 13 marker is distinct from Traffic and ambiguous copies are rejected',()=>{
   const young='hw-writing-67-young-leaders',traffic='hw-writing-67-traffic-congestion';
   for(const code of [young,traffic])assert.equal(findWritingHomeworkCode(doc(code)),code);

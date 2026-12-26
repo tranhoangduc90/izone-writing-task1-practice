@@ -69,6 +69,23 @@ const messagesByStage = {
 
 export const lesson4Stages = Object.keys(messagesByStage);
 
+export const followUpInstruction =
+  'Nếu có mốc summary, thêm followUps là danh sách theo thứ tự mọi tin user sau mốc summary đó. ' +
+  'Mỗi mục có id của tin user và decision là unchanged (rõ ràng không sửa ý, ví dụ chỉ cảm ơn), ' +
+  'revised (đã sửa ý hoặc lập trường) hoặc unclear (không đủ căn cứ). Không đoán unchanged khi chưa rõ.';
+
+// A later learner turn needs positive evidence. Never ask for a second analysis.
+export function summaryStillCurrent(messages, summary, followUps) {
+  const turns = messages.slice(summary + 1).filter(turn => turn.role === 'user');
+  if (!turns.length) return true;
+  if (!Array.isArray(followUps) || followUps.length !== turns.length ||
+      turns.some((turn, i) => followUps[i]?.id !== turn.id ||
+        !['unchanged', 'revised'].includes(followUps[i].decision))) {
+    throw error('SHARE_CONTEXT_INSUFFICIENT', 503);
+  }
+  return followUps.every(turn => turn.decision === 'unchanged');
+}
+
 export const stageStatesInstruction =
   'Bổ sung stageStates, là object có đủ tên các mốc đã giao. ' +
   'Dùng found cho mốc có milestone tương ứng, not_observed cho mốc chưa làm trong phần hội thoại đọc được, ' +
@@ -167,7 +184,7 @@ export async function verifyLesson4Conversation(conversation, analyze) {
   verifyWritingStageStates(evidence, lesson4Stages, found);
   const missing = lesson4Stages.find(stage => !found.has(stage));
   if (missing) return rejected(missing);
-  if (summary <= latestAnswer) return rejected('summary');
+  if (summary <= latestAnswer || !summaryStillCurrent(eligible, summary, evidence.followUps)) return rejected('summary');
   return {
     status: 'accepted',
     policy: LESSON4_SHARE_POLICY,
@@ -199,7 +216,7 @@ export function lesson4ShareAnalyzer(callAI) {
       'Trả JSON {"milestones":[...]}. Trả tất cả chặng đủ bằng chứng, bỏ riêng chặng còn thiếu. Với analysis, reasons, effects và opinion, dùng {"stage":"analysis","promptId":"id của câu hỏi ngay trước","answerId":"id của tin nhắn học viên"} với stage tương ứng.',
       'Với ideas dùng {"stage":"ideas","body1AnswerIds":["id của tin nhắn học viên"],"body2AnswerIds":["id của tin nhắn học viên"]}. Mỗi danh sách chứa một hoặc hai ID khác nhau đủ chứng minh hai lựa chọn của thân đó. Với summary dùng {"stage":"summary","promptId":"id của tin tổng kết của trợ lý","answerId":null}.',
       'Mỗi cặp promptId và answerId phải nằm trong một lượt hỏi–đáp, không có bất kỳ tin assistant nào chen giữa. Ví dụ t3 assistant hỏi, t4 user phân tích, t5 assistant mời chốt, t6 user chốt: chỉ ghép t3 với t4 hoặc t5 với t6. Có thể dùng cùng cặp cho reasons, effects và opinion nếu chính lượt đó đủ cả ba. Nếu chat dừng ở t6 thì summary là not_observed, vẫn ghi các mốc trước với cặp đúng.',
-      stageStatesInstruction,
+      stageStatesInstruction, followUpInstruction,
       'Một đề xuất của chatbot được tính là lựa chọn khi học viên đồng ý rõ với đúng ý hoặc đúng nhóm ý. Nếu sau đó học viên thay, bổ sung hoặc bỏ ý, dùng lượt chốt cuối. Ví dụ tổng kết lập trước lượt đổi ý không chứng minh summary.',
       'Chỉ chọn answerId và ID trong body1AnswerIds, body2AnswerIds từ learnerTurnIds. Với analysis, reasons, effects và opinion, sao chép nguyên một cặp trong adjacentQuestionPairs. Tin assistant tự viết “em chọn”, kể cả trả lời ngay sau khi chatbot hỏi, không có trong learnerTurnIds và không chứng minh mốc của học viên.',
       JSON.stringify({ topic, stages, learnerTurnIds, adjacentQuestionPairs, messages }),

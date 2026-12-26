@@ -243,6 +243,13 @@ export function createReading67WebRouter({sc3,store,content,grader,authenticate,
       throw new WebGradingError('ANNOTATION_LIMIT',400,{limit:ANNOTATION_LIMIT});
     r.json(saveResponse(q,await store.save(scope(q),parse(lessonSaveInput,q.body))));
   }));
+  router.get('/submit-receipt',route(async(q,r)=>{
+    r.set('Cache-Control','private, no-store');
+    const positive=z.string().regex(/^[1-9][0-9]{0,9}$/).transform(Number).pipe(z.number().int().max(2147483647));
+    const input=parse(z.object({requestId:z.uuid(),revision:positive,runNo:positive}).strict(),q.query);
+    const receipt=await store.readSubmitReceipt(scope(q),input);
+    r.json({ok:true,receipt});
+  }));
   router.post('/submit',route(async(q,r)=>r.status(202).json({ok:true,...await store.submit(scope(q),parse(submitInput,q.body))})));
   router.get('/attempts',route(async(q,r)=>r.json({ok:true,attempts:await store.history(scope(q)),archives:await store.archives(scope(q)),firstCompleted:await store.firstCompleted(scope(q))})));
   router.post('/reset',route(async(q,r)=>r.json(draftReceipt(q,r,await store.reset(scope(q),parse(z.object({baseRevision:z.number().int().nonnegative(),mutationId:z.uuid()}).strict(),q.body))))));

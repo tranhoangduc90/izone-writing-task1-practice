@@ -10,7 +10,7 @@ import { createApi } from '../src/http.mjs';
 import { createService } from '../src/service.mjs';
 import { createStore } from '../src/store.mjs';
 import {
-  createLesson4ShareWorker, lesson4ShareAnalyzer, lesson4Stages, practiceStatus, queueLesson4Share, LESSON4_SHARE_POLICY,
+  summaryStillCurrent as check, createLesson4ShareWorker, lesson4ShareAnalyzer, lesson4Stages, practiceStatus, queueLesson4Share, LESSON4_SHARE_POLICY,
   LESSON4_STARTER, LESSON4_TOPIC, verifyLesson4Conversation,
 } from '../src/writing-lesson4-share.mjs';
 
@@ -136,15 +136,18 @@ test('Share unlocks only its Writing session and gates the native HTTP save and 
     renderJob: () => 'Outline grading fixture',
   });
   let splitAnalyses = 0;
+  let followUpCalls=0;
   const worker = createLesson4ShareWorker({
     store,
     readShare: async url => {
       if (url === shareUrl(4)) throw Error('reader unavailable');
       if (url === shareUrl(5)) return readSpeakingShare(url);
+      if (url === shareUrl(7)) return {messages:[...complete.messages,{id:'m12',role:'user',text:'Còn ý kia thì sao?'}]};
       if (url === shareUrl(6)) return splitChoices;
       return { messages: complete.messages.slice(0, url === LESSON4_STARTER ? 2 : url === shareUrl(2) ? 10 : 12) };
     },
     analyze: async ({ messages }) => {
+      if (messages.at(-1).id === 'm12') followUpCalls++;
       if (messages.at(-1).id === 'm17') {
         splitAnalyses += 1;
         if (splitAnalyses === 1) {
@@ -284,4 +287,32 @@ test('Share unlocks only its Writing session and gates the native HTTP save and 
   assert.equal(changed.body.session.steps.body1_topic.status, 'revision');
   assert.equal(changed.body.session.steps.body2_topic.status, 'passed');
   assert.equal(changed.body.session.steps.body1_topic.history.length, 1);
+
+  // A different session keeps its URL while waiting for review, even across queue polls.
+  const reviewPath='/sessions/'+other.session.ref+'/practice';
+  const candidate={url:shareUrl(7),requestId:'followup-7'};
+  const queueReview=()=>call(reviewPath,{method:'POST',token:other.token,body:candidate});
+  assert.equal((await queueReview()).status,202);
+  assert.equal(await worker(),true);
+  const review=(await call(reviewPath,{token:other.token})).body.practice;
+  assert.equal(review.status,'needs_review');
+  assert.equal(review.url,candidate.url);
+  await queueReview();
+  assert.equal(await worker(),false);
+  assert.equal(followUpCalls,1);
+});
+
+test('After summary only explicit unchanged evidence accepts all later user turns',()=>{
+  const turn=(id,role='user')=>({id,role});
+  const msg=[turn('before'),turn('summary','assistant')];
+  const a=turn('a'),b=turn('b'),c=turn('c','assistant');
+  const u={id:'a',decision:'unchanged'},v={id:'b',decision:'unchanged'};
+  assert.equal(check(msg,1),true);
+  assert.equal(check([...msg,c],1),true);
+  assert.equal(check([...msg,a,c,b],1,[u,v]),true);
+  assert.equal(check([...msg,a,c,b],1,[u,{...v,decision:'revised'}]),false);
+  assert.equal(check([...msg,a,c,b],1,[{...u,decision:'revised'},v]),false);
+  for(const evidence of [undefined,null,{0:u,1:v,length:2},[],[u],[u,v,u],[v,u],[u,u],[null,v],[u,{...v,decision:'unclear'}],[u,{id:'b'}]]){
+   assert.throws(()=>check([...msg,a,c,b],1,evidence),{code:'SHARE_CONTEXT_INSUFFICIENT',status:503});
+  }
 });

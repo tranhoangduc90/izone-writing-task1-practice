@@ -3,6 +3,7 @@ import {readFile} from 'node:fs/promises';
 import {randomUUID} from 'node:crypto';
 import vm from 'node:vm';
 import {sha256,WebGradingError,reading67AnswerFingerprint} from './web-grader.js';
+import {duplicateTarget,rejectionUnchanged} from './web-validation-runner.js';
 import {checkedItems} from './web-checked-items.js';
 const DEFAULT_VERSION='reading-headings-validation-20261029-v1';
 const clone=v=>JSON.parse(JSON.stringify(v));
@@ -86,9 +87,21 @@ export async function loadReading67CtaGrader({snapshotPath,expectedSha256,provid
   )});
   async function pending(){const hash=digest({value:state.value,approved:state.approved});state.stalledRounds=hash===state.lastProgressHash?(state.stalledRounds||0)+1:0;state.lastProgressHash=hash;await checkpoint();throw new WebGradingError('AI_REPAIR_PENDING',202,{state});}
   const ids=prepared.graded.semantic_targets.map(t=>t.target_id);
+  async function hold(id){
+   if(id)state.issues.push({targetId:id,fields:['*'],code:'AI_TARGET_DUPLICATE',message:'Ô xuất hiện nhiều lần.'});
+   state.phase='needs_review';
+   await checkpoint();
+   fail('AI_VALIDATION_NEEDS_REVIEW',409);
+  }
+  if(state.phase==='needs_review')fail('AI_VALIDATION_NEEDS_REVIEW',409);
+  const duplicate=duplicateTarget(state.value);
+  if(duplicate)return hold(duplicate);
   if(!prepared.prompt){state.phase='complete';state.reviewedHash=digest([]);await checkpoint();}
   else if(state.phase!=='complete'){
    const phase=options.recoveredRound?.phase||state.phase;
+   // Older checkpoints do not distinguish a content rejection from a structural issue.
+   const rejected=phase==='repair'&&state.issues.length&&state.value&&
+    (state.issues.some(i=>i.code==='AI_CONTENT_REJECTED')||!check(state.value,prepared).length);
    const selected=phase==='review'?ids.filter(id=>state.approved[id]!==digest(state.value.results.find(r=>r.target_id===id))):state.issues.some(i=>!i.targetId)?ids:state.issues.map(i=>i.targetId);
    const context=selected.map(id=>({target:prepared.graded.semantic_targets.find(t=>t.target_id===id),current:state.value?.results?.find(r=>r.target_id===id),issues:state.issues.filter(i=>!i.targetId||i.targetId===id)}));
    const instruction=phase==='review'?'Kiểm độc lập ý nghĩa, kết luận, nhận xét và hướng sửa theo đúng rubric/nguồn. Không tự đổi kết quả. Trả {"results":[{"target_id":"...","accepted":true,"fields":[],"problems":[]}]}. Nếu sai, accepted=false, fields chỉ gồm verdict,error_code,feedback,next_step và problems nêu lý do cụ thể.': 'Chỉ bổ sung các trường được liệt kê trong issues.fields; * cho phép trả toàn bộ kết quả của đúng ô đó. Trả {"results":[{"target_id":"...",...trường được phép}]}. Không đổi trường đã hợp lệ. feedback/next_step cho ô chưa đạt dài 18–400 ký tự, cụ thể bằng tiếng Việt; next_step bắt đầu Lần sau,. correct có error_code,feedback,next_step null.';
@@ -104,23 +117,35 @@ export async function loadReading67CtaGrader({snapshotPath,expectedSha256,provid
    state.round++;state.lastCallId=callId;
    try{
     const value=decode(response);
+    const repeated=duplicateTarget(value);
+    if(repeated){
+     if(phase==='initial'){state.value=value;state.originalResponse=response;}
+     return hold(repeated);
+    }
     if(phase==='initial'){state.value=value;state.originalResponse=response;await options.onProviderResponse?.(response);}
     else if(phase==='repair'){
      if(Object.keys(value).join(',')!=='results'||!Array.isArray(value.results))throw Error('AI_REPAIR_SCHEMA_INVALID');
-     if(!state.value||state.issues.some(i=>!i.targetId))state.value={schema_version:config.ai_schema_version,lesson_id:config.lesson_id,grading_contract_version:config.grading_contract_version,results:[]};
+     let candidate=clone(state.value||null);
+     if(!candidate||state.issues.some(i=>!i.targetId))candidate={schema_version:config.ai_schema_version,lesson_id:config.lesson_id,grading_contract_version:config.grading_contract_version,results:[]};
      const seen=new Set();for(const patch of value.results){
       if(!selected.includes(patch.target_id)||seen.has(patch.target_id))throw Error('AI_REPAIR_TARGET_MISMATCH');seen.add(patch.target_id);
       const allowed=state.issues.filter(i=>!i.targetId||i.targetId===patch.target_id).flatMap(i=>i.fields);
       if(Object.keys(patch).some(k=>k!=='target_id'&&!fields.includes(k)||k!=='target_id'&&!allowed.includes('*')&&!allowed.includes(k)))throw Error('AI_REPAIR_LOCKED_FIELD');
-      const at=state.value.results.findIndex(r=>r.target_id===patch.target_id),old=at<0?{target_id:patch.target_id}:state.value.results[at],next={...old,...patch};if(at<0)state.value.results.push(next);else state.value.results[at]=next;
+      const at=candidate.results.findIndex(r=>r.target_id===patch.target_id),old=at<0?{target_id:patch.target_id}:candidate.results[at],next={...old,...patch};if(at<0)candidate.results.push(next);else candidate.results[at]=next;
      }
+     if(rejected){
+      const issues=state.issues.flatMap(i=>i.fields.map(field=>({code:'AI_CONTENT_REJECTED',targetId:i.targetId,field})));
+      const steps=value=>Object.fromEntries(value.results.map(row=>[row.target_id,row.next_step]));
+      if(rejectionUnchanged({issues,aiValue:state.value,nextSteps:steps(state.value)},candidate,steps(candidate)))return hold();
+     }
+     state.value=candidate;
     }else{
      if(Object.keys(value).join(',')!=='results'||!Array.isArray(value.results)||value.results.length!==selected.length||new Set(value.results.map(r=>r.target_id)).size!==selected.length)throw Error('AI_REVIEW_INVALID');
      const issues=[];
-     for(const row of value.results){if(!selected.includes(row.target_id)||typeof row.accepted!=='boolean'||!Array.isArray(row.fields)||row.fields.some(f=>!fields.includes(f))||!Array.isArray(row.problems)||row.problems.some(p=>typeof p!=='string'||p.length<10)||row.accepted&&(row.fields.length||row.problems.length)||!row.accepted&&(!row.fields.length||!row.problems.length))throw Error('AI_REVIEW_INVALID');if(row.accepted)state.approved[row.target_id]=digest(state.value.results.find(r=>r.target_id===row.target_id));else issues.push({targetId:row.target_id,fields:row.fields,message:row.problems.join(' ')});}
+     for(const row of value.results){if(!selected.includes(row.target_id)||typeof row.accepted!=='boolean'||!Array.isArray(row.fields)||row.fields.some(f=>!fields.includes(f))||!Array.isArray(row.problems)||row.problems.some(p=>typeof p!=='string'||p.length<10)||row.accepted&&(row.fields.length||row.problems.length)||!row.accepted&&(!row.fields.length||!row.problems.length))throw Error('AI_REVIEW_INVALID');if(row.accepted)state.approved[row.target_id]=digest(state.value.results.find(r=>r.target_id===row.target_id));else issues.push({code:'AI_CONTENT_REJECTED',targetId:row.target_id,fields:row.fields,message:row.problems.join(' ')});}
      if(issues.length){state.issues=issues;state.phase='repair';return pending();}
     }
-   }catch(error){if(error.code==='AI_REPAIR_PENDING')throw error;if(error.code==='AI_IDENTITY_MISMATCH')throw error;state.lastRepairError={message:error.message};if(phase==='initial')state.issues=[{targetId:null,fields:['*'],message:'Phản hồi chưa đọc được.'}];state.phase=phase==='review'?'review':'repair';return pending();}
+   }catch(error){if(rejected)return hold();if(error.code==='AI_REPAIR_PENDING')throw error;if(error.code==='AI_IDENTITY_MISMATCH')throw error;state.lastRepairError={message:error.message};if(phase==='initial')state.issues=[{targetId:null,fields:['*'],message:'Phản hồi chưa đọc được.'}];state.phase=phase==='review'?'review':'repair';return pending();}
    delete state.lastRepairError;
    state.issues=check(state.value,prepared);if(state.issues.length){state.phase='repair';return pending();}
    if(ids.some(id=>state.approved[id]!==digest(state.value.results.find(r=>r.target_id===id)))){state.phase='review';return pending();}

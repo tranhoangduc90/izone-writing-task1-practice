@@ -6,6 +6,40 @@ import {resolveSourceEvidence, sourceEvidencePositions, SOURCE_REFERENCE_RULE} f
 const clone=value=>JSON.parse(JSON.stringify(value));
 const canonical=value=>JSON.stringify(value,(_k,v)=>v&&typeof v==='object'&&!Array.isArray(v)?Object.fromEntries(Object.entries(v).sort(([a],[b])=>a.localeCompare(b))):v);
 const sha256=value=>createHash('sha256').update(value).digest('hex');
+// A duplicate has no reliable winning row. Preserve the response for reconciliation.
+export function duplicateTarget(value) {
+  const seen=new Set();
+  if(!Array.isArray(value?.results))return null;
+  for(const row of value.results){
+    const id=row?.target_id;
+    if(typeof id!=='string'||!id)continue;
+    if(seen.has(id))return id;
+    seen.add(id);
+  }
+  return null;
+}
+
+function comparable(value) {
+  if(typeof value==='string')return value.trim().replace(/\s+/gu,' ');
+  if(Array.isArray(value))return value.map(comparable).sort((a,b)=>canonical(a).localeCompare(canonical(b)));
+  if(value&&typeof value==='object')return Object.fromEntries(Object.entries(value).map(([k,v])=>[k,comparable(v)]));
+  return value;
+}
+
+export function rejectionUnchanged(state,nextValue,nextSteps) {
+  const fieldValue=(value,steps,id,field)=>{
+    if(field==='next_step')return steps?.[id];
+    const row=value?.results?.find(item=>item?.target_id===id);
+    return field==='result'?row:row?.[field];
+  };
+  return state.issues.some(({code,targetId,field})=>{
+    if(code!=='AI_CONTENT_REJECTED')return false;
+    const before=fieldValue(state.aiValue,state.nextSteps,targetId,field);
+    const after=fieldValue(nextValue,nextSteps,targetId,field);
+    return canonical(comparable(before))===canonical(comparable(after));
+  });
+}
+
 export function createReading67ValidationRunner({version,chooseIssue,feedbackStatesProblem,publicTextAllowed,decode,supplementalJson,callProvider,normalizeSpace,WebGradingError,promptRules=''}){
  const VALIDATION_VERSION=version,helpers={normalizeSpace};
   const auditRow=(state,id)=>Array.isArray(state.aiValue?.results)?state.aiValue.results.find(t=>t?.target_id===id):undefined;
@@ -63,8 +97,16 @@ export function createReading67ValidationRunner({version,chooseIssue,feedbackSta
     const targets=prepared.graded.semantic_targets,decisionProfile=prepared.graded.stability_decision_profile;
     const pending=async()=>{const progress=sha256(canonical({aiValue:state.aiValue,nextSteps:state.nextSteps||{},approved:state.approved||{}}));state.stalledRounds=state.lastProgressHash===progress?(state.stalledRounds||0)+1:0;state.lastProgressHash=progress;await onCheckpoint(state);throw new WebGradingError('AI_REPAIR_PENDING',202,{state});};
     if(state.phase==='needs_review')throw new WebGradingError('AI_VALIDATION_NEEDS_REVIEW',409);
+    const hold=async(id)=>{
+      if(id)state.issues=[...(state.issues||[]),{targetId:id,field:'target_id',scope:'audit',code:'AI_TARGET_DUPLICATE',message:'Ô xuất hiện nhiều lần.'}];
+      state.phase='needs_review';
+      await onCheckpoint(state);
+      throw new WebGradingError('AI_VALIDATION_NEEDS_REVIEW',409,{issues:state.issues});
+    };
     // The rejected provider response remains in the round log and job until replaced.
     if(!state.aiValue&&!state.targetRetries&&options.replayResponse&&!options.recoveredRound){state.originalResponse=options.replayResponse;try{state.aiValue=decode(options.replayResponse,prepared);}catch(error){state.issues=[{targetId:null,scope:'response',code:'AI_RESPONSE_INVALID',message:error.message}];state.phase='repair';}}
+    const previousDuplicate=duplicateTarget(state.aiValue);
+    if(previousDuplicate)return hold(previousDuplicate);
     const phase=options.recoveredRound?.phase||state.phase;
     if(options.recoveredRound||phase==='initial'&&!state.aiValue||phase==='repair'||phase==='review'){
       const prompt=phase==='initial'?{...prepared.prompt}:supplementPrompt(prepared,state,phase,evidenceSources);
@@ -91,6 +133,8 @@ export function createReading67ValidationRunner({version,chooseIssue,feedbackSta
         try{
           const supplement=supplementalJson(response,prepared);
           if(!Array.isArray(supplement.results))throw new WebGradingError('AI_REPAIR_SCHEMA_INVALID',503);
+          const duplicate=duplicateTarget(supplement);
+          if(duplicate)return hold(duplicate);
           const coreIssues=state.issues.filter(i=>i.field!=='next_step'),coreRows=[],nextSteps={...(state.nextSteps||{})},seen=new Set();
           for(const patch of supplement.results){
             if(!targets.some(t=>t.target_id===patch?.target_id))throw new WebGradingError('AI_REPAIR_TARGET_MISMATCH',503);
@@ -106,13 +150,18 @@ export function createReading67ValidationRunner({version,chooseIssue,feedbackSta
           }
           if(coreRows.length&&coreIssues.length===0)throw new WebGradingError('AI_REPAIR_LOCKED_FIELD',503);
           const nextValue=coreIssues.length?mergeRepair(state.aiValue,{results:coreRows},coreIssues,targets,decisionProfile):state.aiValue;
+          if(rejectionUnchanged(state,nextValue,nextSteps))return hold();
           state.aiValue=nextValue;state.nextSteps=nextSteps;delete state.lastRepairError;
-        }catch(error){state.lastRepairError={code:error.code||'AI_REPAIR_INVALID',message:error.message,
+        }catch(error){
+          if(state.issues.some(issue=>issue.code==='AI_CONTENT_REJECTED'))return hold();
+          state.lastRepairError={code:error.code||'AI_REPAIR_INVALID',message:error.message,
           ...(error.code === 'AI_REPAIR_LOCKED_FIELD' && error.details?.targetId
             ? {targetId: error.details.targetId, field: error.details.field} : {})};return pending();}
       }else{
         try{
           const reviewed=supplementalJson(response,prepared),reviewTargets=unreviewed(prepared,state),expected=new Set(reviewTargets.map(t=>t.target_id)),seen=new Set(),issues=[];
+          const duplicate=duplicateTarget(reviewed);
+          if(duplicate)return hold(duplicate);
           if(Object.keys(reviewed).join(',')!=='results'||!Array.isArray(reviewed.results)||reviewed.results.length!==reviewTargets.length)throw Error('Thiếu kết quả kiểm nội dung.');
           const approved={...(state.approved||{})};
           for(const row of reviewed.results){
@@ -125,6 +174,8 @@ export function createReading67ValidationRunner({version,chooseIssue,feedbackSta
         }catch(error){state.issues=[{targetId:null,scope:'response',code:'AI_REVIEW_INVALID',message:error.message}];state.phase='review';return pending();}
       }
     }
+    const duplicate=duplicateTarget(state.aiValue);
+    if(duplicate)return hold(duplicate);
     const checked=validateAudit(state.aiValue,targets,decisionProfile,chooseIssue,feedbackStatesProblem,publicTextAllowed,{evidenceSources});
     const identityIssues=checked.issues.filter(issue=>issue.scope==='identity');
     if(identityIssues.length){

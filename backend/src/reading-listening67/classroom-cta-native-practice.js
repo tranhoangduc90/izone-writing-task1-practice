@@ -219,7 +219,7 @@ export function createPracticeCtaInventoryAdapter({name,request,docs,fallbackDoc
       student.courseId!==courseId||student.userId!==googleUserId||student.profile?.id!==googleUserId||!email||
       (account&&(account.sub!==googleUserId||account.email?.toLowerCase()!==email)))
       fail('CTA_PRACTICE_COPY_OWNER_CHANGED');
-    const checkCopy=async reader=>{
+    const preflightCopy=async reader=>{
       const file=await reader.file(documentId);
       const owner=file?.owners?.length===1?file.owners[0].emailAddress?.toLowerCase():null;
       if(file?.id!==documentId||file.trashed===true||file.mimeType!==documentMime||!owner)
@@ -243,6 +243,32 @@ export function createPracticeCtaInventoryAdapter({name,request,docs,fallbackDoc
         if(await reader.learnerCanRead?.(documentId,email)!==true)
           fail('CTA_PRACTICE_SUBMITTED_LEARNER_ACCESS_MISSING');
       }
+      const siblings=[];
+      let restricted=false;
+      for(const id of attachments){
+        if(id===documentId||templates.includes(id))continue;
+        const meta=await reader.file(id);
+        if(meta?.id!==id||meta.trashed===true||!meta.mimeType)fail('CTA_PRACTICE_COPY_OWNER_CHANGED');
+        if(meta.mimeType!==documentMime)continue;
+        if(meta.owners?.length!==1||meta.owners[0]?.emailAddress?.toLowerCase()!==email){
+          const input=submittedEntry?.input;
+          if(!transferred||!account||!input?.entryUrl||input.templateDocumentId!==verifiedTemplateDocumentId||
+             meta.owners?.length>1)fail('CTA_PRACTICE_COPY_OWNER_CHANGED');
+          restricted=true;
+          continue;
+        }
+        siblings.push(id);
+      }
+      return {transferred,historicalTransfer,siblings,restricted};
+    };
+    const checkCopy=async reader=>{
+      const {transferred,historicalTransfer,siblings,restricted}=await preflightCopy(reader);
+      let mapped;
+      if(restricted){
+        mapped=await authorizeSource({courseId,googleUserId,email});
+        if(mapped?.state!=='mapped'||!mapped.studentRef||!mapped.classId||!mapped.classCode)
+          fail('CTA_PRACTICE_ERP_REVIEW_REQUIRED');
+      }
       const document=await reader.read(documentId);
       const target=locate(document,contract,code);
       if(historicalTransfer){
@@ -255,18 +281,18 @@ export function createPracticeCtaInventoryAdapter({name,request,docs,fallbackDoc
       if(document?.documentId!==documentId||target?.code!==code)fail('CTA_PRACTICE_CODE_MISMATCH');
       // For readback, readVerifiedCopy verifies the observed link after resolving
       // the current owner below. Interactive reopen always supplies its pinned input.
-      if(transferred&&submittedEntry)await verifySubmittedLink(submittedEntry.input,document,target);
-      for(const otherId of attachments.filter(id=>id!==documentId&&!templates.includes(id))) {
+      if(transferred&&submittedEntry)await verifySubmittedLink(submittedEntry.input,document,target,undefined,undefined,restricted);
+      for(const otherId of siblings) {
         const other=await reader.read(otherId);
-        if(other!==null&&(other?.documentId!==otherId||locate(other,contract,code)))
+        if((restricted&&other===null)||other!==null&&(other?.documentId!==otherId||locate(other,contract,code)))
           fail('CTA_PRACTICE_COPY_AMBIGUOUS');
       }
-      return {document,target};
+      return {document,target,mapped};
     };
-    const {document,target,historicalTransfer}=forWrite?await checkCopy(docs):await readWithFallback(checkCopy,accountIndex);
+    const {document,target,historicalTransfer,mapped}=forWrite?await checkCopy(docs):await readWithFallback(checkCopy,accountIndex);
     let authority;
     if(authorizeSource){
-      authority=await authorizeSource({courseId,googleUserId,email});
+      authority=mapped??await authorizeSource({courseId,googleUserId,email});
       if(!['mapped','unmapped'].includes(authority?.state))fail('CTA_PRACTICE_ERP_REVIEW_REQUIRED');
     }
     if(historicalTransfer&&authority?.state!=='mapped')fail('CTA_PRACTICE_ERP_REVIEW_REQUIRED');
@@ -295,7 +321,7 @@ export function createPracticeCtaInventoryAdapter({name,request,docs,fallbackDoc
     return true;
   }
 
-  async function verifySubmittedLink(input,document,target,authority,inspection){
+  async function verifySubmittedLink(input,document,target,authority,inspection,restricted=false){
     if(target.tabId!==input.tabId||typeof input.version!=='string'||!input.version)
       fail('CTA_PRACTICE_SUBMITTED_LINK_UNVERIFIED');
     const {documentId,tabId,code,courseId,courseWorkId,version,templateDocumentId,googleUserId,submissionId}=input;
@@ -317,6 +343,16 @@ export function createPracticeCtaInventoryAdapter({name,request,docs,fallbackDoc
       receipt.documentId!==documentId||receipt.tabId!==tabId||receipt.code!==code||receipt.courseId!==courseId||
       receipt.courseWorkId!==courseWorkId||receipt.submissionId!==submissionId||receipt.version!==version)
       fail('CTA_PRACTICE_SUBMITTED_LINK_UNVERIFIED');
+    if(restricted){
+      const url=new URL(observedUrl);
+      if(Object.hasOwn(receipt,'entryMode')||typeof receipt.bindingId!=='string'||
+         !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(receipt.bindingId)||
+         url.hash!=='#classroom='+receipt.bindingId||url.searchParams.getAll('lesson').length!==1||
+         url.searchParams.get('lesson')!==code||typeof receipt.boundary!=='string'||!receipt.boundary.trim()||
+         typeof receipt.revision!=='string'||!receipt.revision.trim())
+        fail('CTA_PRACTICE_SUBMITTED_LINK_UNVERIFIED');
+      return;
+    }
     await verifyExistingReceipt(receipt,authority,input,observedUrl);
   }
 

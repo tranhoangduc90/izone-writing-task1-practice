@@ -671,6 +671,35 @@ test('a verified practice link reopens after Classroom transfers ownership on tu
     const adapter=createPracticeCtaInventoryAdapter({...options,submittedReopenCourseIds:[courseId]});
     const outOfScope=createPracticeCtaInventoryAdapter({...options,submittedReopenCourseIds:['12345']});
     const issued={...target,verifiedEntry:true};
+    // A submitted copy may reopen only against its own committed Classroom receipt.
+    {
+      const sibling='unverified_sibling_000000000000001';
+      const original=f.state.copy.assignmentSubmission.attachments;
+      const extra={driveFile:{id:sibling}};
+      const reads=[];
+      let receipt={};
+      const mixed=createPracticeCtaInventoryAdapter({...options,submittedReopenCourseIds:[courseId],
+        authorizeSource:async()=>({state:'mapped',classCode:'QA',classId:'91',studentRef:'ref'}),
+        docs:{...docs,file:async id=>id===sibling?{...await docs.file(id),owners:[]}:docs.file(id),
+          read:async id=>{reads.push(id);return docs.read(id);}},
+        request:async(...args)=>({...await request(...args),boundary:'b'.repeat(64),revision:'r1',...receipt})});
+      try{
+        for(const order of [[...original,extra],[extra,...original]]){
+          f.state.copy.assignmentSubmission.attachments=order;
+          receipt={};
+          assert.deepEqual(await mixed.verifyCopy({...issued,entryUrl},readers,account),{name:'QA learner'});
+          for(receipt of [{entryMode:'homework'},{entryMode:'shared'},{status:'reserved'},
+            {bindingId:'00000000-0000-4000-8000-000000000011'},{boundary:''},{revision:''}]){
+            await assert.rejects(mixed.verifyCopy({...issued,entryUrl},readers,account),
+              {code:'CTA_PRACTICE_SUBMITTED_LINK_UNVERIFIED'});
+          }
+          assert.equal(reads.includes(sibling),false);
+          reads.length=0;
+          await assert.rejects(mixed.verifyCopy(target,readers,account),{code:'CTA_PRACTICE_COPY_OWNER_CHANGED'});
+          assert.equal(reads.includes(docId),false);
+        }
+      }finally{f.state.copy.assignmentSubmission.attachments=original;}
+    }
     const event={doc_id:docId,classroom_course_id:courseId,coursework_id:courseWorkId,student_id:googleUserId,submission_id:submissionId};
     const recheck=(product=adapter,get=readers)=>product.readVerifiedCopy(event,code,{templateDocumentId:templateId,version},{readClassroom:get});
     assert.equal((await recheck()).status,'verified');

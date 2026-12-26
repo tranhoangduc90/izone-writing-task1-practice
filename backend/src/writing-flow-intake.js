@@ -13,7 +13,7 @@ const MIME = {
 // và tạo bàn giao bền cho từng cặp mới. Bản đọc cũ không được thay bản mới.
 // Trả ra: mã cặp/trạng thái để đối chiếu số phát hiện với số đã ghi.
 // Khi lỗi: rollback toàn tài liệu; ToolTG không được dời mốc quét.
-export function createWritingFlowIntake({ pool, encryptionKey }) {
+export function createWritingFlowIntake({ pool, encryptionKey, nativeContext = null }) {
   const key = keyFromHex(encryptionKey);
   return async function intakePairs(input) {
     const sourceType = input.sourceType || 'lark_homework';
@@ -292,6 +292,17 @@ export function createWritingFlowIntake({ pool, encryptionKey }) {
               || (currentReport !== undefined
                 && other.historical_evidence?.reportSha256 !== undefined
                 && other.historical_evidence.reportSha256 !== currentReport)));
+        } else if (sourceType === 'google_classroom' && !nativeContext) {
+          // Khóa tài liệu/nội dung đã lấy trước khi đọc. Nếu Test đến trước,
+          // giữ cặp đó và dùng chính luồng đối soát có sẵn cho nguồn đến sau.
+          const priorTest = await client.query(`SELECT 1 AS prior_course67_test
+            FROM writing_flow.pair p
+            JOIN writing_flow.class_registry room ON room.class_code=$4
+            WHERE p.homework_file_id=$1 AND p.essay_slot=$2 AND p.content_sha256=$3
+              AND p.source_type='term_test'
+              AND room.cohort IN ('Chuyên sâu (6.0 - 7.0)', 'Band 6.0 - 7.0')
+            LIMIT 1`, [input.docId, pair.essaySlot, pair.contentSha256, input.classCode]);
+          duplicateTestPair = priorTest.rowCount > 0;
         }
         await client.query(`
           UPDATE writing_flow.pair SET status = 'superseded', updated_at = now()

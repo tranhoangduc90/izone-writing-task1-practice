@@ -25,6 +25,12 @@ function fakePool() {
           || b.lark_modified_ms - a.lark_modified_ms);
         return { rowCount: matching.length ? 1 : 0, rows: matching.slice(0, 1) };
       }
+      if (sql.includes('SELECT 1 AS prior_course67_test')) {
+        const [doc, slot, hash, classroom] = values;
+        const found = classroom === 'FAKE67' && pairs.some(p => p.source_type === 'term_test'
+          && p.homework_file_id === doc && p.essay_slot === slot && p.content_sha256 === hash);
+        return { rowCount: Number(found), rows: found ? [{}] : [] };
+      }
       if (sql.includes('FROM writing_flow.pair AS other')) {
         const matching = pairs.filter(row => row.homework_file_id === values[0]
           && ((row.essay_slot === values[1] && row.submission_revision === values[2])
@@ -558,4 +564,53 @@ test('cùng Docs nhưng phiên bản Test mới được tiếp nhận riêng', 
   assert.notEqual(first.receipts[0].revision, second.receipts[0].revision);
   assert.equal(pairs.length, 2);
   assert.equal(writes.filter(row => row.sql.includes('INSERT INTO writing_flow.handoff')).length, 2);
+});
+
+function overlap(sourceType, { essay = 'Bài gốc', essaySlot = 1, classCode = 'FAKE67',
+    docId = 'doc-demo', alreadyGraded = false, trCcCheck = true } = {}) {
+  const request = input();
+  delete request.larkMeta;
+  delete request.larkModifiedMs;
+  return { ...request, sourceType, docId, classCode, appId: 'google_classroom',
+    recordId: 'assignment-' + sourceType, expectedCount: 1,
+    pairs: [{ essaySlot, taskType: 'task_2', topic: 'Đề giả', image: '', essay, alreadyGraded, trCcCheck }] };
+}
+
+for (const first of ['term_test', 'google_classroom']) {
+  test('Trùng Writing 67, giữ nguồn đầu ' + first + ' và chỉ đối soát nguồn sau', async () => {
+    const { pool, pairs, writes } = fakePool();
+    const intake = createWritingFlowIntake({ pool, encryptionKey: '11'.repeat(32) });
+    const second = first === 'term_test' ? 'google_classroom' : 'term_test';
+    const original = overlap(first), later = overlap(second, { trCcCheck: false });
+    assert.equal((await intake(original)).receipts[0].status, 'received');
+    const receipt = (await intake(later)).receipts[0];
+    assert.equal(receipt.status, 'needs_review');
+    assert.equal(receipt.errorCode, 'TEST_DOCUMENT_PAIR_ALREADY_REGISTERED');
+    assert.equal((await intake(later)).receipts[0].pairId, receipt.pairId);
+    assert.equal((await intake(original)).receipts[0].status, 'existing');
+    assert.deepEqual(pairs.map(p => p.status), ['received', 'needs_review']);
+    assert.equal(writes.filter(w => w.sql.includes('INSERT INTO writing_flow.handoff')).length, 1);
+    assert.equal(writes.filter(w => w.sql.includes('INSERT INTO writing_flow.manual_review')).length, 1);
+  });
+}
+
+test('Giữ dấu đã chấm khi sửa Test, không chấm lại khi Classroom nhận cùng bản sửa', async () => {
+  const {pool,pairs,writes} = fakePool();
+  const intake = createWritingFlowIntake({ pool, encryptionKey: '11'.repeat(32) });
+  await intake(overlap('term_test', {alreadyGraded:true}));
+  const changed = overlap('term_test', {essay:'Đã sửa',alreadyGraded:true});
+  changed.sourceModifiedAt = '2026-09-17T09:00:00.000Z';
+  assert.equal((await intake(changed)).receipts[0].historicalEvidence, true);
+  assert.equal((await intake(overlap('google_classroom',{essay:'Đã sửa'}))).receipts[0].status,'needs_review');
+  assert.deepEqual(pairs.map(p => p.status), ['superseded','delivered','needs_review']);
+  assert.equal(writes.filter(w => w.sql.includes('INSERT INTO writing_flow.handoff')).length,0);
+});
+
+for (const [name,other] of Object.entries({
+  classCode:{classCode:'OTHER'}, essay:{essay:'Khác'}, essaySlot:{essaySlot:2}, docId:{docId:'another'}
+})) test('Classroom độc lập khi khác ' + name, async () => {
+  const { pool } = fakePool();
+  const intake = createWritingFlowIntake({ pool, encryptionKey: '11'.repeat(32) });
+  await intake(overlap('term_test'));
+  assert.equal((await intake(overlap('google_classroom', other))).receipts[0].status,'received');
 });

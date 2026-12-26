@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { shareTranscript, stageStatesInstruction, verifyWritingStageStates } from './writing-lesson4-share.mjs';
+import { shareTranscript, stageStatesInstruction, followUpInstruction, summaryStillCurrent, verifyWritingStageStates } from './writing-lesson4-share.mjs';
 import { LESSON6_SHARE_POLICY, LESSON6_TOPIC } from './writing-lesson6.mjs';
 
 export const LESSON6_RECOGNIZER_VERSION = 'lesson6-share-evidence-v5';
@@ -94,6 +94,8 @@ export async function verifyLesson6Conversation(conversation, analyze, evidence 
   });
   if (outOfOrder) return rejectStage(outOfOrder);
   if (summary <= latestSelection) return rejectStage('summary');
+  if (evidence.operation !== 'practice02-living-alone-share' &&
+      !summaryStillCurrent(eligible, summary, result.followUps)) return rejectStage('summary');
   return {
     status: 'accepted', policy: evidence.policy,
     fingerprint: createHash('sha256').update(JSON.stringify(eligible)).digest('hex'),
@@ -121,6 +123,7 @@ export function lesson6ShareAnalyzer(callAI, evidence = lesson6Evidence) {
       'Đối chiếu trường role của từng ID trước khi chọn dẫn chứng. Một tin assistant có thể viết “em chọn” trong lời làm mẫu, nhưng không phải lời học viên. Ví dụ chatbot đề xuất lợi ích tra cứu nhanh và rủi ro lộ dữ liệu, học viên nói còn cân nhắc: brainstorm và ideas đều not_observed nếu không có lượt user tự phân tích hoặc xác nhận.',
       'Với ideas, chỉ trích ý người học đã chốt. Nếu chỉ chốt một ý ở nhóm cho phép một ý, trích đúng một mục. Không lặp dẫn chứng để đủ số. Nếu một câu chứa hai ý nối bằng “và”, tách thành hai quote liền mạch khác nhau, dùng chung id. Ví dụ bài toán–giao tiếp có “thống nhất ngân sách và giải quyết bất đồng” thì trích “thống nhất ngân sách” và “giải quyết bất đồng” thành hai mục, không gộp. Khi các lựa chọn đã đủ nhưng chưa có tổng kết, chỉ summary là not_observed.',
       stageStatesInstruction,
+      ...(evidence.operation === 'practice02-living-alone-share' ? [] : [followUpInstruction]),
       'Khi học viên sửa một thân hoặc đổi lập trường sau bản tổng kết, dùng lựa chọn đã xác nhận cuối cùng. Chatbot cần tổng kết lại cả hai thân theo lựa chọn đó. Ví dụ thân 2 chưa có lời học viên chọn ý thì ideas chưa đủ, dù chatbot tự viết xong hai thân.',
       JSON.stringify({ topic: evidence.topic, stages: Object.keys(evidence.notices).slice(1), messages }),
     ].join('\n');

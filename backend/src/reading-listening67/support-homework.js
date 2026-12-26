@@ -1,66 +1,123 @@
-import {lib,readProgress67,runStep,clipData, supportKey} from './support67.js';
+import {lib,readProgress67,runStep,clipData,supportKey,SupportError} from './support67.js';
 import {materialsAuthority} from './materials-support.js';
 import {createReading67Postgres} from './web-postgres.js';
 import {createLearnerSupportReader,latestCompleteK67Policy} from './learner-support-reader.js';
-let db,reader;
+import {WebGradingError} from './web-grader.js';
+
+let databases;
 function connections(){
- if(!db){
+ if(!databases){
   const {K67_PROGRESS_DB,K67_CLASSIFICATION_DB}=process.env;
   if(!K67_PROGRESS_DB||!K67_CLASSIFICATION_DB)throw Error('K67_DB_MISSING');
-  db=createReading67Postgres({connectionString:K67_PROGRESS_DB,max:2});
-  reader=createLearnerSupportReader(createReading67Postgres({connectionString:K67_CLASSIFICATION_DB,readOnly:true,max:2}),{useTeacherDecisions:true});
+  const db=createReading67Postgres({connectionString:K67_PROGRESS_DB,max:2});
+  const projection=createReading67Postgres({connectionString:K67_CLASSIFICATION_DB,readOnly:true,max:2});
+  databases={db,reader:createLearnerSupportReader(projection,{useTeacherDecisions:true})};
  }
+ return databases;
 }
-export function addSupport(router,{content,identity,store,route,scope}){
- const pack=lib?.match(content);
- if(!pack)return;
- connections();
- async function resolve(q){
-  const person=q.webIdentity;
-  const a=person.classroomHomework?person[materialsAuthority]:{classId:person.courseId,studentRef:person.ownerId};
-  if(!a?.classId||!a.studentRef)throw Error('K67_IDENTITY');
-  const member=await identity.member(a.classId,a.studentRef);
-  if(member.ownerId!==a.studentRef||String(member.courseId)!==String(a.classId)||!member.erpId)throw Error('K67_MEMBER');
-  const draft=await store.draft(scope(q));
-  const subjects=[person.courseId,person.ownerId,member.erpId,draft.runNo||1];
-  const id=supportKey(subjects,pack);
-  const prior=(await db.query('SELECT state FROM k67_support_progress WHERE scope=$1',[id])).rows[0]?.state;
-  if(!prior&&(draft.revision>0||draft.savedAt))return null;
-  if(prior?.started!=null)return subjects;
-  const decision=await reader({test:latestCompleteK67Policy,classId:String(member.courseId),contactId:member.erpId});
-  if(!['needs_support','standard','pending'].includes(decision.decision))throw Error('K67_CLASSIFICATION');
-  return decision.decision==='needs_support'?subjects:null;
- }
+
+export function activeDraft(draft){
+ // A blank reset has a positive revision and saved_at. It is not an old answer.
+ const b=draft.body||{};
+ return draft.runNo===1&&draft.revision>0 || !!(b.notes||b.annotations?.length||b.flags?.length||
+   Object.values(b.answers||{}).some(value=>String(value).trim()));
+}
+async function readState(db,id){
+ return (await db.query('SELECT state FROM k67_support_progress WHERE scope=$1',[id])).rows[0]?.state;
+}
+
+async function pinMode({db,reader},member,subjects,pack,draft,enabled,enter){
+ // Pin once on entry, even if the student first enters in standard mode.
+ // Never write a decision during a teacher read or use the classifier on a prior run.
+ const key=supportKey([...subjects,'entry'],pack);
+ const prior=await readState(db,key);
+ if(prior)return prior.mode==='review';
+ if(await readState(db,supportKey(subjects,pack)))return true;
+ if(!enabled||activeDraft(draft))return undefined;
+ const subject={test:latestCompleteK67Policy,classId:String(member.courseId),contactId:member.erpId};
+ const result=await reader(subject,{signal:AbortSignal.timeout(2500)});
+ if(result.classId!==subject.classId||result.contactId!==subject.contactId||result.test!==subject.test||
+    !['needs_support','standard','pending'].includes(result.decision))throw Error('K67_CLASSIFICATION');
+ const review=result.decision==='needs_support';
+ if(!enter)return review;
+ await db.query('INSERT INTO k67_support_progress(scope,state) VALUES($1,$2) ON CONFLICT DO NOTHING',
+   [key,{mode:review?'review':'ordinary'}]);
+ return (await readState(db,key)).mode==='review';
+}
+
+async function resolve(q,{content,identity,store,scope,support67Stores,sc3},enteringV2=false){
+ const pack=lib?.match(content,true);
+ if(!pack)return null;
+ const person=q.webIdentity;
+ const a=person.classroomHomework?person[materialsAuthority]:{classId:person.courseId,studentRef:person.ownerId};
+ // A verified, unmapped Classroom copy has no ERP identity to classify.
+ if(!a&&person.classroomHomework)return null;
+ if(!a?.classId||!a.studentRef)throw new WebGradingError('STUDENT_ACCESS_DENIED',403);
+ const studentScope=scope(q);
+ const draft=await sc3?.supportDraft?.(studentScope)??await store.draft(studentScope);
+ if(draft.contentVersion&&draft.contentVersion!==pack.version&&(!enteringV2||activeDraft(draft)))return null;
+ const member=await identity.member(a.classId,a.studentRef);
+ if(member.ownerId!==a.studentRef||String(member.courseId)!==String(a.classId)||!member.erpId)
+   throw new WebGradingError('STUDENT_ACCESS_DENIED',403);
+ const subjects=[person.courseId,person.ownerId,member.erpId,draft.runNo||1];
+ const services=support67Stores??connections();
+ const enabled=!!lib.match(content);
+ const enter=q.path==='/lesson'||q.path==='/support67';
+ const selected=await pinMode(services,member,subjects,pack,draft,enabled,enter);
+ if(selected!==undefined)q.mode67=selected?'needs_support':'standard';
+ if(!selected)return null;
+ return {db:services.db,subjects,pack,run:supportKey(subjects,pack)};
+}
+
+export async function entryMode67(q,options){
+ await resolve(q,options,true);
+ return q.mode67;
+}
+
+export async function requireMain67(q,options){
+ const who=await resolve(q,options);
+ if(!who)return;
+ const {db,subjects,pack,run}=who;
+ const result=await db.transaction(tx=>runStep(tx,subjects,pack,{action:'inspect'},Date.now()));
+ if(!pack.legacy&&!['done','expired'].includes(result.stage))return {prepare67:true,run67:run};
+ return {gloss67:pack.gloss,transfer67:pack.legacy,progress67:result.stage,run67:run};
+}
+
+export function addSupport(router,options){
+ const {content,route}=options;
+ if(!lib?.match(content,true))return;
  router.post('/support67',route(async(q,r)=>{
   r.set('Cache-Control','no-store');
-  const who=await resolve(q);
+  const who=await resolve(q,options);
   if(!who)return r.json({enabled:false});
-  const result=await db.transaction(tx=>runStep(tx,who,pack,q.body.action==='audio'?{action:'inspect'}:q.body,Date.now()));
-  return r.json(q.body.action==='audio'?clipData(pack,q.body.key,result):{enabled:true,optional:pack.legacy,...result});
+  const {db,subjects,pack,run}=who;
+  const input=q.body;
+  if(!input||input.run67!==run)throw new SupportError('Lượt ôn đã thay đổi. Mở lại bài từ lớp.');
+  const result=await db.transaction(tx=>runStep(tx,subjects,pack,input.action==='audio'?{action:'inspect'}:input,Date.now()));
+  return r.json(input.action==='audio'?clipData(pack,input.key,result):{enabled:true,optional:pack.legacy,...result});
  }));
  router.use((q,r,next)=>{
-  if(!['/lesson','/draft','/submit'].includes(q.path))return next();
-  resolve(q).then(async who=>{
-   if(who){
+  if(!['/lesson','/draft','/submit','/sc3/state','/sc3/draft','/sc3/check','/sc3/submit','/learner-v2/submit'].includes(q.path))return next();
+  requireMain67(q,options).then(result=>{
+   if(result){
     r.set('Cache-Control','no-store');
-    const result=await db.transaction(tx=>runStep(tx,who,pack,{action:'inspect'},Date.now()));
-    if(!pack.legacy&&!['done','expired'].includes(result.stage)){
-     if(q.path==='/lesson')return r.json({ok:true,identity:q.webIdentity,prepare67:true});
-     return r.status(409).json({error:'Hãy hoàn thành phần ôn trước khi làm bài.'});
+    if(result.prepare67){
+     if(q.path==='/lesson')return r.json({ok:true,identity:q.webIdentity,...result});
+     return r.status(409).json({error:'RELOAD_SUPPORT',details:{message:'Hãy hoàn thành phần ôn trước khi làm bài.'}});
     }
-    q.support67={gloss67:pack.gloss,transfer67:pack.legacy,progress67:result.stage};
+    q.support67=result;
    }
    next();
   }).catch(next);
  });
 }
 
-
-export async function teacherReport67(content,p,draft,identity){
- const pack=lib?.match(content);
- if(!pack)return {};
+export async function teacherReport67(content,p,draft,identity,support67Stores){
+ const pack=lib?.match(content,true);
+ if(!pack||draft.contentVersion&&draft.contentVersion!==pack.version)return {};
  const member=await identity.member(p.rosterClassId,p.rosterStudentRef);
  if(member.ownerId!==p.rosterStudentRef||String(member.courseId)!==String(p.rosterClassId)||!member.erpId)return {};
+ const {db}=support67Stores??connections();
  const supportReport67=await readProgress67(db,[p.classId,p.studentRef,member.erpId,draft.runNo||1],pack,Date.now());
  await p.assertCurrent?.();
  return supportReport67?{supportReport67}:{};

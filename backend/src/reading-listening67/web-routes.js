@@ -1,5 +1,5 @@
-import {addSupport,teacherReport67} from './support-homework.js';
-import {lib as lib67} from './support67.js';
+import {addSupport,teacherReport67,entryMode67} from './support-homework.js';
+import {SupportError,lib as lib67} from './support67.js';
 /**
  * Nhận identity từ middleware máy chủ, không nhận owner từ JSON học viên.
  * Trả nháp/kết quả đúng phạm vi; lỗi CAS, thiếu bài và lỗi chấm có mã riêng.
@@ -27,7 +27,11 @@ const adminAuth=(q,key)=>{
 
 export async function authenticateReading67Homework(q,{authenticate,ownerEntry,classroomHomework,materialsSupport}){
   const docId=q.headers[READING_ENTRY_HEADER];
-  const native=await classroomHomework?.authenticate(q,docId,{describe:q.path==='/lesson'||!!lib67&&['/support67','/draft','/submit'].includes(q.path),...(materialsSupport&&q.path==='/lesson'||lib67&&['/lesson','/support67','/draft','/submit'].includes(q.path)?{includeMaterialsAuthority:true}:{})});
+  const review=!!lib67&&['/support67','/draft','/submit','/audio','/api/listening-homework67/audio','/lesson','/sc3/state','/sc3/draft','/sc3/check','/sc3/submit','/learner-v2/submit'].includes(q.path);
+  const native=await classroomHomework?.authenticate(q,docId,{
+    describe:q.path==='/lesson'||review,
+    ...(materialsSupport&&q.path==='/lesson'||review?{includeMaterialsAuthority:true}:{}),
+  });
   if(native)return native;
   const legacy=await authenticate(q);
   if(!legacy)throw new WebGradingError('WEB_UNAUTHORIZED',401);
@@ -35,7 +39,7 @@ export async function authenticateReading67Homework(q,{authenticate,ownerEntry,c
   if(docId&&ownerEntry)await ownerEntry.assert(docId,legacy);
   return legacy;
 }
-export function createReading67WebRouter({sc3,store,content,grader,authenticate,identity,config={},homework,registerCta,adminKey,practice,ownerEntry,classroomHomework,registerClassroomCopy,journal,materialsSupport,materialsRevisions,butterflies}){
+export function createReading67WebRouter({sc3,store,content,grader,authenticate,identity,config={},homework,registerCta,adminKey,practice,ownerEntry,classroomHomework,registerClassroomCopy,journal,materialsSupport,materialsRevisions,butterflies,support67Stores}){
   assertMaterialsSupportScope(materialsRevisions?.candidate.content??content,materialsSupport);
   if(journal)store=journal.observe(store);
   const baseSaveInput=makeSaveInput(config.flagCount||4);
@@ -147,7 +151,7 @@ export function createReading67WebRouter({sc3,store,content,grader,authenticate,
       return {...p,scope,rosterClassId:target.classId,rosterStudentRef:target.studentRef,assertCurrent:target.assertCurrent};
     };
     sc3?.bind(router,teacherScope,true);
-    router.get('/teacher/work/:classId/:studentRef',route(async(q,r)=>{const p=await teacherScope(q,r);const member=(await identity.roster(p.rosterClassId)).find(s=>s.studentRef===p.rosterStudentRef);const draft=await store.draft(p.scope),current=versionContent(draft.contentVersion);r.json({ok:true,...await teacherReport67(current,p,draft,identity),content:sc3?{...current,sc3:await sc3.selected(p.scope)}:current,...revisionContext(current),identity:{ownerId:p.studentRef,courseId:p.classId,name:member?.name||'Học viên không còn trong danh sách đang học',className:p.classId},draft,attempts:await store.history(p.scope),archives:await store.archives(p.scope),firstCompleted:await store.firstCompleted(p.scope),readonly:true});}));
+    router.get('/teacher/work/:classId/:studentRef',route(async(q,r)=>{const p=await teacherScope(q,r);const member=(await identity.roster(p.rosterClassId)).find(s=>s.studentRef===p.rosterStudentRef);const draft=await store.draft(p.scope),current=versionContent(draft.contentVersion);r.json({ok:true,...(member?await teacherReport67(materialsRevisions?.candidate.content??current,p,draft,identity,support67Stores):{}),content:sc3?{...current,sc3:await sc3.selected(p.scope)}:current,...revisionContext(current),identity:{ownerId:p.studentRef,courseId:p.classId,name:member?.name||'Học viên không còn trong danh sách đang học',className:p.classId},draft,attempts:await store.history(p.scope),archives:await store.archives(p.scope),firstCompleted:await store.firstCompleted(p.scope),readonly:true});}));
     router.get('/teacher/work/:classId/:studentRef/attempts/:id',route(async(q,r)=>{const p=await teacherScope(q,r);r.json({ok:true,...await viewAttempt(p.scope,parse(id,q.params.id),q.query.includeContent==='1')});}));
     if(observing){
       router.get('/teacher/work/:classId/:studentRef/status',route(async(q,r)=>{const p=await teacherScope(q,r);await observedStatus(p.scope,q,r);}));
@@ -175,13 +179,21 @@ export function createReading67WebRouter({sc3,store,content,grader,authenticate,
       r.json({ok:true,contexts});
     }));
   }
-  addSupport(router,{content,identity,store,route,scope});
+  const supportOptions={sc3,content:materialsRevisions?.candidate.content??content,identity,store,route,scope,support67Stores};
+  if(butterflies)router.get('/lesson',async(q,r,next)=>{
+    try{
+      r.set('Cache-Control','no-store');
+      const lessonFlow=await butterflies.open(scope(q),q.webIdentity,()=>entryMode67(q,supportOptions));
+      if(lessonFlow?.stage==='pre')return r.json({ok:true,identity:q.webIdentity,butterflies:lessonFlow});
+      q.lessonFlow67=lessonFlow;
+      next();
+    }catch(error){next(error);}
+  });
+  addSupport(router,supportOptions);
   sc3?.bind(router,q=>({scope:scope(q)}));
   router.get('/lesson',route(async(q,r)=>{
-    const lessonFlow=await butterflies?.open(scope(q),q.webIdentity);
-    if(butterflies)r.set('Cache-Control','no-store');
-    if(lessonFlow?.stage==='pre')return r.json({ok:true,identity:q.webIdentity,butterflies:lessonFlow});
-    const learningSupport=await materialsSupport?.forLearner(q.webIdentity);
+    const lessonFlow=q.lessonFlow67;
+    const learningSupport=await materialsSupport?.forLearner(q.webIdentity,q.mode67);
     if(materialsSupport)r.set('Cache-Control','no-store');
     const draft=materialsRevisions?await store.draft(scope(q)):null;
     const active=materialsRevisions?.byPin(draft.graderHash)??{content,grader};
@@ -236,7 +248,7 @@ export function createReading67WebRouter({sc3,store,content,grader,authenticate,
   router.post('/reset',route(async(q,r)=>r.json(draftReceipt(q,r,await store.reset(scope(q),parse(z.object({baseRevision:z.number().int().nonnegative(),mutationId:z.uuid()}).strict(),q.body))))));
   router.get('/attempts/:id',route(async(q,r)=>r.json({ok:true,...await viewAttempt(scope(q),parse(id,q.params.id),q.query.includeContent==='1',true)})));
   router.use((error,q,r,_next)=>{
-    const known=error instanceof WebGradingError;
+    const known=error instanceof WebGradingError||error instanceof SupportError;
     const tooLarge=error.type==='entity.too.large';
     if(q.method==='PUT'&&q.path==='/draft'&&(tooLarge||['ANNOTATION_LIMIT','WEB_INVALID_INPUT','DRAFT_REVISION_CONFLICT','LESSON_VERSION_CHANGED'].includes(error.code))){
       const draft=q.body?.body;

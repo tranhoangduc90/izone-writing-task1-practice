@@ -184,6 +184,16 @@ for(const kind of ['headings','sentence_completion']){
     for(let i=0;i<3;i++)await assert.rejects(f.step(),{code:'AI_REPAIR_PENDING'});
     assert.equal(f.states.at(-1).phase,'review');
   });
+  test(kind+' review with historical diagnostic is not a failed repair',async()=>{
+    const f=legacy([base,{results:[]}],kind);
+    await assert.rejects(f.step(),{code:'AI_REPAIR_PENDING'});
+    const saved=f.states.at(-1);
+    assert.equal(saved.phase,'review');
+    saved.issues=[{targetId:'b',code:'AI_CONTENT_REJECTED',fields:['feedback']}];
+    await assert.rejects(f.step(),{code:'AI_REPAIR_PENDING'});
+    assert.equal(f.states.at(-1).phase,'review');
+    assert.equal(f.states.at(-1).lastRepairError.message,'AI_REVIEW_INVALID');
+  });
   test(kind+' approved',async()=>{
     const f=legacy([base,{results:[vote('a'),vote('b')]}],kind);
     await assert.rejects(f.step(),{code:'AI_REPAIR_PENDING'});

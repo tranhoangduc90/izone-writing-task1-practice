@@ -63,6 +63,19 @@ export function createReading67WebStore({db,grader,homework,resultSummary=readin
       return response;
     });
   }
+  // A missing row can mean an in-flight commit. Never use this lookup to enqueue work.
+  async function readSubmitReceipt(scope,{requestId,revision,runNo}){
+    const {rows}=await db.query(`SELECT a.id,a.draft_revision,a.grader_hash,r.request_hash
+      FROM reading_listening67.web_request r
+      JOIN reading_listening67.web_attempt a ON a.id=r.attempt_id
+        AND (a.owner_id,a.course_id,a.assignment_code,a.content_version)
+          =(r.owner_id,r.course_id,r.assignment_code,r.content_version)
+      WHERE r.owner_id=$1 AND r.course_id=$2 AND r.assignment_code=$3 AND r.content_version=$4
+        AND r.request_id=$5 AND a.run_no=$6 LIMIT 2`,[...values(scope),requestId,runNo]);
+    if(rows.length!==1 || rows[0].request_hash!==submitHash(revision,rows[0].grader_hash))return null;
+    // An unchanged answer can refer to a prior snapshot in the same run.
+    return {requestId,revision,runNo,attemptId:rows[0].id,draftRevision:rows[0].draft_revision};
+  }
   async function submit(scope,{revision,requestId}) {
     const args=values(scope);
     return db.transaction(async tx=>{
@@ -192,7 +205,7 @@ export function createReading67WebStore({db,grader,homework,resultSummary=readin
     if(homework)for(const job of recovered.rows){const a=(await tx.query('SELECT * FROM reading_listening67.web_attempt WHERE id=$1',[job.attempt_id])).rows[0];await homework.outcome(tx,{ownerId:a.owner_id,courseId:a.course_id,code:a.assignment_code,version:a.content_version},job.id);}
     return recovered;
   });}
-  return {draft,save,submit,attempt,history,archives,reset,firstCompleted,claim,recordProvider,finish,fail,recoverExpired,validation};
+  return {draft,save,submit,readSubmitReceipt,attempt,history,archives,reset,firstCompleted,claim,recordProvider,finish,fail,recoverExpired,validation};
 }
 
 export function createReading67WebWorker({store,grader,passLease=false,materialsRevisions,onError=()=>{}}){

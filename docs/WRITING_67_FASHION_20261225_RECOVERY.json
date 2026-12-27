@@ -1,0 +1,56 @@
+{
+  "purpose": "Khôi phục bản thử chuyển bài Fashion ngày 25/12/2026 trong thư mục cách ly. Chỉ dùng để đối chiếu.",
+  "method": "Đọc tệp path ở commit base dạng UTF-8, giữ ký tự xuống dòng. Kiểm tra source_sha256. Ghép các bước theo thứ tự. copy [i, j] lấy dòng từ i đến trước j, đếm từ 0. insert thêm nguyên văn các dòng trong danh sách. Kiểm tra result_sha256 trước khi dùng.",
+  "files": [
+    {
+      "path": "handout-writing67/test/writing-fashion-handoff.test.mjs",
+      "base": "075cc55d3378237030729a01e6cd6e53b716a9c6",
+      "source_sha256": "59f24020ddbffab56abbf5891b33cb2c9a62760333915dd9b1755699e72b3d4c",
+      "result_sha256": "7fb06599dfbd7f7fb1a7b7a9bb66ed9c96eced245cd8863040d96d159d855042",
+      "steps": [
+        {
+          "copy": [
+            0,
+            194
+          ]
+        },
+        {
+          "insert": [
+            "  const service=createService({store,secret:'isolated-fashion-test'.repeat(3),fashionHomeworkImport:true,\n"
+          ]
+        },
+        {
+          "copy": [
+            195,
+            198
+          ]
+        },
+        {
+          "insert": [
+            "      lesson9:activity(9,{body:1})}});\n",
+            "  const source=(await service.open({activity:'lesson8',...sourceScope,writingEntry:sourceScope})).session;\n",
+            "  const target=(await service.open({activity:'lesson9',classRef,studentRef})).session;\n",
+            "  await store.edit(target.ref,draft=>{draft.responses.idea1='Keep this existing idea.';});\n"
+          ]
+        },
+        {
+          "copy": [
+            203,
+            220
+          ]
+        },
+        {
+          "insert": [
+            "  assert.equal(await service.offerFashionHandout(sourceScope),true);\n"
+          ]
+        },
+        {
+          "copy": [
+            241,
+            270
+          ]
+        }
+      ]
+    }
+  ]
+}

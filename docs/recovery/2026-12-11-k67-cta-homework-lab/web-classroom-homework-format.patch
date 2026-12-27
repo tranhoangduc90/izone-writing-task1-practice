@@ -1,0 +1,23 @@
+--- a/backend/src/reading-listening67/web-classroom-homework.js
++++ b/backend/src/reading-listening67/web-classroom-homework.js
+@@ -144,13 +144,13 @@
+   }
+ 
+   function url(base, target) {
+-    if (target?.sourceMode !== 'classroom_homework') return null;
+-    const url = new URL(base);
+-    url.searchParams.set('mode', 'student');
+-    url.searchParams.set('documentId', target.documentId);
+-    url.searchParams.set('classroomHomework', '1');
+-    url.searchParams.set('contentVersion', target.version);
+-    return url.href;
++      if (target?.sourceMode !== 'classroom_homework') return null;
++      const url = new URL(base);
++      url.searchParams.set('mode', 'student');
++      url.searchParams.set('documentId', target.documentId);
++      url.searchParams.set('classroomHomework', '1');
++      url.searchParams.set('contentVersion', target.version);
++      return url.href;
+   }
+ 
+   async function readIssuedLink(target) {

@@ -1,0 +1,99 @@
+diff --git a/docs/archive/cta-k67-quota-2026-12-08/fixture.sql b/docs/archive/cta-k67-quota-2026-12-08/fixture.sql
+new file mode 100644
+--- /dev/null
++++ b/docs/archive/cta-k67-quota-2026-12-08/fixture.sql
+@@ -0,0 +1,94 @@
++CREATE SCHEMA reading_listening67;
++CREATE ROLE reading_listening67_api;
++GRANT USAGE ON SCHEMA reading_listening67 TO reading_listening67_api;
++CREATE EXTENSION dblink;
++BEGIN;
++
++CREATE TABLE IF NOT EXISTS reading_listening67.cta_google_quota_state (
++  scope_key text PRIMARY KEY,
++  blocked_until timestamptz,
++  requests_ms bigint[] NOT NULL DEFAULT '{}',
++  background_ms bigint[] NOT NULL DEFAULT '{}'
++);
++
++CREATE TABLE IF NOT EXISTS reading_listening67.cta_google_quota_retry (
++  course_id text NOT NULL CHECK (course_id ~ '^[1-9][0-9]{0,19}$'),
++  coursework_id text NOT NULL CHECK (coursework_id = '' OR coursework_id ~ '^[1-9][0-9]{0,19}$'),
++  next_at timestamptz NOT NULL,
++  PRIMARY KEY (course_id, coursework_id)
++);
++CREATE INDEX IF NOT EXISTS cta_google_quota_retry_due_idx
++  ON reading_listening67.cta_google_quota_retry(next_at);
++
++GRANT SELECT, INSERT, UPDATE ON reading_listening67.cta_google_quota_state TO reading_listening67_api;
++GRANT SELECT, INSERT, UPDATE, DELETE ON reading_listening67.cta_google_quota_retry TO reading_listening67_api;
++
++COMMIT;
++BEGIN;
++
++CREATE TABLE IF NOT EXISTS reading_listening67.cta_google_quota_state (
++  scope_key text PRIMARY KEY,
++  blocked_until timestamptz,
++  requests_ms bigint[] NOT NULL DEFAULT '{}',
++  background_ms bigint[] NOT NULL DEFAULT '{}'
++);
++
++CREATE TABLE IF NOT EXISTS reading_listening67.cta_google_quota_retry (
++  course_id text NOT NULL CHECK (course_id ~ '^[1-9][0-9]{0,19}$'),
++  coursework_id text NOT NULL CHECK (coursework_id = '' OR coursework_id ~ '^[1-9][0-9]{0,19}$'),
++  next_at timestamptz NOT NULL,
++  PRIMARY KEY (course_id, coursework_id)
++);
++CREATE INDEX IF NOT EXISTS cta_google_quota_retry_due_idx
++  ON reading_listening67.cta_google_quota_retry(next_at);
++
++GRANT SELECT, INSERT, UPDATE ON reading_listening67.cta_google_quota_state TO reading_listening67_api;
++GRANT SELECT, INSERT, UPDATE, DELETE ON reading_listening67.cta_google_quota_retry TO reading_listening67_api;
++
++COMMIT;
++INSERT INTO reading_listening67.cta_google_quota_state(scope_key) VALUES ('9001:docs'),('9001:docs:read'),('9001:docs:read:account-a');
++SELECT dblink_connect('first','dbname=lab user=lab');
++SELECT dblink_connect('second','dbname=lab user=lab');
++SELECT dblink_exec('first','BEGIN');
++SELECT dblink_exec('first','SET LOCAL ROLE reading_listening67_api');
++SELECT dblink_exec('second','BEGIN');
++SELECT dblink_exec('second','SET LOCAL ROLE reading_listening67_api');
++
++SELECT scope_key FROM dblink('first', $query$
++  SELECT scope_key FROM reading_listening67.cta_google_quota_state ORDER BY scope_key FOR UPDATE
++$query$) AS locked(scope_key text);
++SELECT dblink_send_query('second', $query$
++  SELECT scope_key,cardinality(requests_ms) FROM reading_listening67.cta_google_quota_state ORDER BY scope_key FOR UPDATE
++$query$);
++SELECT pg_sleep(0.15);
++DO $test$ BEGIN
++  IF dblink_is_busy('second') <> 1 THEN
++    RAISE EXCEPTION 'Concurrent admission did not wait for the shared project and account lock';
++  END IF;
++END $test$;
++SELECT dblink_exec('first', $query$
++  UPDATE reading_listening67.cta_google_quota_state SET requests_ms=ARRAY[1000]::bigint[] WHERE scope_key LIKE '%:read%'
++$query$);
++SELECT dblink_exec('first','COMMIT');
++CREATE TEMP TABLE seen AS
++  SELECT * FROM dblink_get_result('second') AS r(scope_key text, admitted int);
++SELECT * FROM dblink_get_result('second') AS next_result(scope_key text, admitted int);
++SELECT dblink_exec('second','ROLLBACK');
++DO $test$ BEGIN
++  IF (SELECT count(*) FROM seen WHERE scope_key LIKE '%:read%' AND admitted=1) <> 2 THEN
++    RAISE EXCEPTION 'An admission reused the same global or account allowance';
++  END IF;
++END $test$;
++SELECT dblink_exec('first', $query$
++  SET ROLE reading_listening67_api;
++  INSERT INTO reading_listening67.cta_google_quota_retry(course_id,coursework_id,next_at)
++    VALUES('1001','100101',clock_timestamp()+interval '2 minutes')
++$query$);
++DO $test$ DECLARE seen_count integer; BEGIN
++  SELECT n INTO seen_count FROM dblink('second', $query$
++    SELECT count(*)::int FROM reading_listening67.cta_google_quota_retry
++    WHERE course_id='1001' AND coursework_id='100101' AND next_at>clock_timestamp()
++  $query$) AS r(n integer);
++  IF seen_count<>1 THEN RAISE EXCEPTION 'Separate session did not find the retry deadline'; END IF;
++END $test$;
++SELECT 'PASS native PostgreSQL shared row serialization and persisted retry';

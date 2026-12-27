@@ -1,0 +1,57 @@
+diff --git a/backend/src/reading-listening67/classroom-cta-google-quota.js b/backend/src/reading-listening67/classroom-cta-google-quota.js
+--- a/backend/src/reading-listening67/classroom-cta-google-quota.js
++++ b/backend/src/reading-listening67/classroom-cta-google-quota.js
+@@ -56,7 +56,7 @@
+ // With no limits supplied, only a previously recorded Google cooldown can defer a request.
+ export function createCtaGoogleFetch({ identity, quota, limits = {}, priority = () => false,
+   log = () => {}, fetcher = fetch, clock = Date.now, random = Math.random, fallbackWaitMs = 180_000,
+-  enforce = true, product, accountLabel, flow = () => 'unclassified' }) {
++  enforce = true, product, accountLabel }) {
+   return async (address, options = {}) => {
+     const url = new URL(address);
+     const method = (options.method ?? 'GET').toUpperCase();
+@@ -64,7 +64,7 @@
+     const group = { ...identity, api, operation };
+     const { apiScope, projectScope, accountScope } = ctaGoogleScopes(group);
+     const metadata = { stage: 'google', product: api === 'classroom' ? product ?? url.hostname : url.hostname, method, api, operation,
+-      ...(accountLabel ? { account: accountLabel } : {}), quotaProject: identity.project, quotaAccount: identity.account, flow: flow() };
++      ...(accountLabel ? { account: accountLabel } : {}), quotaProject: identity.project, quotaAccount: identity.account };
+     const bucketLimits = limits[api]?.[operation] ?? {};
+     const buckets = [
+       { ...bucketLimits.project, key: projectScope },
+@@ -78,16 +78,13 @@
+       log({ ...metadata, quotaOutcome: admitted.outcome });
+       throw waitError('CTA_GOOGLE_QUOTA_DEFERRED', admitted.retryAt);
+     }
+-    const startedAt = clock();
+-    const elapsed = () => Math.max(0, clock() - startedAt);
+     let response;
+     try {
+       response = await fetcher(address, { ...options, redirect: 'error' });
+     } catch (error) {
+-      log({ ...metadata, quotaOutcome: 'transport_error', elapsedMs: elapsed() });
++      log({ ...metadata, quotaOutcome: 'transport_error' });
+       throw error;
+     }
+-    const elapsedMs = elapsed();
+     let provider = {};
+     if ([403, 429].includes(response.status)) {
+       provider = providerLimit((await response.clone().json().catch(() => ({})))?.error);
+@@ -99,7 +96,7 @@
+         ?? (now + fallbackWaitMs + Math.floor(random() * 5_000));
+       const code = api === 'docs' ? 'DOC_HTTP_429'
+         : api === 'classroom' ? 'CTA_CLASSROOM_GET_429' : 'CTA_TEMPLATE_HTTP_429';
+-      log({ ...metadata, quotaOutcome: 'google_quota', providerStatus: response.status, elapsedMs,
++      log({ ...metadata, quotaOutcome: 'google_quota', providerStatus: response.status,
+         quotaScope: provider.byAccount ? 'account' : provider.byOperation ? 'operation' : 'api' });
+       if (!guarded) return response;
+       try {
+@@ -111,7 +108,7 @@
+       }
+       throw waitError(code, until, response.status);
+     }
+-    log({ ...metadata, quotaOutcome: 'sent', providerStatus: response.status, elapsedMs });
++    log({ ...metadata, quotaOutcome: 'sent', providerStatus: response.status });
+     return response;
+   };
+ }

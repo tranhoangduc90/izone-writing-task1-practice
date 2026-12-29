@@ -85,3 +85,17 @@ test('Check the verified course, delivery and roster before pinning homework',()
     else process.env.K67_NEW_SCOPES=original;
   }
 });
+test('reject incomplete and malformed delivery identities even when configured',()=>{
+ const original=process.env.K67_NEW_SCOPES;
+ try{
+   for(const courseId of ['xclassroom-10-20','classroom-10-20x','classroom-10-20']){
+     process.env.K67_NEW_SCOPES=JSON.stringify([['LH8','v1','classroom','1124',courseId]]);
+     const allow=content=>homeworkEnabled({match:()=>({id:'LH8'})},content,{classroomHomework:true,courseId},'1124');
+     assert.equal(allow(null),false);
+     assert.equal(allow({code:'lesson',version:'v1'}),courseId==='classroom-10-20');
+   }
+ }finally{
+   if(original===undefined)delete process.env.K67_NEW_SCOPES;
+   else process.env.K67_NEW_SCOPES=original;
+ }
+});

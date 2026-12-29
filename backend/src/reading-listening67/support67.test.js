@@ -75,3 +75,44 @@ test('invalid listen and malformed pairs',()=>{
  assert(!matches(null,'A'));assert(!matches('A'+' '.repeat(150),'A'));
  assert(matches('A'+' '.repeat(149),'A'));assert(!matches('A','B'));assert(!matches('b+c','B + D'));
 });
+test('check complete audio intervals and both sides of answer pairs',()=>{
+ assert(matches('   B & A   ','A + B'));
+ assert(!matches('A+B+C','A+B+C'));
+ for(const d of [null,0,-.001,'1'])assert.equal(heard([[0,d||.01]],d),false);
+ assert(!heard([[0,.01]],-.001));
+ assert(!heard([[0,.01]],'0.01'));
+ assert(!heard([],.01));
+ assert(heard(Array(200).fill([0,1]),1));
+ for(const bad of [null,{},'01',[0,1,2],[0,0],[.01,.01]]){
+   assert.equal(heard([bad,[0,1]],1),false);
+ }
+});
+test('require a stable nonempty versioned scope',()=>{
+ for(const bad of [{},'abc',[],['a',null],['a',' '],['a',false]])assert.throws(()=>supportKey(bad,p),{code:'RELOAD_SUPPORT'});
+ const hash=createHash('sha256').update(JSON.stringify(['one',1,p.code,p.version,'k67-dec26-r1'])).digest('hex');
+ assert.equal(supportKey(['one',1],p),hash);
+});
+import {createHash} from 'node:crypto';
+test('record the first answer exactly once and reject out-of-order navigation',()=>{
+ for(const first of [true,false]){
+  const a=step(p,null,{action:'start',rev:0},0).state;
+  const b=step(p,a,{action:'check',value:first?'A':'B',rev:1},1);
+  const r=first?b:step(p,b.state,{action:'check',value:'A',rev:2},2);
+  assert.equal(r.result.first,Number(first));
+  assert.equal(r.state.log[0].first,first);
+  assert.throws(()=>step(p,r.state,{action:'other',rev:r.state.rev},3),{code:'RELOAD_SUPPORT'});
+ }
+ const map={...p,id:'L19',map:'svg',split:2};
+ const a=step(map,null,{action:'start',rev:0},0).state;
+ const b=step(map,a,{action:'listen',rev:1,ranges:[[0,1]]},1,{map:{seconds:1}}).state;
+ const c=step(map,b,{action:'check',rev:2,values:['B','C']},2);
+ assert.equal(c.result.feedback.ok,false);assert.equal(c.state.log[0].first,false);
+ const d=step(map,c.state,{action:'next',rev:3},3).state;
+ const e=step(map,d,{action:'check',rev:4},4).state;
+ const f=step(map,e,{action:'next',rev:5},5).state;
+ let g=step(map,f,{action:'listen',rev:6,ranges:[[0,1]]},6,{passage:{seconds:1}}).state;
+ for(let i=1;i<=3;i++){
+   const next=step(map,g,{action:'check',rev:g.rev,value:'B'},6+i);
+   assert.equal(Boolean(next.result.feedback),i===3);g=next.state;
+ }
+});

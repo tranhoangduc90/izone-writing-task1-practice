@@ -87,13 +87,13 @@ export function createButterfliesRuntime({db,identity,legacy,candidate,pack,read
   const getProgress=async(tx,s,lock=false)=>(await tx.query('SELECT * FROM '+table+' WHERE '+keyWhere+(lock?' FOR UPDATE':''),keys(s,pack))).rows[0];
   const getDraft=async(tx,s,lock=false)=>(await tx.query('SELECT run_no,grader_hash,body,revision FROM '+draftTable+' WHERE '+draftWhere+(lock?' FOR UPDATE':''),args(s))).rows[0];
 
-  async function open(s,person) {
+  async function open(s,person,entryMode) {
     assertScope(s);
     const authority=scopeClass(person)?.classId??null;
     const enabled=(await release())(s.courseId,authority);
     if (!enabled && (await getDraft(db,s))?.grader_hash!==pin) return null;
     let outcome;
-    try {outcome=await classification(person,identity,reader);}
+    try {outcome=await entryMode?.()??await classification(person,identity,reader);}
     catch {
       log({event:'butterflies_open',version:pack.contentVersion,outcome:'classification_unavailable'});
       fail('BUTTERFLIES_CLASSIFICATION_UNAVAILABLE',503);
@@ -156,7 +156,15 @@ export function createButterfliesRuntime({db,identity,legacy,candidate,pack,read
     const nextV2=(await release())(s.courseId,row?.authority_class);
     if (nextV2 && (!row || !row.linked && !hasWork(row.legacy_body))) fail('LESSON_VERSION_CHANGED');
     if (row?.grader_hash===pin) {
-      if (!row.entered || row.run_no!==row.linked) fail('BUTTERFLIES_PRE_REQUIRED',423);
+      if (!row.entered || row.run_no!==row.linked) {
+        // A successful reset already moved the draft. Only its own recorded
+        // mutation may reach store.reset for a request-hash checked receipt.
+        const replay=request.method==='POST' && request.path==='/reset' && row.entered &&
+          row.run_no===row.linked+1 && typeof request.body?.mutationId==='string' &&
+          (await db.query('SELECT 1 FROM reading_listening67.web_mutation WHERE '+draftWhere+
+            ' AND mutation_id::text=$5',[...args(s),request.body.mutationId])).rows.length===1;
+        if (!replay) fail('BUTTERFLIES_PRE_REQUIRED',423);
+      }
       if (request.method==='PUT' && request.body?.contentVersion!==BUTTERFLIES_VERSION)
         fail('LESSON_VERSION_CHANGED');
     }

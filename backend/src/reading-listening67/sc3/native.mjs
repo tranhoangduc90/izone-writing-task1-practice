@@ -91,5 +91,9 @@ export function sentenceRuntime(ctx,{courses,accounts=[],resumeCourses=[],gatewa
    return present(s,await store.submit(s,{requestId,revision}));
   });
  }
- return {bind,worker,version,selected,guardLegacy};
+ async function supportDraft(s){
+  if(!await selected(s))return null;
+  return store.draft({...s,version});
+ }
+ return {bind,worker,version,selected,guardLegacy,supportDraft};
 }

@@ -45,7 +45,7 @@ export function createMaterialsSupport({
   const useLatestPolicy = classRollout(latestCompletePolicy);
   const showEntryIntro = classRollout(entryIntro);
 
-  async function decide(authority, test, signal) {
+  async function decide(authority, test, signal, entryMode) {
     if (!isErpId(authority?.classId) || !authority.studentRef) return 'membership_unresolved';
     if (allowedClasses && !allowedClasses.has(authority.classId)) return 'outside_canary';
     const member = await identity.member(authority.classId, authority.studentRef);
@@ -53,6 +53,7 @@ export function createMaterialsSupport({
       return 'membership_unresolved';
     }
     if (signal.aborted) return 'source_timeout';
+    if (entryMode === 'standard' || entryMode === 'needs_support') return entryMode;
     const subject = {classId: member.courseId, contactId: member.erpId, test};
     const classification=await readClassification(subject,{signal});
     if (signal.aborted) return 'source_timeout';
@@ -62,7 +63,7 @@ export function createMaterialsSupport({
 
   return {
     version,
-    async forLearner(person) {
+    async forLearner(person, entryMode) {
       const authority = person.classroomHomework ? person[materialsAuthority] : {
         classId: person.courseId,
         studentRef: person.ownerId,
@@ -78,7 +79,7 @@ export function createMaterialsSupport({
       });
       let outcome;
       try {
-        outcome = await Promise.race([decide(authority, test, controller.signal), deadline]);
+        outcome = await Promise.race([decide(authority, test, controller.signal, entryMode), deadline]);
       } catch {
         outcome = 'source_unavailable';
       } finally {

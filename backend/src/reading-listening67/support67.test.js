@@ -116,3 +116,7 @@ test('record the first answer exactly once and reject out-of-order navigation',(
    assert.equal(Boolean(next.result.feedback),i===3);g=next.state;
  }
 });
+test('next cannot skip an unanswered question',()=>{
+ const a=step(p,null,{action:'start',rev:0},0).state;
+ assert.throws(()=>step(p,a,{action:'next',rev:1},1),{code:'RELOAD_SUPPORT'});
+});

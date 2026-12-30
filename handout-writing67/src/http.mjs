@@ -155,6 +155,14 @@ export function createApi({service,subjectService=null,teacher=null,processor=nu
         const {classRef,studentRef,lesson4Entry}=await jsonBody(req);
         value=await service.open({activity:'lesson5',classRef,studentRef},undefined,{verifiedLesson5:true,lesson4Entry});status=201;
       }
+      else if(req.method==='POST'&&[prefix+'/integrations/homework/lesson5/handout-offer',
+        prefix+'/integrations/homework/lesson5/transfer-handout',prefix+'/integrations/homework/lesson5/open-handout'].includes(path)){
+        if(origin||!writingEntryKey||!equal(req.headers.authorization,'Bearer '+writingEntryKey))fail('WRITING_ENTRY_REQUIRED',403);
+        const input=await jsonBody(req);
+        if(path.endsWith('/open-handout')){value=await service.openClassroomLesson5(input);status=201;}
+        else value=path.endsWith('/handout-offer')?{available:await service.offerClassroomLesson5(input)}:
+          {transfer:await service.transferClassroomLesson5(input)};
+      }
       else if(practice01Entry){
         const input=await jsonBody(req);
         if(practice01Action==='subject-choices'&&subjectService)value=await subjectService(input);

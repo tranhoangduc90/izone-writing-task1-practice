@@ -167,7 +167,7 @@ export function lesson6Progress(session, sharePolicy) {
   return {ref:session.ref,version:session.version,accepted,bodies,relation,completed:relation==='passed'};
 }
 
-export function createService({store, roster, lesson9Snapshot, courseSnapshot, secret, practiceReader, clock=Date.now, leaseMs=300000, sessionMs=43200000, maxLeases=null, maxJobMs=1800000, retryDelays=[0,0,0], renderJob, lesson5HomeworkImport=false, lesson7HomeworkImport=false, lesson7CanOpen=false, fashionHomeworkImport=false, legacyFashionClasses=null, q51GuidedClasses=[], promptVersion='lesson5-rubric-v3',lessons={lesson5:{...LEGACY_LESSON5,promptVersion}}}) {
+export function createService({store, roster, lesson9Snapshot, lesson5Snapshot, courseSnapshot, secret, practiceReader, clock=Date.now, leaseMs=300000, sessionMs=43200000, maxLeases=null, maxJobMs=1800000, retryDelays=[0,0,0], renderJob, lesson5HomeworkImport=false, lesson7HomeworkImport=false, lesson7CanOpen=false, fashionHomeworkImport=false, legacyFashionClasses=null, q51GuidedClasses=[], promptVersion='lesson5-rubric-v3',lessons={lesson5:{...LEGACY_LESSON5,promptVersion}}}) {
   if (typeof secret!=='string' || secret.length<32 || leaseMs<=180000) fail('CONFIG_INVALID');
   if(maxLeases!==null&&(!Number.isSafeInteger(maxLeases)||maxLeases<1))fail('CONFIG_INVALID');
   if(!Number.isSafeInteger(maxJobMs)||maxJobMs<leaseMs*3||retryDelays.length!==3||retryDelays.some(v=>!Number.isSafeInteger(v)||v<0))fail('CONFIG_INVALID');
@@ -297,6 +297,26 @@ export function createService({store, roster, lesson9Snapshot, courseSnapshot, s
   }));
   const canOfferLesson5=s=>verifiedOutline(s)&&lessons.lesson5&&
     (!lessons.lesson5.classes||lessons.lesson5.classes.includes(s.classRef))&&Object.keys(sourceIdeas(s)).length>0;
+  async function lesson5ClassroomTarget(input){
+    if(!classroomIdeasEntry(input,'lesson4')||!/^IC[0-9]+$/.test(input.targetClassRef||''))
+      fail('WRITING_ENTRY_REQUIRED',403);
+    const snapshot=lesson5Snapshot?.();
+    if(!snapshot)fail('ROSTER_UNAVAILABLE',503);
+    const room=snapshot.classes.find(row=>row.classroomCourseId===input.classRef.slice('classroom-'.length));
+    if(!room||room.classRef!==input.targetClassRef||!room.students.some(student=>student.studentRef===input.studentRef))
+      fail('STUDENT_OUT_OF_SCOPE',403);
+    return {activity:'lesson5',classRef:room.classRef,studentRef:input.studentRef};
+  }
+  const lesson4ClassroomKey=input=>
+    JSON.stringify(['lesson4',input.classRef,input.studentRef,input.assignmentId,input.contentVersion]);
+  const lesson5HandoutKey=target=>JSON.stringify(['lesson5',target.classRef,target.studentRef]);
+  const matchesLesson4Classroom=(session,input)=>session?.activity==='lesson4'&&
+    session.classRef===input.classRef&&session.studentRef===input.studentRef&&
+    session.writingEntry?.assignmentId===input.assignmentId&&session.writingEntry.contentVersion===input.contentVersion;
+  const readyForLesson5=session=>verifiedOutline(session)&&
+    [1,2].every(body=>lesson4BodyProgress(session,body).passed)&&Boolean(sourceIdeas(session).idea1);
+  const matchesLesson5Import=(imported,input)=>imported.assignmentId===input.assignmentId&&
+    imported.contentVersion===input.contentVersion;
   function lesson7Offer(s){
     if(!(lesson7HomeworkImport||lesson7CanOpen)||!isLesson6Outline(s)||!lessons.lesson7||
       lessons.lesson6.topic!==lessons.lesson7.topic||!(lessons.lesson7.classes||[]).includes(s.classRef))return {};
@@ -553,7 +573,7 @@ export function createService({store, roster, lesson9Snapshot, courseSnapshot, s
       steps,vocabulary:session.vocabulary,...(session.fashionIdeaSource?{fashionIdeas:fashionContext(session.fashionIdeaSource)}:{}),
     };
   }
-  function importClassroomGuidedIdeas(source,session,previous) {
+  function importClassroomGuidedIdeas(source,session,previous,requestId=randomUUID()) {
     const {activity}=session;
     const sourceField={lesson5:'lesson5IdeaSource',lesson7:'lesson7IdeaSource',lesson9:'fashionIdeaSource'}[activity];
     if(session[sourceField]||session.steps.topic?.status!=='draft'||session.steps.topic.history.length||
@@ -569,7 +589,7 @@ export function createService({store, roster, lesson9Snapshot, courseSnapshot, s
     Object.assign(session.responses,Object.fromEntries(additions));
     session[sourceField]={
       ...source.writingEntry,fields:additions.map(([field])=>field),sourceVersion:source.version,
-      sourceSessionRef:source.ref,requestId:randomUUID(),at:new Date(clock()).toISOString(),
+      sourceSessionRef:source.ref,requestId,at:new Date(clock()).toISOString(),
       ...(activity==='lesson5'?{status:'checked'}:activity==='lesson7'?{stance:source.responses.stance}:{
         sourceRef:source.ref,targetAssignmentId:session.writingEntry.assignmentId,
         targetContentVersion:session.writingEntry.contentVersion,whyMessage:source.responses.body1_topicSentence,
@@ -952,6 +972,48 @@ export function createService({store, roster, lesson9Snapshot, courseSnapshot, s
       return {activity,classRef,studentRef,version:session.version,...(context.writingEntry?{ref:session.ref}:{}),
         questionHash:createHash('sha256').update(lessonFor(activity).topic).digest('hex'),
         outlineOnly:true,approved:outlineRelation(session)==='passed',workflowMode:session.workflowMode,handoutMode:session.handoutMode,responses,steps};
+    },
+    async offerClassroomLesson5(input){
+      if(!lesson5HomeworkImport||!lesson5Snapshot||!lessons.lesson5)return false;
+      let target;
+      try{target=await lesson5ClassroomTarget(input);}
+      catch(error){if(error.message==='STUDENT_OUT_OF_SCOPE')return false;throw error;}
+      const source=await store.readIdentity(lesson4ClassroomKey(input));
+      if(!matchesLesson4Classroom(source,input)||!readyForLesson5(source))return false;
+      const destination=await store.readIdentity(lesson5HandoutKey(target));
+      return [destination?.lesson5HandoutSource,destination?.lesson5IdeaSource].every(
+        imported=>!imported||matchesLesson5Import(imported,input));
+    },
+    async openClassroomLesson5(input){
+      if(!lesson5HomeworkImport||!lesson5Snapshot||!lessons.lesson5)fail('LESSON5_TRANSFER_UNAVAILABLE',404);
+      const target=await lesson5ClassroomTarget(input);
+      const session=await store.readIdentity(lesson5HandoutKey(target));
+      projectGuidedWritingOutline(session,'lesson5',target.classRef,target.studentRef);
+      if(!session.lesson5HandoutSource||!matchesLesson5Import(session.lesson5HandoutSource,input))
+        fail('WRITING_ENTRY_MISMATCH',403);
+      return {session:publicSession(session),token:signed('writing-guided-'+session.ref+'.'+(clock()+sessionMs))};
+    },
+    async transferClassroomLesson5(input){
+      if(!lesson5HomeworkImport||!lesson5Snapshot||!lessons.lesson5)fail('LESSON5_TRANSFER_UNAVAILABLE',404);
+      const target=await lesson5ClassroomTarget(input);
+      const {sourceRef,sourceVersion,requestId}=input;
+      if(!uuid.test(sourceRef||'')||!uuid.test(requestId||'')||!Number.isSafeInteger(sourceVersion)||sourceVersion<0)
+        fail('LESSON5_TRANSFER_INVALID',422);
+      return store.transferOutline(lesson4ClassroomKey(input),lesson5HandoutKey(target),makeSession(target,lessonFor('lesson5')),source=>{
+        if(!matchesLesson4Classroom(source,input)||source.ref!==sourceRef)fail('WRITING_ENTRY_MISMATCH',403);
+        if(source.version!==sourceVersion||source.jobs.some(job=>['queued','leased'].includes(job.status)))
+          fail('LESSON5_SOURCE_CHANGED',409);
+        if(!readyForLesson5(source))fail('LESSON5_SOURCE_INCOMPLETE',409);
+      },(source,session,previous)=>{
+        projectGuidedWritingOutline(session,'lesson5',target.classRef,target.studentRef);
+        if([session.lesson5HandoutSource,session.lesson5IdeaSource].some(
+          imported=>imported&&!matchesLesson5Import(imported,input)))fail('WRITING_ENTRY_MISMATCH',403);
+        if(!session.lesson5HandoutSource){
+          importClassroomGuidedIdeas(source,session,previous,requestId);
+          session.lesson5HandoutSource={...source.writingEntry,sourceSessionRef:sourceRef,sourceVersion,requestId};
+        }
+        return {targetVersion:session.version};
+      });
     },
     async openHomeworkLesson7(input){
       const target=await lesson7Context(input);

@@ -158,7 +158,7 @@ export function createReading67WebRouter({sc3,store,content,grader,authenticate,
       return {...p,scope,rosterClassId:target.classId,rosterStudentRef:target.studentRef,assertCurrent:target.assertCurrent};
     };
     sc3?.bind(router,teacherScope,true);
-    if(store.reviews){
+    if(store?.reviews){
       for(const queue of [store.reviews,sc3?.reviews].filter(Boolean))if(identity.reviewAuthority)queue.bindAuthority(async (course,owner,subject)=>{
         const target=isClassroomHomeworkScope(course)?await classroomHomework?.teacherTarget(course,owner):null;
         if(!target && isClassroomHomeworkScope(course))return false;

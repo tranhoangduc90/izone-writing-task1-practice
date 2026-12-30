@@ -82,6 +82,7 @@ test('changed result requires fresh review of b only',async()=>{
 import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
 import {duplicateTarget,rejectionUnchanged} from '../src/reading-listening67/web-validation-runner.js';
+import {fieldDispute} from '../src/reading-listening67/web-field-dispute.mjs';
 import {checkedItems} from '../src/reading-listening67/web-checked-items.js';
 
 // Run the same finish implementation with a synthetic contract, without loading lesson snapshots.
@@ -89,7 +90,7 @@ function legacy(responses,kind){
   const source=readFileSync(new URL('../src/reading-listening67/web-headings-grader.js',import.meta.url),'utf8');
   const body=source.slice(source.indexOf(' const fields='),source.indexOf(' return {pins,config,profile,parseWeb'));
   const calls=[],states=[];
-  const ctx=vm.createContext({providerMismatch,duplicateTarget,rejectionUnchanged,checkedItems,
+  const ctx=vm.createContext({fieldDispute,providerMismatch,duplicateTarget,rejectionUnchanged,checkedItems,
     reading67AnswerFingerprint:()=>1,sha256:()=>1,randomUUID:()=>String(calls.length),VERSION:'v',
     digest:JSON.stringify,clone:structuredClone,decode:x=>{if(x?.providerError)throw new Failure("GRADER_PROVIDER_CHANGED",503);return x;},WebGradingError:Failure,fail:(code,status)=>{throw new Failure(code,status);},
     call:async()=>{calls.push(1);return responses.shift();},config:{ai_schema_version:'v',lesson_id:'t',grading_contract_version:'g',semantic_error_codes:['ERR']},

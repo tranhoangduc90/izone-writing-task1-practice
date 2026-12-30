@@ -56,7 +56,7 @@ if(process.send){
    const store=()=>createValidationStore({db,assertOwner});
    async function step(n,count=1,breakAt=null){
     const part=n<=8?'normal':n===9?'judge':n===10?'verify':'human',phase=n===9?'repair':'review';
-    const state={roundPolicy:{bounded:true},version:'v',phase,...(n===9?{comparison:{}}:n===10?{comparisonReview:'one'}:n>10?{humanRevision:String(n).repeat(32)}:{})};
+    const state={round:n-1,roundPolicy:{bounded:true},version:'v',phase,...(n===9?{comparison:{}}:n===10?{comparisonReview:'one'}:n>10?{humanRevision:String(n).repeat(32)}:{})};
     if(!breakAt||n!==7)await store().checkpoint(j,state);
     const kids=await Promise.all(Array.from({length:count},async()=>{
      const child=fork(new URL(import.meta.url),[],{execArgv:[],stdio:['ignore','inherit','inherit','ipc']});
@@ -68,7 +68,7 @@ if(process.send){
       child.on('message',async msg=>{
        if(msg.blocked){held=msg.blocked;return;}
        try{
-        if(msg.applied)await store().checkpoint(j,{...state,lastCallId:msg.applied});
+        if(msg.applied)await store().checkpoint(j,{...state,round:n,lastCallId:msg.applied});
         else await store().round(j,msg);
         child.send(true);
        }catch(e){

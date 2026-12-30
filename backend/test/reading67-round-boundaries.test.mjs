@@ -81,13 +81,13 @@ test('comparison must be isolated, anonymous, scoped to open units and tied to o
 
 test('require each job receipt and exact pin, version and effective instant',async()=>{
   const since='2026-01-01T00:00:00.000Z';
-  const config={version:2,validation:'v',pin:'a'.repeat(64),since,measure:true,strictJson:true,codeRules:true,unitRule:true,observeCycles:true,repeatCriterion:true};
+  const config={version:2,validation:'v',pin:'a'.repeat(64),since,measure:true,strictJson:true,codeRules:true,focusedRepair:true,unitRule:true,observeCycles:true,repeatCriterion:true};
   const run=(code,delta={},rows=[{eligible:true,current_receipt:true}],raw)=>policyForSubmission({query:async(sql,args)=>{
     assert.match(sql,/min\(created_at\) >= \$6/);
     assert.deepEqual(args,[1,2,code,2,3,since,4]);return {rows};
   }},{code,version:2,ownerId:1,courseId:2},{revision:4,run_no:3},{validationVersion:'v',pins:{sha256:config.pin}},raw??JSON.stringify({[code]:{...config,...delta}}));
   const root='67-reading-green-roofs';
-  const common={revision:1,since,measure:true,strictJson:true,codeRules:true};
+  const common={revision:1,since,measure:true,strictJson:true,codeRules:true,focusedRepair:true};
   for(const name of ['athletes-and-stress','homework-butterflies-britain-tfng','materials-beyond-concrete-matching-information-nen-cap-1','materials-to-take-us-beyond-concrete-matching-people','the-desolenator']){
     assert.deepEqual(await run('67-reading-'+name),common);
   }
@@ -95,7 +95,7 @@ test('require each job receipt and exact pin, version and effective instant',asy
   for(const v of ['null','{','{}'])assert.equal(await run(root,{},[],v),undefined);
   for(const delta of [{pin:'x'+config.pin},{pin:config.pin+'x'},{since:null},{since:'2026-02-30T00:00:00.000Z'},{since:'2026-01-01T00:00:00Z'}])assert.equal(await run(root,delta),undefined);
   assert.equal(await run(root,{},[]),undefined);
-  assert.equal(await run(root,Object.fromEntries(['measure','strictJson','codeRules','unitRule','observeCycles','repeatCriterion'].map(k=>[k,1]))),undefined);
+  assert.equal(await run(root,Object.fromEntries(['measure','strictJson','codeRules','focusedRepair','unitRule','observeCycles','repeatCriterion'].map(k=>[k,1]))),undefined);
 });
 test('plain JSON and explicit single fence preserve data and reject ambiguous keys',()=>{
   const read=readAuditObject;

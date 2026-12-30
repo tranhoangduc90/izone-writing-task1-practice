@@ -8,7 +8,7 @@ import {loadReading67SentenceGrader} from '../src/reading-listening67/web-senten
 import {sha256,reading67AnswerFingerprint} from '../src/reading-listening67/web-grader.js';
 import {createReading67ValidationRunner} from '../src/reading-listening67/web-validation-runner.js';
 import {readAuditObject} from '../src/reading-listening67/web-audit-json.mjs';
-const flags={strictJson:true,measure:true,codeRules:true};
+const flags={strictJson:true,measure:true,codeRules:true,focusedRepair:true};
 const pending='AI_REPAIR_PENDING',held='AI_VALIDATION_NEEDS_REVIEW';
 const target_id='T';
 const approved={target_id,accepted:true,fields:[],problems:[]};
@@ -81,11 +81,14 @@ for(const [name,loader,id,lesson_id,layout,count,min] of [
     await step({results:[{target_id,feedback:wrong.feedback}]},held);
   });
   await scenario('repeated invalid codes never unlock grade',async()=>{
+    state.roundPolicy={measure:true,focusedRepair:true};
     await step(value({...wrong,error_code:'ROLE_'}));
+    assert.equal(prompts[0],'initial');
     for(let i=0;i<17;i++){
       await step({results:[{target_id,error_code:'foreign'+i}]});
       assert.equal(state.phase,'repair');assert.deepEqual(state.issues[0].fields,['error_code']);
     }
+    assert.ok(prompts[1].startsWith('Chỉ sửa error_code'));
     await step({results:[{target_id,error_code:'ROLE'}]});
     for(let i=0;i<2;i++){await step({results:[]});assert.equal(state.phase,'review')}
     await step({results:[approved]},null);assert.equal(state.phase,'complete');
@@ -171,12 +174,16 @@ for(const [lesson_id,schema_version,answer] of [
   await scenario('duplicate target held',async()=>{await step(value(ok,ok),held);assert.equal(state.phase,'needs_review')});
   await scenario('missing target must be repaired',async()=>{await step(value());assert.equal(state.issues[0].code,'AI_TARGET_MISSING')});
   await scenario('repeated spelling variants remain outside the rubric',async()=>{
+    state.roundPolicy={measure:true,focusedRepair:true};
     await step(value({...ok,proposed_error_code:'Missing'}));
+    assert.equal(calls[0],'initial');
     assert.equal(state.phase,'repair');
     for(let i=0;i<(lesson_id==='Green Roofs'?137:3);i++){
       await step({results:[{target_id,proposed_error_code:i%2?'missing':'MISSING_'}]});
       assert.equal(state.phase,'repair');assert.equal(state.issues[0].code,'AI_ERROR_CODE_INVALID');
     }
+    assert.ok(calls[1].startsWith('Chỉ sửa gợi ý'));
+    assert.ok(!calls[1].includes('student_response'));
     assert.ok(calls[1].includes('"allowed_error_codes":'+JSON.stringify(nullable?[null]:[null,'MISSING'])));
     await step({results:[{target_id,proposed_error_code:null}]});assert.equal(state.phase,'review');
   });

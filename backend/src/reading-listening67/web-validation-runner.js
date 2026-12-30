@@ -73,10 +73,11 @@ export function createReading67ValidationRunner({version,chooseIssue,feedbackSta
         allowed_fields: [...fields],
         ...(phase === 'repair' && unitIds.size ? {allowed_unit_ids: [...unitIds]} : {}),
         ...(phase === 'repair' && (fields.has('proposed_error_code') || fields.has('*'))
-          ? {allowed_error_codes: state.roundPolicy?.codeRules ? hintCodes(profile) : [null, ...profile.error_codes]} : {}),
+          ? {allowed_error_codes: (state.roundPolicy?.codeRules || state.roundPolicy?.focusedRepair) ? hintCodes(profile) : [null, ...profile.error_codes]} : {}),
       };
     });
-    if(state.roundPolicy?.codeRules && phase==='repair' && payload.length &&
+    if(state.roundPolicy?.focusedRepair && phase==='repair' && payload.length && !state.lastRepairError &&
+       state.issues.every(i=>i.code==='AI_ERROR_CODE_INVALID') &&
        payload.every(p=>p.allowed_fields.length===1 && p.allowed_fields[0]==='proposed_error_code')) {
       const rows=payload.map(({target_id,allowed_error_codes})=>({target_id,allowed_error_codes}));
       return {prompt:'Chỉ sửa gợi ý không hợp lệ. Không có đủ căn cứ chọn mã nên dùng null theo hợp đồng. Trả {"results":[{"target_id":"...","proposed_error_code":null}]} đúng một lần mỗi mã ô, không thêm trường. <DATA>'+JSON.stringify(rows)+'</DATA>',

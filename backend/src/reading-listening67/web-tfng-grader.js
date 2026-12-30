@@ -1,3 +1,4 @@
+import {readAuditObject} from './web-audit-json.mjs';
 import {approvedProvider} from './web-provider-contract.mjs';
 /** Nhận rubric TF/NG riêng đã ghim và câu trả lời theo ID; dùng vòng kiểm/bổ sung chung của Materials. */
 import {
@@ -66,18 +67,19 @@ export async function loadReading67TfngGrader({snapshotPath,expectedSha256,provi
   const value=await response.text();if(value.length>4000000)return {invalidResponse:'AI_RESPONSE_TOO_LARGE'};
   try{return JSON.parse(value);}catch{return {invalidResponse:'AI_RESPONSE_INVALID'};}
  };
- function jsonResponse(response){
+ function jsonResponse(response,_prepared,policy){
   const meta=response?.gatewayMeta,worker=/^[A-Za-z0-9](?:[A-Za-z0-9_-]{0,62}[A-Za-z0-9])?$/;
   if(!approvedProvider(response,pins.model,!(meta?.model_id!==pins.model||meta?.thinking_level!==pins.thinking||!worker.test(meta?.worker||'')||!worker.test(meta?.dispatcher_worker||''))))failure('GRADER_PROVIDER_CHANGED');
   const candidate=response?.candidates?.find(c=>c.finishReason==='STOP');
   const output=candidate?.content?.parts?.filter(p=>typeof p.text==='string'&&!p.thought).map(p=>p.text).join('');
   if(!output)failure('AI_RESPONSE_INVALID');
-  try{return JSON.parse(output);}catch{failure('AI_RESPONSE_INVALID');}
+  try{return policy?.strictJson?readAuditObject(output).value:JSON.parse(output);}catch{failure('AI_RESPONSE_INVALID');}
  }
  const validatedResponse=createReading67ValidationRunner({version:contract,chooseIssue,feedbackStatesProblem:v=>/(chưa|thiếu|nhầm|sai|không|quá)/iu.test(v),publicTextAllowed,decode:jsonResponse,supplementalJson:jsonResponse,callProvider,normalizeSpace:space,WebGradingError,promptRules:auditRules});
+ const validationIdentity=(operationId,sourceDigest)=>sha256(JSON.stringify({operationId:operationId,source:sourceDigest,grader:pins.sha256}));
  async function finish(prepared,options={}){
   if(!prepared.eligible)throw new WebGradingError('BELOW_COMPLETION_THRESHOLD',422,prepared.gate.completeness);
-  const inputFingerprint=sha256(JSON.stringify({operationId:prepared.operationId,source:reading67AnswerFingerprint(prepared.gate.parsed),grader:pins.sha256}));
+  const inputFingerprint=validationIdentity(prepared.operationId,reading67AnswerFingerprint(prepared.gate.parsed));
   if(options.validationState&&options.validationState.inputFingerprint!==inputFingerprint)throw new WebGradingError('VALIDATION_INPUT_MISMATCH',409);
   const checkpoint=options.onCheckpoint;
   const checked=await validatedResponse(prepared,{...options,onCheckpoint:async state=>{state.inputFingerprint=inputFingerprint;await checkpoint?.(state);}}),byId=new Map(checked.state.aiValue.results.map(r=>[r.target_id,r]));
@@ -90,5 +92,5 @@ export async function loadReading67TfngGrader({snapshotPath,expectedSha256,provi
   const feedback=Object.fromEntries(targetResults.map(t=>[t.target_id,{status:t.verdict,modelAnswer:t.correct_answer,reason:t.feedback||(t.kind==='evidence'?'Nội dung đối chiếu phù hợp với ý trong bài đọc.':'Lựa chọn khớp đáp án của phần này.'),nextStep:t.next_step,sourceMeaning:t.why_official_right,raw:t}]));
   return {grading,feedback,completeness:prepared.gate.completeness,pins,audit:{unitAudit:checked.state.aiValue,gateway:checked.response?.gatewayMeta},providerResponse:checked.response,context:{operationId:prepared.operationId,sourceDigest:reading67AnswerFingerprint(prepared.gate.parsed)}};
  }
- return {pins,config:definition,profile,parseWeb,inspectWeb,prepareWeb,finish,validationVersion:contract};
+ return {pins,config:definition,profile,parseWeb,inspectWeb,prepareWeb,finish,validationIdentity,validationVersion:contract};
 }

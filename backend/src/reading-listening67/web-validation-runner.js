@@ -1,3 +1,4 @@
+import {recordUnitReview,unitRule,comparisonFor,comparisonPrompt,comparisonPatch} from './web-unit-cycle.mjs';
 import {providerMismatch} from './web-provider-contract.mjs';
 /** Cơ chế kiểm/bổ sung dùng chung: mỗi claim một lời gọi, khóa trường, lưu checkpoint và kiểm nội dung đến đạt. */
 import {createHash,randomUUID} from 'node:crypto';
@@ -93,6 +94,7 @@ export function createReading67ValidationRunner({version,chooseIssue,feedbackSta
       return options.onCheckpoint?.(state);
     };
     const state=clone(options.validationState||{version:VALIDATION_VERSION,round:0,phase:'initial',issues:[]});
+    const policy = state.roundPolicy;
     if(VALIDATION_VERSION==='materials-validation-20261026-v2'&&state.version==='materials-validation-20261026-v1'){state.version=VALIDATION_VERSION;state.approved={};state.phase=state.aiValue?'validate':'initial';delete state.reviewedHash;state.stalledRounds=0;await onCheckpoint(state);}
     if(state.version!==VALIDATION_VERSION)throw new WebGradingError('VALIDATION_VERSION_MISMATCH',503);
     const targets=prepared.graded.semantic_targets,decisionProfile=prepared.graded.stability_decision_profile;
@@ -110,24 +112,39 @@ export function createReading67ValidationRunner({version,chooseIssue,feedbackSta
       return hold();
     };
     // The rejected provider response remains in the round log and job until replaced.
-    if(!state.aiValue&&!state.targetRetries&&options.replayResponse&&!options.recoveredRound){state.originalResponse=options.replayResponse;try{state.aiValue=decode(options.replayResponse,prepared);}catch(error){if(providerMismatch(error))return holdProvider(error);state.issues=[{targetId:null,scope:'response',code:'AI_RESPONSE_INVALID',message:error.message}];state.phase='repair';}}
+    if(!state.aiValue&&!state.targetRetries&&options.replayResponse&&!options.recoveredRound){state.originalResponse=options.replayResponse;try{state.aiValue=decode(options.replayResponse,prepared,policy);}catch(error){if(providerMismatch(error))return holdProvider(error);state.issues=[{targetId:null,scope:'response',code:'AI_RESPONSE_INVALID',message:error.message}];state.phase='repair';}}
     const previousDuplicate=duplicateTarget(state.aiValue);
     if(previousDuplicate)return hold(previousDuplicate);
     const phase=options.recoveredRound?.phase||state.phase;
     if(options.recoveredRound||phase==='initial'&&!state.aiValue||phase==='repair'||phase==='review'){
-      const prompt=phase==='initial'?{...prepared.prompt}:supplementPrompt(prepared,state,phase,evidenceSources);
+      const comparison=state.comparison;
+      if (comparison && (phase!=='repair'||!policy?.resolveUnits||!policy?.reviewRouteReady)) return hold();
+      const source=comparison && evidenceSources?.get(comparison.targetId);
+      const prompt=comparison ? comparisonPrompt(prepared,state,source?sourceEvidencePositions(source):undefined) : phase==='initial'?{...prepared.prompt}:supplementPrompt(prepared,state,phase,evidenceSources);
       if(phase==='initial'&&state.targetRetries){
         prompt.prompt='Chỉ trả đúng một kết quả cho mỗi target_id trong danh sách sau. Giữ nguyên từng mã, không thêm mã khác: '+JSON.stringify(semanticIds)+'\n'+prompt.prompt;
       }
+      if (comparison) prompt.prompt=promptRules+' '+(source?SOURCE_REFERENCE_RULE:'present và contradicted trích nguyên văn bài làm.')+' '+prompt.prompt;
+      else if (policy?.unitRule) prompt.prompt=unitRule+'\n'+prompt.prompt;
+      if (policy?.repeatCriterion && phase==='review') {
+        prompt.prompt='Khi bác unit_audit, mỗi chuỗi trong problems bắt đầu [unit_id|tiêu chí] với mã ý nguyên gốc và một trong meaning, negation, evidence, detail. Sau đó mô tả căn cứ sai hoặc điểm còn thiếu cụ thể. Không gắn mã ý cho lỗi toàn ô. '+prompt.prompt;
+      }
       const callId=options.recoveredRound?.call_id||randomUUID();
       // Lưu intent trước I/O; crash khi chưa có response giữ needs_review, không gọi trùng mù.
-      if(!options.recoveredRound)await onRound({callId,phase,status:'calling',round:state.round+1,promptHash:sha256(prompt.prompt),validationVersion:VALIDATION_VERSION});
+      if(!options.recoveredRound)await onRound({callId,phase,status:'calling',round:state.round+1,promptHash:sha256(prompt.prompt),validationVersion:VALIDATION_VERSION,...(policy?.measure || comparison ? {
+        purpose:comparison?'comparison':phase,
+        targets:comparison?[comparison.targetId]:phase==='review'?unreviewed(prepared,state).map(t=>t.target_id):
+          phase==='initial'||state.issues.some(i=>!i.targetId)?semanticIds:[...new Set(state.issues.map(i=>i.targetId))],
+        fields:comparison?comparison.units.map(id=>'unit_audit.'+id):phase==='repair'?[...new Set(state.issues.map(i=>i.field||'result'))]:undefined,
+        retryOf:state.serviceError?.callId,
+      }:{})});
       let response;
       try{response=options.recoveredRound?.response??await callProvider(prompt,{signal,operationId:callId});}
       catch(error){
         const retryable=/^AI_HTTP_(429|5\d\d)$/.test(error.code||'');
         await onRound({callId,phase,status:retryable?'failed':'unknown',errorCode:error.code||'AI_CONNECTION_FAILED'});
-        if(retryable){state.round++;state.phase=phase;state.serviceError={code:error.code,message:'Dịch vụ AI tạm thời chưa sẵn sàng.'};return pending();}
+        if(retryable && comparison){state.serviceError={code:error.code};return hold();}
+        if(retryable){state.round++;state.phase=phase;state.serviceError={callId,code:error.code,message:'Dịch vụ AI tạm thời chưa sẵn sàng.'};return pending();}
         throw new WebGradingError('AI_OUTCOME_UNKNOWN',503,{cause:error.code||'AI_CONNECTION_FAILED'});
       }
       if(!options.recoveredRound)await onRound({callId,phase,status:'received',response,usage:response.usageMetadata||null});
@@ -135,14 +152,20 @@ export function createReading67ValidationRunner({version,chooseIssue,feedbackSta
       if(phase==='initial'){
         state.originalResponse=response;if(options.onProviderResponse)await options.onProviderResponse(clone(response));
         delete state.lastRepairError;
-        try{state.aiValue=decode(response,prepared);}catch(error){if(providerMismatch(error))return holdProvider(error);state.issues=[{targetId:null,scope:'response',code:'AI_RESPONSE_INVALID',message:error.message}];state.phase='repair';return pending();}
+        try{state.aiValue=decode(response,prepared,policy);}catch(error){if(providerMismatch(error))return holdProvider(error);state.issues=[{targetId:null,scope:'response',code:'AI_RESPONSE_INVALID',message:error.message}];state.phase='repair';return pending();}
       }else if(phase==='repair'){
         try{
-          const supplement=supplementalJson(response,prepared);
+          const supplement=supplementalJson(response,prepared,policy);
+          if (comparison) {
+            state.comparedUnits ??= {};
+            for(const key of comparison.keys) state.comparedUnits[key]=callId;
+            delete state.comparison;
+            if (!comparisonPatch(supplement,comparison)) return hold();
+          }
           if(!Array.isArray(supplement.results))throw new WebGradingError('AI_REPAIR_SCHEMA_INVALID',503);
           const duplicate=duplicateTarget(supplement);
           if(duplicate)return hold(duplicate);
-          const coreIssues=state.issues.filter(i=>i.field!=='next_step'),coreRows=[],nextSteps={...(state.nextSteps||{})},seen=new Set();
+          const coreIssues=comparison ? comparison.units.map(id=>({...state.issues[0],field:'unit_audit.'+id})) : state.issues.filter(i=>i.field!=='next_step'),coreRows=[],nextSteps={...(state.nextSteps||{})},seen=new Set();
           for(const patch of supplement.results){
             if(!targets.some(t=>t.target_id===patch?.target_id))throw new WebGradingError('AI_REPAIR_TARGET_MISMATCH',503);
             if(seen.has(patch?.target_id))throw new WebGradingError('AI_REPAIR_TARGET_MISMATCH',503);seen.add(patch?.target_id);
@@ -158,6 +181,11 @@ export function createReading67ValidationRunner({version,chooseIssue,feedbackSta
           if(coreRows.length&&coreIssues.length===0)throw new WebGradingError('AI_REPAIR_LOCKED_FIELD',503);
           const nextValue=coreIssues.length?mergeRepair(state.aiValue,{results:coreRows},coreIssues,targets,decisionProfile):state.aiValue;
           if(rejectionUnchanged(state,nextValue,nextSteps))return hold();
+          if (comparison) {
+            const checkedProposal=validateAudit(nextValue,targets,decisionProfile,chooseIssue,feedbackStatesProblem,publicTextAllowed,{evidenceSources});
+            if (checkedProposal.issues.some(i=>i.scope!=='feedback')) return hold();
+            state.comparisonReview=comparison.targetId;
+          }
           state.aiValue=nextValue;state.nextSteps=nextSteps;delete state.lastRepairError;
         }catch(error){
           if(providerMismatch(error))return holdProvider(error);
@@ -167,14 +195,34 @@ export function createReading67ValidationRunner({version,chooseIssue,feedbackSta
             ? {targetId: error.details.targetId, field: error.details.field} : {})};return pending();}
       }else{
         try{
-          const reviewed=supplementalJson(response,prepared),reviewTargets=unreviewed(prepared,state),expected=new Set(reviewTargets.map(t=>t.target_id)),seen=new Set(),issues=[];
+          const reviewed=supplementalJson(response,prepared,policy),reviewTargets=unreviewed(prepared,state),expected=new Set(reviewTargets.map(t=>t.target_id)),seen=new Set(),issues=[];
           const duplicate=duplicateTarget(reviewed);
           if(duplicate)return hold(duplicate);
           if(Object.keys(reviewed).join(',')!=='results'||!Array.isArray(reviewed.results)||reviewed.results.length!==reviewTargets.length)throw Error('Thiếu kết quả kiểm nội dung.');
           const approved={...(state.approved||{})};
           for(const row of reviewed.results){
             if(Object.keys(row).sort().join(',')!=='accepted,fields,problems,scope,target_id'||!expected.has(row.target_id)||seen.has(row.target_id)||typeof row.accepted!=='boolean'||!['audit','feedback'].includes(row.scope)||!Array.isArray(row.fields)||row.fields.some(f=>!['why_student_wrong','next_step','unit_audit','relation_status','economy_status','critical_failure','result'].includes(f))||!Array.isArray(row.problems)||row.problems.some(p=>typeof p!=='string'||p.trim().length<10)||row.accepted&&(row.problems.length||row.fields.length)||!row.accepted&&(!row.problems.length||!row.fields.length))throw Error('Kết quả kiểm nội dung không hợp lệ.');
-            seen.add(row.target_id);if(!row.accepted)for(const field of new Set(row.fields))issues.push({targetId:row.target_id,scope:['why_student_wrong','next_step'].includes(field)?'feedback':'audit',field,code:'AI_CONTENT_REJECTED',message:row.problems.join(' ')});else approved[row.target_id]=contentDigest(state,row.target_id);
+            seen.add(row.target_id);if(!row.accepted)for(const field of new Set(row.fields))issues.push({targetId:row.target_id,scope:['why_student_wrong','next_step'].includes(field)?'feedback':'audit',field,code:'AI_CONTENT_REJECTED',message:row.problems.join(' '),...(policy?.repeatCriterion&&field==='unit_audit'?{reasons:row.problems}:{})});else approved[row.target_id]=contentDigest(state,row.target_id);
+          }
+          if (policy?.observeCycles) {
+            const reviewedIds=new Set(reviewTargets.map(t=>t.target_id));
+            const signals=recordUnitReview(state,state.aiValue.results.filter(r=>reviewedIds.has(r.target_id)),issues,callId);
+            if (signals.length) state.lastUnitCycle={round:state.round,signals};
+            if (policy.resolveUnits && policy.reviewRouteReady) {
+              const dispute=comparisonFor(state,issues,signals);
+              if (state.comparisonReview && reviewedIds.has(state.comparisonReview)) {
+                if (issues.some(i=>i.targetId===state.comparisonReview && i.scope==='audit')) {
+                  state.issues=issues;state.approved=approved;return hold();
+                }
+                if (approved[state.comparisonReview]) delete state.comparisonReview;
+              }
+              if (dispute) {
+                if (dispute.keys.some(key=>state.comparedUnits?.[key])) {
+                  state.issues=issues;state.approved=approved;return hold();
+                }
+                state.comparison=dispute;
+              }
+            }
           }
           state.approved=approved;
           if(issues.length){state.issues=issues;state.phase='repair';return pending();}

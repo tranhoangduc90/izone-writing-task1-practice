@@ -24,7 +24,13 @@ export function createValidationStore({db,assertOwner}){
     if(state.lastCallId)await tx.query("UPDATE reading_listening67.web_validation_round SET status='applied' WHERE call_id=$1 AND job_id=$2 AND status='received'",[state.lastCallId,job.jobId]);
   });}
   async function round(job,event){return owned(job,async tx=>{
-    if(event.status==='calling')await tx.query("INSERT INTO reading_listening67.web_validation_round(call_id,job_id,phase,round_no,status,prompt_hash,metadata) VALUES($1,$2,$3,$4,'calling',$5,$6::jsonb)",[event.callId,job.jobId,event.phase,event.round,event.promptHash,JSON.stringify({validationVersion:event.validationVersion})]);
+    if(event.status==='calling')await tx.query("INSERT INTO reading_listening67.web_validation_round(call_id,job_id,phase,round_no,status,prompt_hash,metadata) VALUES($1,$2,$3,$4,'calling',$5,$6::jsonb)",[event.callId,job.jobId,event.phase,event.round,event.promptHash,JSON.stringify({
+      validationVersion:event.validationVersion,
+      purpose:event.purpose,
+      targets:event.targets,
+      fields:event.fields,
+      retryOf:event.retryOf
+    })]);
     else{const changed=await tx.query('UPDATE reading_listening67.web_validation_round SET status=$3,response=$4::jsonb,metadata=metadata||$5::jsonb,finished_at=now() WHERE call_id=$1 AND job_id=$2 AND status=\'calling\' RETURNING call_id',[event.callId,job.jobId,event.status,JSON.stringify(event.response||null),JSON.stringify({usage:event.usage,errorCode:event.errorCode})]);if(changed.rows.length!==1)throw Object.assign(Error('JOB_ROUND_NOT_OWNED'),{code:'JOB_ROUND_NOT_OWNED'});}
   });}
   async function defer(job,error){return owned(job,async tx=>{

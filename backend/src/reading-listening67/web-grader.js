@@ -1,3 +1,4 @@
+import {readAuditObject} from './web-audit-json.mjs';
 /**
  * Nhận bản workflow Read 67 đã ghim và 20 câu trả lời có ID; chạy nguyên Code
  * node của bộ chấm. Chỉ thay adapter nguồn và nơi lưu kết quả, không gọi writer Docs.
@@ -96,13 +97,13 @@ export async function loadReading67WebGrader({snapshotPath, expectedSha256, prov
     if(text.length>4_000_000)return {invalidResponse:'AI_RESPONSE_TOO_LARGE',length:text.length,sha256:sha256(text)};
     try{return JSON.parse(text);}catch{return {invalidResponse:'AI_RESPONSE_INVALID',raw:text};}
   };
-  function decode(response,prepared){let value=response;for(const name of RESULT_NODES.slice(0,2))value=run(name,value,prepared.states,prepared.operationId);return clone(value.ai_value);}
-  function supplementalJson(response,prepared){
+  function decode(response,prepared,policy){if(policy?.strictJson) supplementalJson(response,prepared,policy);let value=response;for(const name of RESULT_NODES.slice(0,2))value=run(name,value,prepared.states,prepared.operationId);return clone(value.ai_value);}
+  function supplementalJson(response,prepared,policy){
     run('Lấy output AI chính',response,prepared.states,prepared.operationId);
     const candidate=response?.candidates?.find(c=>c.finishReason==='STOP');
     const value=candidate?.content?.parts?.filter(p=>typeof p.text==='string'&&!p.thought).map(p=>p.text).join('');
     if(!value)throw new WebGradingError('AI_SUPPLEMENT_INVALID',503);
-    try{return JSON.parse(value);}catch{throw Object.assign(new WebGradingError('AI_SUPPLEMENT_INVALID',503),{message:'Phản hồi phải là JSON object thuần, không có Markdown fence, dấu backtick hoặc lời dẫn.'});}
+    try{return policy?.strictJson?readAuditObject(value).value:JSON.parse(value);}catch{throw Object.assign(new WebGradingError('AI_SUPPLEMENT_INVALID',503),{message:'Phản hồi phải là JSON object thuần, không có Markdown fence, dấu backtick hoặc lời dẫn.'});}
   }
   const makeRunner=version=>createReading67ValidationRunner({version,chooseIssue,feedbackStatesProblem,publicTextAllowed,decode,supplementalJson,callProvider,normalizeSpace:helpers.normalizeSpace,WebGradingError});
   const validatedResponse=makeRunner(VALIDATION_VERSION), referenceResponse=makeRunner(SOURCE_VALIDATION_VERSION);

@@ -1,3 +1,4 @@
+import {readAuditObject} from './web-audit-json.mjs';
 import {approvedProvider} from './web-provider-contract.mjs';
 /** Kế thừa snapshot CTA Green roofs: giữ ID/rubric và chấm tập hai đáp án;
  * audit nén được kiểm và bổ sung bằng hàng bền hiện hành, không chạy writer Docs cũ. */
@@ -61,16 +62,17 @@ export async function loadGreenRoofsGrader({snapshotPath,expectedSha256,auditPat
   const text=await response.text();if(text.length>4000000)return {invalidResponse:'AI_RESPONSE_TOO_LARGE'};
   try{return JSON.parse(text);}catch{return {invalidResponse:'AI_RESPONSE_INVALID'};}
  });
- function jsonResponse(response){
+ function jsonResponse(response,_prepared,policy){
   const meta=response?.gatewayMeta,worker=/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
   if(!approvedProvider(response,pins.model,!(meta?.model_id!==pins.model||meta?.thinking_level!==pins.thinking||!worker.test(meta?.worker||'')||!worker.test(meta?.dispatcher_worker||''))))fail('GRADER_PROVIDER_CHANGED');
   const candidate=response.candidates?.find(c=>c.finishReason==='STOP'),text=candidate?.content?.parts?.filter(p=>typeof p.text==='string'&&!p.thought).map(p=>p.text).join('');
-  try{if(!text)fail('AI_RESPONSE_INVALID');return JSON.parse(text);}catch{fail('AI_RESPONSE_INVALID');}
+  try{if(!text)fail('AI_RESPONSE_INVALID');return policy?.strictJson?readAuditObject(text).value:JSON.parse(text);}catch{fail('AI_RESPONSE_INVALID');}
  }
  const validate=createReading67ValidationRunner({version:GREEN_ROOFS_VALIDATION_VERSION,chooseIssue,publicTextAllowed:v=>!/(?:l4\.|unit_audit|semantic unit|verdict|error_code)/iu.test(v),decode:jsonResponse,supplementalJson:jsonResponse,callProvider,normalizeSpace:space,WebGradingError,promptRules:definition.auditRules});
+ const validationIdentity=(operationId,sourceDigest)=>sha256(JSON.stringify({operationId:operationId,source:sourceDigest,grader:pins.sha256}));
  async function finish(prepared,options={}){
   if(!prepared.eligible)throw new WebGradingError('BELOW_COMPLETION_THRESHOLD',422,prepared.gate.completeness);
-  const inputFingerprint=sha256(JSON.stringify({operationId:prepared.operationId,source:reading67AnswerFingerprint(prepared.gate.parsed),grader:pins.sha256}));
+  const inputFingerprint=validationIdentity(prepared.operationId,reading67AnswerFingerprint(prepared.gate.parsed));
   if(options.validationState&&options.validationState.inputFingerprint!==inputFingerprint)throw new WebGradingError('VALIDATION_INPUT_MISMATCH',409);
   const checked=await validate(prepared,{...options,onCheckpoint:async state=>{state.inputFingerprint=inputFingerprint;await options.onCheckpoint?.(state);}});
   const audits=new Map((checked.state.aiValue?.results||[]).map(r=>[r.target_id,r]));
@@ -85,5 +87,5 @@ export async function loadGreenRoofsGrader({snapshotPath,expectedSha256,auditPat
   const feedback=Object.fromEntries(rows.map(r=>[r.target_id,{status:r.verdict==='missing'?'blank':r.verdict,modelAnswer:r.correct_answer,reason:r.feedback||(r.kind==='choice'?'Lựa chọn phù hợp với thông tin trong bài đọc.':'Bản nén giữ được ý cần thiết và đáp ứng yêu cầu của cấp độ này.'),nextStep:r.next_step,raw:r}]));
   return {grading,feedback,completeness:prepared.gate.completeness,pins,audit:{unitAudit:checked.state.aiValue,gateway:checked.response?.gatewayMeta},providerResponse:checked.response,context:{operationId:prepared.operationId,sourceDigest:reading67AnswerFingerprint(prepared.gate.parsed)}};
  }
- return {pins,config:{...definition,sourceConfig:config},profile,parseWeb,inspectWeb,prepareWeb,finish,validationVersion:GREEN_ROOFS_VALIDATION_VERSION};
+ return {pins,config:{...definition,sourceConfig:config},profile,parseWeb,inspectWeb,prepareWeb,finish,validationIdentity,validationVersion:GREEN_ROOFS_VALIDATION_VERSION};
 }

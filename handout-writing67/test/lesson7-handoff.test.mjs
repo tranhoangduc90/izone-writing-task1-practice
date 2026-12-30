@@ -24,7 +24,7 @@ const initial = {
   body2_idea2: 'Teachers can share open lessons with learners in isolated areas.',
 };
 
-async function fixture(t) {
+async function fixture(t, classroomOwner) {
   const url = process.env.HANDOUT67_QA_POSTGRES_URL;
   if (url && url !== 'postgresql://lab@postgres:5432/lab') throw Error('HANDOUT_QA_DATABASE_NOT_ISOLATED');
   const db = url ? new (await import('pg')).default.Pool({ connectionString: url, max: 4 }) : new PGlite();
@@ -35,11 +35,14 @@ async function fixture(t) {
   }
   const store = createStore(url ? postgresAdapter(db) : db);
   const students = ['owner', 'one', 'unfinished', 'coverage', 'other', 'prior', 'stale'].map(studentRef => ({ studentRef }));
+  if(classroomOwner)students.push({studentRef:classroomOwner});
+  const classroomCourseId='900067';
   const lesson6 = { activity: 'lesson6', topic: LESSON6_TOPIC, classes: [classRef], outlineOnly: true,
     handoutMode: 'two-bodies-v1', workflowMode: 'whole-chain-v1', sharePolicy: LESSON6_SHARE_POLICY,
     bodies: [{ body: 1 }, { body: 2 }], promptVersion: 'test-lesson6' };
   const lesson7 = { activity: 'lesson7', topic: LESSON6_TOPIC, body: 2, classes: [classRef], promptVersion: 'test-lesson7' };
   const service = createService({ store, roster: async () => [{ classRef, className: classRef, students }], lessons: { lesson6, lesson7 },
+    lesson5Snapshot:()=>({classes:[{classRef,classroomCourseId,students}]}),
     lesson7HomeworkImport: true, secret: 'lesson7-test-secret-key'.repeat(2), renderJob: job => 'Topic check ' + job.section });
   const server = createApi({ service, origins: [origin], internalSecret: 'test', writingEntryKey, nativeWake: () => {} });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -51,8 +54,10 @@ async function fixture(t) {
       ...(etag && { 'If-None-Match': etag }), ...(caller && { Origin: caller }) }, ...(body && { body: JSON.stringify(body) }) });
     return { status: response.status, etag: response.headers.get('etag'), body: response.status === 304 ? null : await response.json() };
   }
-  async function seed(studentRef, responses = {}, status = 'passed', dimensions = ['access', 'exchange']) {
-    const { session, token } = await service.open({ activity: 'lesson6', classRef, studentRef, writingEntry: { assignmentId, contentVersion: 1 } });
+  async function seed(studentRef, responses = {}, status = 'passed', dimensions = ['access', 'exchange'], entry=scope(studentRef)) {
+    const { session, token } = await service.open({activity:'lesson6', classRef:entry.classRef, studentRef,
+      writingEntry:{assignmentId:entry.assignmentId,contentVersion:entry.contentVersion}},undefined,
+      {verifiedClassroomIdeas:entry.classRef.startsWith('classroom-')});
     await store.edit(session.ref, draft => {
       draft.practice = { id: randomUUID(), status: 'accepted', policy: LESSON6_SHARE_POLICY };
       Object.assign(draft.responses, initial, responses);
@@ -188,4 +193,46 @@ test('L7 imports an optional single idea and leaves rejected or previously check
   const answer = await h.callTransfer({ ...scope('prior'), sourceRef, sourceVersion, requestId: randomUUID() });
   assert.equal(answer.body.transfer.status, 'unchanged');
   assert.equal((await h.openNameOnly('prior')).body.session.responses.idea1, 'Previous idea');
+});
+
+test('Mapped Lesson 6 opens the paired Lesson 7 without Coursework and preserves both drafts', async t=>{
+  const studentRef=randomUUID();
+  const h=await fixture(t,studentRef);
+  const source=scope(studentRef,{classRef:'classroom-900067',targetClassRef:classRef,
+    assignmentId:'hw-classroom-writing-lesson6-900067-800067'});
+  const offer=(body,options={})=>h.http('/integrations/homework/lesson7/handout-offer',
+    {method:'POST',body,token:writingEntryKey,...options});
+  const open=body=>h.http('/integrations/homework/lesson7/open',{method:'POST',body,token:writingEntryKey});
+  assert.equal((await offer(source,{caller:origin})).status,403);
+  assert.deepEqual((await offer(source)).body.offer,{eligible:false});
+  const original=await h.seed(studentRef,{},'passed',['access','exchange'],source);
+  const saved=await h.store.read(original.sourceRef);
+  assert.deepEqual((await offer(source)).body.offer,{eligible:true,version:original.sourceVersion});
+  assert.equal((await offer({...source,targetClassRef:'IC9998'})).body.offer.eligible,false);
+  assert.equal((await offer({...source,studentRef:randomUUID()})).body.offer.eligible,false);
+  assert.equal((await open(source)).status,404);
+  const manual=(await h.openNameOnly(studentRef)).body;
+  const manualRef='/sessions/'+manual.session.ref;
+  assert.equal((await h.http(manualRef+'/responses',{method:'PUT',token:manual.token,
+    body:{baseVersion:manual.session.version,requestId:randomUUID(),responses:{idea1:'Existing Handout idea'}}})).status,200);
+  const change={...source,sourceRef:original.sourceRef,sourceVersion:original.sourceVersion,requestId:randomUUID()};
+  assert.equal((await h.callTransfer({...change,sourceVersion:change.sourceVersion-1})).status,409);
+  assert.equal((await h.callTransfer({...change,targetClassRef:'IC9998'})).status,403);
+  assert.equal((await h.callTransfer({...change,sourceRef:randomUUID()})).status,403);
+  const result=await h.callTransfer(change);
+  assert.equal(result.status,200);
+  assert.deepEqual(result.body.transfer.fields,['idea2']);
+  const opened=await open(source);
+  assert.equal(opened.status,201);
+  assert.equal(opened.body.session.ref,manual.session.ref);
+  assert.equal(opened.body.session.responses.idea1,'Existing Handout idea');
+  assert.equal(opened.body.session.responses.idea2,initial.body2_idea2);
+  assert.equal((await h.callTransfer({...change,requestId:randomUUID()})).body.transfer.status,'unchanged');
+  assert.equal((await open({...source,assignmentId:'hw-classroom-writing-lesson6-900067-855566'})).status,403);
+  assert.equal((await h.http(manualRef,{token:manual.token})).status,403);
+  const edited=await h.http(manualRef+'/responses',{method:'PUT',token:opened.body.token,bridge:true,
+    body:{baseVersion:opened.body.session.version,requestId:randomUUID(),responses:{idea2:'Continued in Handout'}}});
+  assert.equal(edited.status,200);
+  assert.equal((await open(source)).body.session.responses.idea2,'Continued in Handout');
+  assert.deepEqual(await h.store.read(original.sourceRef),saved);
 });

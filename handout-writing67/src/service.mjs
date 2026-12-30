@@ -317,13 +317,37 @@ export function createService({store, roster, lesson9Snapshot, lesson5Snapshot, 
     [1,2].every(body=>lesson4BodyProgress(session,body).passed)&&Boolean(sourceIdeas(session).idea1);
   const matchesLesson5Import=(imported,input)=>imported.assignmentId===input.assignmentId&&
     imported.contentVersion===input.contentVersion;
+  const lesson7Key=({classRef,studentRef})=>JSON.stringify(['lesson7',classRef,studentRef]);
+  const lesson6Key=({classRef,studentRef,assignmentId,contentVersion})=>
+    JSON.stringify(['lesson6',classRef,studentRef,assignmentId,contentVersion]);
+  const lesson6Matches=(session,input)=>Boolean(session&&isLesson6Outline(session)&&
+    session.classRef===input.classRef&&session.studentRef===input.studentRef&&
+    session.writingEntry?.assignmentId===input.assignmentId&&session.writingEntry.contentVersion===input.contentVersion);
+  function lesson6ReadyForLesson7(source){
+    const progress=lesson6Progress(source,lessonFor('lesson6').sharePolicy);
+    return progress.accepted&&progress.completed&&progress.bodies.every(body=>body.passed)&&Boolean(sourceIdeas(source).idea1);
+  }
+  async function classroomLesson7Target(input){
+    if(!object(input)||!classroomIdeasEntry(input,'lesson6')||!/^IC[0-9]+$/.test(input.targetClassRef||''))
+      fail('WRITING_ENTRY_REQUIRED',403);
+    if(!lessons.lesson7||lessons.lesson6?.topic!==lessons.lesson7.topic)fail('LESSON7_TRANSFER_UNAVAILABLE',404);
+    const snapshot=lesson5Snapshot?.();
+    if(!snapshot)fail('ROSTER_UNAVAILABLE',503);
+    const pair=snapshot.classes.find(row=>row.classRef===input.targetClassRef&&
+      row.classroomCourseId===input.classRef.slice('classroom-'.length));
+    const released=(await api.roster('lesson7',input.targetClassRef)).find(row=>row.classRef===input.targetClassRef);
+    if(!pair?.students.some(student=>student.studentRef===input.studentRef)||
+      !released?.students.some(student=>student.studentRef===input.studentRef))fail('STUDENT_OUT_OF_SCOPE',403);
+    return {activity:'lesson7',classRef:pair.classRef,studentRef:input.studentRef};
+  }
+  function matchesLesson7Source(record,input){
+    return record?.assignmentId===input.assignmentId&&record.contentVersion===input.contentVersion;
+  }
   function lesson7Offer(s){
     if(!(lesson7HomeworkImport||lesson7CanOpen)||!isLesson6Outline(s)||!lessons.lesson7||
       lessons.lesson6.topic!==lessons.lesson7.topic||!(lessons.lesson7.classes||[]).includes(s.classRef))return {};
     if(!lesson7HomeworkImport)return {lesson7Transfer:{eligible:false,version:s.version,suspended:true}};
-    const progress=lesson6Progress(s,lessons.lesson6.sharePolicy);
-    return {lesson7Transfer:{eligible:progress.accepted&&progress.completed&&progress.bodies.every(body=>body.passed)&&
-      Boolean(sourceIdeas(s).idea1),version:s.version}};
+    return {lesson7Transfer:{eligible:lesson6ReadyForLesson7(s),version:s.version}};
   }
   async function lesson7Context(input,assignmentLesson='lesson6'){
     if(!object(input)||!/^IC[0-9]+$/.test(input.classRef||'')||!id(input.studentRef)||
@@ -339,8 +363,9 @@ export function createService({store, roster, lesson9Snapshot, lesson5Snapshot, 
     // Lesson 6 owns the imported ideas; the Lesson 7 assignment may reopen that
     // exact learner/class session only when its authority class is the same.
     const sourceAssignment=assignmentId.replace('writing-lesson7-','writing-lesson6-');
-    if(session.lesson7IdeaSource&&session.lesson7IdeaSource.assignmentId!==sourceAssignment)
-      fail('WRITING_ENTRY_MISMATCH',403);
+    const mapped=session.lesson7HandoutSource;
+    if(session.lesson7IdeaSource&&session.lesson7IdeaSource.assignmentId!==sourceAssignment&&
+      !(mapped&&matchesLesson7Source(session.lesson7IdeaSource,mapped)))fail('WRITING_ENTRY_MISMATCH',403);
   }
   function projectGuidedWritingOutline(s,activity,classRef,studentRef){
     if(!s)fail('SESSION_NOT_FOUND',404);
@@ -1015,7 +1040,26 @@ export function createService({store, roster, lesson9Snapshot, lesson5Snapshot, 
         return {targetVersion:session.version};
       });
     },
+    async offerClassroomLesson7(input){
+      if(!lesson7HomeworkImport||!lesson5Snapshot||!lessons.lesson7)return {eligible:false};
+      let target;
+      try{target=await classroomLesson7Target(input);}
+      catch(error){if(error.message==='STUDENT_OUT_OF_SCOPE')return {eligible:false};throw error;}
+      const source=await store.readIdentity(lesson6Key(input));
+      if(!lesson6Matches(source,input)||!lesson6ReadyForLesson7(source))return {eligible:false};
+      const current=await store.readIdentity(lesson7Key(target));
+      const eligible=[current?.lesson7HandoutSource,current?.lesson7IdeaSource].every(
+        recorded=>!recorded||matchesLesson7Source(recorded,input));
+      return {eligible,version:source.version};
+    },
     async openHomeworkLesson7(input){
+      if(object(input)&&classroomIdeasEntry(input,'lesson6')){
+        const target=await classroomLesson7Target(input);
+        const session=await store.readIdentity(lesson7Key(target));
+        projectGuidedWritingOutline(session,'lesson7',target.classRef,target.studentRef);
+        if(!matchesLesson7Source(session.lesson7HandoutSource,input))fail('WRITING_ENTRY_MISMATCH',403);
+        return opened(session,true);
+      }
       const target=await lesson7Context(input);
       const session=await store.open(JSON.stringify([target.activity,target.classRef,target.studentRef]),makeSession(target,lessonFor('lesson7')));
       if(session.lesson7IdeaSource&&session.lesson7IdeaSource.assignmentId!==input.assignmentId)fail('WRITING_ENTRY_MISMATCH',403);
@@ -1036,21 +1080,32 @@ export function createService({store, roster, lesson9Snapshot, lesson5Snapshot, 
     },
     async transferHomeworkLesson7(input){
       if(!lesson7HomeworkImport)fail('LESSON7_TRANSFER_UNAVAILABLE',404);
-      const target=await lesson7Context(input);
+      const mapped=object(input)&&classroomIdeasEntry(input,'lesson6');
+      const target=mapped?await classroomLesson7Target(input):await lesson7Context(input);
       if(!uuid.test(input.sourceRef||'')||!uuid.test(input.requestId||'')||!Number.isSafeInteger(input.sourceVersion)||input.sourceVersion<0)
         fail('LESSON7_TRANSFER_INVALID',422);
-      const {classRef,studentRef,assignmentId,contentVersion,sourceVersion,sourceRef,requestId}=input;
-      const sourceKey=JSON.stringify(['lesson6',classRef,studentRef,assignmentId,contentVersion]);
-      const targetKey=JSON.stringify(['lesson7',classRef,studentRef]);
+      const {assignmentId,contentVersion,sourceVersion,sourceRef,requestId}=input;
       const validate=source=>{
-        if(!isLesson6Outline(source)||source.ref!==sourceRef||source.classRef!==classRef||source.studentRef!==studentRef||
-          source.writingEntry?.assignmentId!==assignmentId||source.writingEntry?.contentVersion!==contentVersion)
-          fail('WRITING_ENTRY_MISMATCH',403);
-        if(source.version!==sourceVersion)fail('LESSON7_SOURCE_CHANGED',409);
-        if(!lesson7Offer(source).lesson7Transfer?.eligible)fail('LESSON7_SOURCE_INCOMPLETE',409);
+        if(!lesson6Matches(source,input)||source.ref!==sourceRef)fail('WRITING_ENTRY_MISMATCH',403);
+        if(source.version!==sourceVersion||mapped&&source.jobs.some(job=>['queued','leased'].includes(job.status)))
+          fail('LESSON7_SOURCE_CHANGED',409);
+        if(!(mapped?lesson6ReadyForLesson7(source):lesson7Offer(source).lesson7Transfer?.eligible))
+          fail('LESSON7_SOURCE_INCOMPLETE',409);
       };
-      return store.transferOutline(sourceKey,targetKey,makeSession(target,lessonFor('lesson7')),validate,(source,session,previous)=>{
-        if(session.lesson7IdeaSource&&session.lesson7IdeaSource.assignmentId!==assignmentId)fail('WRITING_ENTRY_MISMATCH',403);
+      return store.transferOutline(lesson6Key(input),lesson7Key(target),makeSession(target,lessonFor('lesson7')),validate,(source,session,previous)=>{
+        if(mapped){
+          projectGuidedWritingOutline(session,'lesson7',target.classRef,target.studentRef);
+          if([session.lesson7HandoutSource,session.lesson7IdeaSource].some(
+            recorded=>recorded&&!matchesLesson7Source(recorded,input)))fail('WRITING_ENTRY_MISMATCH',403);
+          if(!session.lesson7HandoutSource){
+            importClassroomGuidedIdeas(source,session,previous,requestId);
+            session.lesson7HandoutSource={assignmentId,contentVersion,sourceSessionRef:sourceRef,sourceVersion,requestId};
+          }
+          const fields=session.lesson7IdeaSource?.requestId===requestId?session.lesson7IdeaSource.fields:[];
+          return {fields,sourceVersion,targetVersion:session.version,status:fields.length?'applied':'unchanged'};
+        }
+        if(session.lesson7HandoutSource||session.lesson7IdeaSource&&session.lesson7IdeaSource.assignmentId!==assignmentId)
+          fail('WRITING_ENTRY_MISMATCH',403);
         let fields=[];
         if(!session.lesson7IdeaSource&&session.steps.topic?.status==='draft'&&!session.steps.topic.history.length&&
           !session.jobs.some(job=>job.kind==='grade'&&job.section==='topic')){

@@ -189,10 +189,11 @@ export function createApi({service,subjectService=null,teacher=null,processor=nu
         if(path.endsWith('/open-writing')){value=await service.openLesson7Writing(input);status=201;}
         else value={outline:await service.readLesson7WritingOutline(input)};
       }
-      else if([prefix+'/integrations/homework/lesson7/open',prefix+'/integrations/homework/lesson7/transfer'].includes(path)&&req.method==='POST'){
+      else if([prefix+'/integrations/homework/lesson7/open',prefix+'/integrations/homework/lesson7/transfer',prefix+'/integrations/homework/lesson7/handout-offer'].includes(path)&&req.method==='POST'){
         if(origin||!writingEntryKey||!equal(req.headers.authorization,'Bearer '+writingEntryKey))fail('WRITING_ENTRY_REQUIRED',403);
         const input=await jsonBody(req);
         if(path.endsWith('/open')){value=await service.openHomeworkLesson7(input);status=201;}
+        else if(path.endsWith('/handout-offer'))value={offer:await service.offerClassroomLesson7(input)};
         else {
           const started=Date.now();
           const action={requestId:uuid.test(input?.requestId||'')?input.requestId:null,

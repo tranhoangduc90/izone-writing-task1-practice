@@ -1,3 +1,4 @@
+import {hintCodes,ruleForHints,withHintContract} from './web-hint-contract.mjs';
 import {recordUnitReview,unitRule,comparisonFor,comparisonPrompt,comparisonPatch} from './web-unit-cycle.mjs';
 import {providerMismatch} from './web-provider-contract.mjs';
 /** Cơ chế kiểm/bổ sung dùng chung: mỗi claim một lời gọi, khóa trường, lưu checkpoint và kiểm nội dung đến đạt. */
@@ -72,9 +73,15 @@ export function createReading67ValidationRunner({version,chooseIssue,feedbackSta
         allowed_fields: [...fields],
         ...(phase === 'repair' && unitIds.size ? {allowed_unit_ids: [...unitIds]} : {}),
         ...(phase === 'repair' && (fields.has('proposed_error_code') || fields.has('*'))
-          ? {allowed_error_codes: [null, ...profile.error_codes]} : {}),
+          ? {allowed_error_codes: state.roundPolicy?.codeRules ? hintCodes(profile) : [null, ...profile.error_codes]} : {}),
       };
     });
+    if(state.roundPolicy?.codeRules && phase==='repair' && payload.length &&
+       payload.every(p=>p.allowed_fields.length===1 && p.allowed_fields[0]==='proposed_error_code')) {
+      const rows=payload.map(({target_id,allowed_error_codes})=>({target_id,allowed_error_codes}));
+      return {prompt:'Chỉ sửa gợi ý không hợp lệ. Không có đủ căn cứ chọn mã nên dùng null theo hợp đồng. Trả {"results":[{"target_id":"...","proposed_error_code":null}]} đúng một lần mỗi mã ô, không thêm trường. <DATA>'+JSON.stringify(rows)+'</DATA>',
+        requested_generation_config:{temperature:0,candidate_count:1,response_mime_type:'application/json'}};
+    }
     const instructions=phase==='review'
       ? 'Đối chiếu độc lập từng phân tích, why_student_wrong và next_step với bài làm và tiêu chí. Verdict/error_code là kết luận do luật cố định tính, KHÔNG yêu cầu đổi hay dùng cách tự chấm của bạn để bác chúng. proposed_error_code/primary_issue_unit_id là gợi ý tùy chọn, không phải kết luận cuối. relation_status chỉ xét quan hệ, không tự coi absent một ý là quan hệ sai. Kiểm dẫn chứng đúng bài, phân tích đúng nghĩa, nhận xét đúng ý thiếu/sai và hướng sửa cụ thể. Chỉ trả {"results":[{"target_id":"...","accepted":true,"scope":"feedback","fields":[],"problems":[]}]} đủ mỗi ô đúng một lần. Khi chưa đạt: accepted=false; fields là các trường cần sửa thuộc why_student_wrong,next_step,unit_audit,relation_status,economy_status,critical_failure,result; scope=feedback nếu chỉ lời nhận xét/hướng sửa, audit nếu phân tích sai; problems nêu lỗi cụ thể của chính trường đó. Khi đạt fields và problems phải rỗng.'
       : 'Chỉ trả {"results":[...]}. Mỗi bản sửa gồm target_id và đúng trường đang cần sửa trong allowed_fields của ô đó. audit, decision và next_step trong dữ liệu là ngữ cảnh chỉ đọc. Không trả lại trường hay ý con đã hợp lệ. Nếu allowed_fields chứa *, trả đủ audit với target_id,unit_audit,relation_status,economy_status,critical_failure,primary_issue_unit_id,proposed_error_code,why_student_wrong. Chỉ trả next_step khi allowed_fields liệt kê chính xác next_step. Khi được yêu cầu, next_step dài 18–320 ký tự, bắt đầu chính xác Lần sau, và nêu cách khắc phục cụ thể. Khi được phép sửa proposed_error_code, chọn đúng một giá trị từ allowed_error_codes, dùng null khi không có mã phù hợp. why_student_wrong dài 18–520 ký tự tiếng Việt, nêu cụ thể bài em thiếu/sai gì theo quyết định đã tính; khi verdict correct dùng chuỗi rỗng. Khi có allowed_unit_ids, unit_audit chỉ gồm các ý được liệt kê ở đó. Chỉ khi được sửa toàn bộ unit_audit mới trả đủ mỗi ý. Mỗi ý có unit_id,status,student_span; present/contradicted phải trích nguyên văn bài làm; absent có span null. Không tạo đáp án chuẩn hoặc thay tiêu chí.';
@@ -97,7 +104,8 @@ export function createReading67ValidationRunner({version,chooseIssue,feedbackSta
     const policy = state.roundPolicy;
     if(VALIDATION_VERSION==='materials-validation-20261026-v2'&&state.version==='materials-validation-20261026-v1'){state.version=VALIDATION_VERSION;state.approved={};state.phase=state.aiValue?'validate':'initial';delete state.reviewedHash;state.stalledRounds=0;await onCheckpoint(state);}
     if(state.version!==VALIDATION_VERSION)throw new WebGradingError('VALIDATION_VERSION_MISMATCH',503);
-    const targets=prepared.graded.semantic_targets,decisionProfile=prepared.graded.stability_decision_profile;
+    const targets=prepared.graded.semantic_targets,baseProfile=prepared.graded.stability_decision_profile;
+    const decisionProfile=policy?.codeRules ? withHintContract(baseProfile) : baseProfile;
     const pending=async()=>{const progress=sha256(canonical({aiValue:state.aiValue,nextSteps:state.nextSteps||{},approved:state.approved||{}}));state.stalledRounds=state.lastProgressHash===progress?(state.stalledRounds||0)+1:0;state.lastProgressHash=progress;await onCheckpoint(state);throw new WebGradingError('AI_REPAIR_PENDING',202,{state});};
     if(state.phase==='needs_review')throw new WebGradingError('AI_VALIDATION_NEEDS_REVIEW',409);
     const hold=async(id)=>{
@@ -129,6 +137,7 @@ export function createReading67ValidationRunner({version,chooseIssue,feedbackSta
       if (policy?.repeatCriterion && phase==='review') {
         prompt.prompt='Khi bác unit_audit, mỗi chuỗi trong problems bắt đầu [unit_id|tiêu chí] với mã ý nguyên gốc và một trong meaning, negation, evidence, detail. Sau đó mô tả căn cứ sai hoặc điểm còn thiếu cụ thể. Không gắn mã ý cho lỗi toàn ô. '+prompt.prompt;
       }
+      if (policy?.codeRules && !comparison && phase!=='review') prompt.prompt=ruleForHints(decisionProfile)+prompt.prompt;
       const callId=options.recoveredRound?.call_id||randomUUID();
       // Lưu intent trước I/O; crash khi chưa có response giữ needs_review, không gọi trùng mù.
       if(!options.recoveredRound)await onRound({callId,phase,status:'calling',round:state.round+1,promptHash:sha256(prompt.prompt),validationVersion:VALIDATION_VERSION,...(policy?.measure || comparison ? {

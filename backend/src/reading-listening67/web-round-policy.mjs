@@ -18,7 +18,7 @@ export async function policyForSubmission(tx,scope,draft,grader,raw=process.env.
       typeof config.since!=='string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(config.since) ||
       !Number.isFinite(Date.parse(config.since)) || new Date(config.since).toISOString()!==config.since) return;
   const flags={};
-  const allowed=['measure','strictJson'];
+  const allowed=['measure','strictJson','codeRules'];
   if(scope.code===green) allowed.push('unitRule','observeCycles','repeatCriterion');
   for(const key of allowed) if(config[key]===true) flags[key]=true;
   if(!Object.keys(flags).length) return;

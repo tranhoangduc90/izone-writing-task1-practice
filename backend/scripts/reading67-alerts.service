@@ -1,0 +1,19 @@
+[Unit]
+Description=Reading Homework review notifications
+After=docker.service network-online.target
+Requires=docker.service
+[Service]
+Type=oneshot
+EnvironmentFile=/opt/izone-ai-hub-notify/private/telegram.env
+EnvironmentFile=/etc/reading67-alerts/recipient.env
+ExecStart=/usr/bin/python3 -IB /opt/reading67-alerts/reading67-alerts.py --poll
+UMask=0077
+TimeoutStartSec=150
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/run
+PrivateDevices=yes
+LimitCORE=0
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6

@@ -1,3 +1,4 @@
+import {sendOnce} from './web-dispatch-budget.mjs';
 import {readAuditObject} from './web-audit-json.mjs';
 import {approvedProvider} from './web-provider-contract.mjs';
 /** Đọc snapshot CTA đã ghim, giữ key/luật chọn và rubric nén; kiểm/bổ sung AI bằng hàng bền Homework. */
@@ -62,7 +63,8 @@ export async function loadReading67PeopleGrader({snapshotPath,expectedSha256,aud
   if(oracle.economy_applicable&&audit.economy_status!=='adequate')return {verdict:'partial',error_code:'ECONOMY'};
   return {verdict:'correct',error_code:null};
  }
- const callProvider=provider||async function(prompt,{signal}={}){
+ const callProvider=provider||async function(prompt,{signal,onceCall}={}){
+  if (onceCall) return sendOnce(fetchImpl,endpoint,model,thinking,prompt.prompt,onceCall,signal);
   let response;try{response=await fetchImpl(endpoint,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({model_id:model,thinking_level:thinking,prompt:prompt.prompt,anh_minh_hoa:'',generation_config:prompt.requested_generation_config}),signal:signal||AbortSignal.timeout(650000)});}catch{fail('AI_OUTCOME_UNKNOWN');}
   if(!response.ok)fail('AI_HTTP_'+response.status);
   const text=await response.text();if(text.length>4000000)return {invalidResponse:'AI_RESPONSE_TOO_LARGE'};

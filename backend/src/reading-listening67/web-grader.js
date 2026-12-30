@@ -1,3 +1,4 @@
+import {sendOnce} from './web-dispatch-budget.mjs';
 import {readAuditObject} from './web-audit-json.mjs';
 /**
  * Nhận bản workflow Read 67 đã ghim và 20 câu trả lời có ID; chạy nguyên Code
@@ -87,8 +88,9 @@ export async function loadReading67WebGrader({snapshotPath, expectedSha256, prov
   const httpNode=workflow.nodes.find(n=>n.name.startsWith('AI chính'));
   const endpoint=httpNode?.parameters?.url;
   if(!endpoint||new URL(endpoint).origin!=='https://ducizone.ddns.net')throw new WebGradingError('GRADER_PROVIDER_CHANGED',503);
-  const callProvider=provider||async function (prompt,{signal}={}){
-    let response;
+  const callProvider=provider||async function (prompt,{signal,onceCall}={}){
+    if (onceCall) return sendOnce(fetchImpl,endpoint,config.model.name,config.model.thinking,prompt.prompt,onceCall,signal);
+  let response;
     try{response=await fetchImpl(endpoint,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({model_id:config.model.name,thinking_level:config.model.thinking,prompt:prompt.prompt,anh_minh_hoa:'',generation_config:prompt.requested_generation_config}),signal:signal||AbortSignal.timeout(650000)});}
     catch(error){throw new WebGradingError(error.name==='TimeoutError'||error.name==='AbortError'?'AI_OUTCOME_UNKNOWN':'AI_CONNECTION_FAILED',503);}
     if(!response.ok)throw new WebGradingError('AI_HTTP_'+response.status,503);

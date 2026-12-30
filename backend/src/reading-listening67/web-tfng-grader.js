@@ -1,3 +1,4 @@
+import {sendOnce} from './web-dispatch-budget.mjs';
 import {readAuditObject} from './web-audit-json.mjs';
 import {approvedProvider} from './web-provider-contract.mjs';
 /** Nhận rubric TF/NG riêng đã ghim và câu trả lời theo ID; dùng vòng kiểm/bổ sung chung của Materials. */
@@ -60,7 +61,8 @@ export async function loadReading67TfngGrader({snapshotPath,expectedSha256,provi
   if(present===units.length&&audit.relation_status==='not_applicable')return {verdict:'correct',error_code:null};
   return {verdict:present?'partial':'incorrect',error_code:present?'MEANING_PARTIAL':'MEANING_MISSING'};
  }
- const callProvider=provider||async function(prompt,{signal}={}){
+ const callProvider=provider||async function(prompt,{signal,onceCall}={}){
+  if (onceCall) return sendOnce(fetchImpl,definition.providerUrl,definition.model.name,definition.model.thinking,prompt.prompt,onceCall,signal);
   let response;
   try{response=await fetchImpl(definition.providerUrl,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({model_id:definition.model.name,thinking_level:definition.model.thinking,prompt:prompt.prompt,anh_minh_hoa:'',generation_config:prompt.requested_generation_config}),signal:signal||AbortSignal.timeout(650000)});}catch{throw new WebGradingError('AI_OUTCOME_UNKNOWN',503);}
   if(!response.ok)throw new WebGradingError('AI_HTTP_'+response.status,503);

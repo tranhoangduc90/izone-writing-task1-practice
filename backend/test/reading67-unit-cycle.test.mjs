@@ -50,6 +50,12 @@ test('narrowing unresolved criteria must allow another independent review',()=>{
  assert.deepEqual(observe(state,'2','absent',null,[{...reject[0],reasons:reasons.slice(1)}]),[]);
 });
 
+test('adding a new criterion is not a second identical rejection',()=>{
+ const state={version:'v',roundPolicy:{repeatCriterion:true}};
+ const reasons=['[a|detail] Thiếu chi tiết về cây.','[a|meaning] Nhầm ý về loại cây bản địa.'];
+ observe(state,'1','absent',null,[{...reject[0],reasons:reasons.slice(0,1)}]);
+ assert.deepEqual(observe(state,'2','absent',null,[{...reject[0],reasons}]),[]);
+});
 test('spaces separate words and ordered evidence keeps boundaries',()=>{
  for(const [a,b] of [['ab cd','abcd'],[['a','b'],['b','a']]]){
   const state={version:'v'};

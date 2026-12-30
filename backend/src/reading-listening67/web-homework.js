@@ -1,3 +1,4 @@
+import {confirmDocument} from './web-review-store.mjs';
 import {sentenceDocs} from './sc3/native-docs.mjs';
 /**
  * Nhận sự kiện đã lưu trong transaction bài, xếp hàng Docs riêng không gọi Google.
@@ -79,7 +80,13 @@ export function createReading67Homework({db,metadata,pageBase,owner,docs,managed
   b={...b,selected_attempt_id:attemptId,selected_run_no:draft.run_no};
   return append(tx,b,'submitted:'+draft.run_no+':'+attemptId,'status',await state(tx,s,b));
  }
- async function outcome(tx,s,jobId){const b=await ensure(tx,s);return append(tx,b,'outcome:'+jobId,'status',await state(tx,s,b));}
+ async function outcome(tx,s,jobId,expectedAttempt){
+  const b=await ensure(tx,s);
+  const payload=await state(tx,s,b);
+  // A newer submission may own the shared document. Never enqueue a different attempt as this outcome.
+  if(expectedAttempt && payload?.attemptId!==expectedAttempt)return null;
+  return append(tx,b,'outcome:'+jobId,'status',payload);
+ }
  function planCta(document,s,target){
   return planWrite(document,{document_id:target.documentId,tab_id:target.tabId,code:s.code,sourceMode:target.sourceMode},
    {kind:'cta',payload:{url:entryFor(s,target)}});
@@ -153,6 +160,7 @@ export function createReading67Homework({db,metadata,pageBase,owner,docs,managed
     const clear=sharedAttempt?',shared_docs_attempt=NULL':'';
     const row=(await tx.query("UPDATE reading_listening67.web_homework_job SET status='verified',verified_at=now(),error_code=NULL,lease_until=NULL"+clear+" WHERE id=$1 AND lease_id=$2 AND status='processing' AND lease_until>now() RETURNING id",[job.id,job.leaseId])).rows[0];
     if(!row)fail('DOC_LEASE_LOST');
+    if(job.payload?.reviewAttempt)await confirmDocument(tx,job,b);
     if(job.kind==='status')await tx.query('UPDATE reading_listening67.web_homework_binding SET last_doc_sequence=$2,last_doc_text=$3,last_doc_link=$4 WHERE id=$1 AND last_doc_sequence<$2',[b.id,job.sequence,job.payload.text,job.payload.link]);
    });
    if(shared){

@@ -87,5 +87,12 @@ export function createReading67WebIdentity({db,context,allowedClassIds,verifyGoo
  }
  async function teacherClasses(q){const session=await readTeacher(q),list=await classes(),result=[];for(const c of list)if(await context.teacher(c.id,session.email,session.google_subject))result.push(c);if(!result.length)denied();return result;}
  async function logoutTeacher(q,r){const token=cookie(q);if(token)await db.query('DELETE FROM reading_listening67.web_teacher_session WHERE token_hash=$1',[sha256(token)]);writeCookie(q,r,'');}
- return {enrollment,scopeClasses,classes,roster,member,resolve,loginStudent,authenticate,logoutStudent,loginTeacher,authorizeTeacher,teacherClasses,logoutTeacher};
+ async function reviewAuthority(classId,subject){
+  await courseAllowed(classId);
+  const {accounts}=await context.snapshot({fresh:true});
+  const assigned=accounts.filter(a=>a.status==='active'&&a.google_subject===subject);
+  return assigned.length===1 && Boolean(await context.teacher(String(classId),assigned[0].email,subject));
+ }
+ return {reviewAuthority,enrollment,scopeClasses,classes,roster,member,resolve,loginStudent,authenticate,logoutStudent,loginTeacher,authorizeTeacher,teacherClasses,logoutTeacher,
+   teacherSubject:async q=>(await readTeacher(q)).google_subject};
 }

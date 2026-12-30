@@ -3,6 +3,7 @@ import {createHash} from 'node:crypto';
 import {code,lesson,version,fail} from './lesson.mjs';
 import {createGrader,beforeSubmit} from './grade.mjs';
 import {uuid,draftView,expose,mutator} from './operations.mjs';
+import {boundedGrader} from './bounded.mjs';
 import {createJudge} from './semantic.mjs';
 export function sentenceRuntime(ctx,{courses,accounts=[],resumeCourses=[],gateway,docs,reviewOnly=false}){
  const {db,createReading67WebStore,createReading67WebWorker}=ctx;
@@ -11,11 +12,12 @@ export function sentenceRuntime(ctx,{courses,accounts=[],resumeCourses=[],gatewa
     (reviewOnly!==true&&typeof gateway?.forJob!=='function'&&!['reserve','post','record'].every(k=>typeof gateway?.[k]==='function'))||
     !['enqueue','status'].every(k=>typeof docs?.[k]==='function'))throw Error('SC3_SERVICES_REQUIRED');
  const judge=reviewOnly===true||gateway.forJob?null:createJudge(gateway);
- const grader=createGrader({...ctx,reviewOnly:reviewOnly===true,async judge(input,job,leaseToken){
+ const original=createGrader({...ctx,reviewOnly:reviewOnly===true,async judge(input,job,leaseToken){
   if(reviewOnly===true)return {kind:'pending',guide:true,source:'ungraded',hint:'Phần nén chờ kiểm tra. Em không cần nộp lại.'};
   try{const assess=judge??createJudge(gateway.forJob(job,leaseToken));return {...await assess(input),source:'ai'}}
   catch{return {kind:'pending',guide:true,source:'ungraded',hint:'Cần kiểm tra thêm. Em chưa phải sửa ô này.'}}
  }});
+ const grader=gateway?.once&&!reviewOnly?boundedGrader(ctx,original,gateway.once):original;
  async function selected(s,tx=db){
   if(s?.code!==code||![lesson.version,version].includes(s.version)||!s.ownerId)return false;
   if(!enabled.has(s.courseId)&&!pilot.has(JSON.stringify([s.courseId,s.ownerId]))){
@@ -42,11 +44,14 @@ export function sentenceRuntime(ctx,{courses,accounts=[],resumeCourses=[],gatewa
  }
  const store=createReading67WebStore({db,grader,jobScope:{code,version},beforeWrite:guard,
   beforeSubmit:async(tx,s)=>{await guard(tx,s);await beforeSubmit(tx,s)},
-  afterSubmit:(tx,s,id)=>docs.enqueue(tx,s,id),resultSummary:r=>r.grading.summary});
+  afterSubmit:(tx,s,id)=>docs.enqueue(tx,s,id),afterBoundedFinish:(tx,s,id)=>docs.enqueue(tx,s,id),resultSummary:r=>r.grading.summary});
  const worker=createReading67WebWorker({store,grader,passLease:true,onError:ctx.onError});
  const mutate=mutator(db,store);
  async function present(s,a){
   const result=expose(a);
+  if(a.bounded&&a.status!=='done'){
+   return {...result,score:null,docs:'queued',reviewPending:!!a.reviewPending,nextUpdate:a.nextUpdate};
+  }
   if(result.cards&&result.cards.some(c=>c.rows.some(r=>r.kind==='pending')))result.mode='review';
   result.docs=await docs.status(s,a.attemptId);
   return result;
@@ -95,5 +100,5 @@ export function sentenceRuntime(ctx,{courses,accounts=[],resumeCourses=[],gatewa
   if(!await selected(s))return null;
   return store.draft({...s,version});
  }
- return {bind,worker,version,selected,guardLegacy,supportDraft};
+ return {bind,worker,version,selected,guardLegacy,supportDraft,reviews:store.reviews};
 }

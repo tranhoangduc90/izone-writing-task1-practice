@@ -1,5 +1,6 @@
 import {readFileSync} from 'node:fs';
 import {createHash} from 'node:crypto';
+import {sendOnce} from '../web-dispatch-budget.mjs';
 import {code,version} from './lesson.mjs';
 
 const hash=data=>createHash('sha256').update(data).digest('hex');
@@ -13,7 +14,8 @@ function channel(config){
  const endpoint=new URL(node.parameters.url);
  if(endpoint.origin!=='https://ducizone.ddns.net'||
     hash(endpoint.href)!=='decfaf29182ebfe441b6576517afb9648c07f2cbf5b4376605cadb3a187ff7d8')throw Error('SC3_ENDPOINT');
- return async(payload,signal)=>{
+ return async(payload,signal,callId)=>{
+  if(callId)return sendOnce(fetch,endpoint,'gemini-3.6-flash','medium',payload.prompt,callId,signal);
   const response=await fetch(endpoint,{method:'POST',redirect:'error',signal,
    headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
   if(!response.ok)throw Error('SC3_SERVICE');
@@ -48,7 +50,12 @@ export async function dispatchOnce(db,owned,signal,start){
 }
 
 export function sharedGateway({db,config,courses}){
- return leasedGateway(db,courses,channel(config));
+ const send=channel(config);
+ return {...leasedGateway(db,courses,send),once(job,leaseToken,prompt,callId){
+  const signal=AbortSignal.timeout(timeoutMs);
+  return dispatchOnce(db,tx=>hasGradingLease(tx,courses,job,leaseToken,true,true),signal,
+   ()=>send({prompt},signal,callId));
+ }};
 }
 
 // The non-validation K67 worker holds an exclusive 15-minute lease. Expired

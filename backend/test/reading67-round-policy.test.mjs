@@ -34,6 +34,19 @@ assert.equal(admitted.focusedRepair,true);
 enabled='{}';
 assert.equal(await mounted(reader),undefined);
 assert.equal(admitted.focusedRepair,true);
+const newSince='2026-12-31T00:00:00.000Z';
+const switched={...config,since:newSince,dispatch:'reading67-once-v1',adjudication:true,previous:config};
+async function switchedPolicy(start,receipt=true,value=switched){
+  const tx={query:async(sql,args)=>({rows:[{eligible:start>=args[5],current_receipt:receipt}]})};
+  return policyForSubmission(tx,scope,{run_no:2,revision:5},grader,JSON.stringify({[scope.code]:value}));
+}
+assert.deepEqual(await switchedPolicy(since),await policy());
+assert.equal((await switchedPolicy(newSince)).bounded,true);
+assert.equal(await switchedPolicy(since,false),undefined);
+assert.equal(await switchedPolicy('2026-12-29T00:00:00.000Z'),undefined);
+assert.equal(await switchedPolicy(since,true,{...switched,previous:{...config,dispatch:'reading67-once-v1'}}),undefined);
+assert.equal(await switchedPolicy(since,true,{...switched,previous:{...config,pin:'d'.repeat(64)}}),undefined);
+assert.equal((await switchedPolicy(newSince,true,{...switched,adjudication:false})).resolveUnits,undefined);
 for(const value of ['{','null',JSON.stringify({[scope.code]:{...config,since:[since]}})]){
  enabled=value;
  assert.equal(await mounted(reader),undefined);

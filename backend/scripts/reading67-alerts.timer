@@ -1,0 +1,9 @@
+[Unit]
+Description=Check Reading Homework review deadlines
+[Timer]
+OnActiveSec=5s
+OnUnitInactiveSec=30s
+AccuracySec=2s
+Unit=reading67-alerts.service
+[Install]
+WantedBy=timers.target

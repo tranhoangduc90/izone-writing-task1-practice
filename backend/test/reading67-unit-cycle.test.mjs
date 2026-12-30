@@ -49,3 +49,17 @@ test('narrowing unresolved criteria must allow another independent review',()=>{
  observe(state,'1','absent',null,[{...reject[0],reasons}]);
  assert.deepEqual(observe(state,'2','absent',null,[{...reject[0],reasons:reasons.slice(1)}]),[]);
 });
+
+test('spaces separate words and ordered evidence keeps boundaries',()=>{
+ for(const [a,b] of [['ab cd','abcd'],[['a','b'],['b','a']]]){
+  const state={version:'v'};
+  observe(state,'1','present',a);
+  observe(state,'2','absent');
+  assert.deepEqual(observe(state,'3','present',b),[]);
+ }
+ const legacy={version:'v',roundPolicy:{repeatCriterion:true}};
+ observe(legacy,'1','absent');
+ for(const entry of Object.values(legacy.unitReview))delete entry.samples[0].criteria;
+ assert.deepEqual(observe(legacy,'2','absent'),[]);
+ assert.deepEqual(recordUnitReview(legacy,[{target_id:'E2'}],reject,'3'),[]);
+});

@@ -26,3 +26,8 @@ test('missing, future, reordered or duplicate observations',()=>{
  for(const wrong of [{verifiedAt:instant(2)},{verifiedAt:instant(61)},{finishedAt:instant(-1)},{finishedAt:instant(61)},{createdAt:instant(61)},{createdAt:'2026-12-30'},{reviewMinutes:-1}])
    assert.throws(()=>report([{...row,...wrong}]));
 });
+
+test('unverified outcomes keep the incident open',()=>{
+ assert.equal(report([{...row,cycle:true,verifiedAt:null}]).alerts[0].resolved,false);
+ assert.throws(()=>report([{...row,createdAt:new Date(instant(0))}]),/INVALID_INSTANT/);
+});

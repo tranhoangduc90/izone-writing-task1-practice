@@ -21,3 +21,7 @@ test('missing price and usage differ from explicit zero',()=>{
     assert.equal(t.unpriced,[0,'0'].includes(price)?0:1);
   }
 });
+
+test('coercible amount containers do not make an invoice',()=>{
+ for(const estimated_cost of [[],['1'],true,null])assert.equal(summarizeRounds([row],[{...ledger,estimated_cost}]).unpriced,1);
+});

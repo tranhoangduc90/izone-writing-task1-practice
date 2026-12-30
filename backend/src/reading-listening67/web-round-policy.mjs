@@ -1,3 +1,4 @@
+import {readFile} from 'node:fs/promises';
 // Server-only configuration. Never accept policy flags in a draft or request body.
 const green='67-reading-green-roofs';
 const supported=new Set([
@@ -8,10 +9,14 @@ const supported=new Set([
   "67-reading-materials-to-take-us-beyond-concrete-matching-people",
   "67-reading-the-desolenator"
 ]);
-export async function policyForSubmission(tx,scope,draft,grader,raw=process.env.READING67_ROUND_POLICY) {
+export async function policyForSubmission(tx,scope,draft,grader,raw=process.env.READING67_ROUND_POLICY,read=readFile) {
   if(!raw || !supported.has(scope.code) || !grader.validationVersion) return;
   let config;
-  try { config=JSON.parse(raw)?.[scope.code]; } catch { return; }
+  try {
+    // Only a server-selected, read-only mount may change admission between submissions.
+    if(raw==='@mounted') raw=await read('/run/reading67-rounds/policy.json','utf8');
+    config=JSON.parse(raw)?.[scope.code];
+  } catch { return; }
   const version=grader.newJobValidationVersion || grader.validationVersion;
   if (!config || config.version!==scope.version || config.validation!==version ||
       !/^[a-f0-9]{64}$/.test(config.pin) || config.pin!==grader.pins.sha256 ||

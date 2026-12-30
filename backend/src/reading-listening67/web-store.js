@@ -1,3 +1,4 @@
+import {policyForSubmission} from './web-round-policy.mjs';
 /**
  * Nhận identity đã xác thực từ route và dữ liệu có revision; ghi SQL theo chủ.
  * CAS ngăn nháp cũ ghi đè nháp mới. Bản gửi bất biến, kết quả về muộn không sửa nháp.
@@ -100,8 +101,14 @@ export function createReading67WebStore({db,grader,homework,resultSummary=readin
         await tx.query('INSERT INTO reading_listening67.web_attempt(id,owner_id,course_id,assignment_code,content_version,draft_revision,snapshot,input_hash,grader_hash,completeness,run_no) VALUES($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9,$10::jsonb,$11)',[attemptId,...args,revision,JSON.stringify(row.body),inputHash,activeGrader.pins.sha256,JSON.stringify(gate.completeness),row.run_no]);
         const jobId=randomUUID();
         await tx.query("INSERT INTO reading_listening67.web_job(id,attempt_id,status) VALUES($1,$2,'queued')",[jobId,attemptId]);
-        if(activeGrader.newJobValidationVersion){
-          const state={version:activeGrader.newJobValidationVersion,sourceDigest:reading67RawAnswerFingerprint(row.body.answers),phase:'initial',round:0,issues:[]};
+        const roundPolicy=await policyForSubmission(tx,scope,row,activeGrader);
+        if(activeGrader.newJobValidationVersion || roundPolicy){
+          const state={version:activeGrader.newJobValidationVersion || activeGrader.validationVersion,
+            ...(activeGrader.newJobValidationVersion?{sourceDigest:reading67RawAnswerFingerprint(row.body.answers)}:{}),
+            ...(roundPolicy?{roundPolicy}:{}),
+            ...(roundPolicy && activeGrader.validationIdentity
+              ? {inputFingerprint:activeGrader.validationIdentity(jobId,inputHash),approved:{}} : {}),
+            phase:'initial',round:0,issues:[]};
           await tx.query('INSERT INTO reading_listening67.web_validation(job_id,state) VALUES($1,$2::jsonb)',[jobId,JSON.stringify(state)]);
         }
       }

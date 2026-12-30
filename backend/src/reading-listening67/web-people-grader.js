@@ -1,3 +1,4 @@
+import {readAuditObject} from './web-audit-json.mjs';
 import {approvedProvider} from './web-provider-contract.mjs';
 /** Đọc snapshot CTA đã ghim, giữ key/luật chọn và rubric nén; kiểm/bổ sung AI bằng hàng bền Homework. */
 import {readFile} from 'node:fs/promises';
@@ -67,15 +68,16 @@ export async function loadReading67PeopleGrader({snapshotPath,expectedSha256,aud
   const text=await response.text();if(text.length>4000000)return {invalidResponse:'AI_RESPONSE_TOO_LARGE'};
   try{return JSON.parse(text);}catch{return {invalidResponse:'AI_RESPONSE_INVALID'};}
  };
- function decode(response){
+ function decode(response,_prepared,policy){
   const meta=response?.gatewayMeta;if(!approvedProvider(response,model,!(meta?.model_id!==model||meta?.thinking_level!==thinking||!meta?.worker||meta.worker!==meta.dispatcher_worker)))fail('GRADER_PROVIDER_CHANGED');
   const text=response.candidates?.find(c=>c.finishReason==='STOP')?.content?.parts?.filter(p=>typeof p.text==='string'&&!p.thought).map(p=>p.text).join('');
-  try{if(!text)fail('AI_RESPONSE_INVALID');return JSON.parse(text);}catch{fail('AI_RESPONSE_INVALID');}
+  try{if(!text)fail('AI_RESPONSE_INVALID');return policy?.strictJson?readAuditObject(text).value:JSON.parse(text);}catch{fail('AI_RESPONSE_INVALID');}
  }
  const validate=createReading67ValidationRunner({version:PEOPLE_VALIDATION_VERSION,chooseIssue,publicTextAllowed:v=>!/(?:unit_audit|semantic unit|proposition|verdict|error_code|q\d+\.|p[A-D]\.a\d\.)/u.test(v),decode,supplementalJson:decode,callProvider,normalizeSpace:space,WebGradingError,promptRules:definition.auditRules+'\n'+auditContract});
+ const validationIdentity=(operationId,sourceDigest)=>sha256(JSON.stringify({operationId:operationId,sourceDigest,grader:pins.sha256}));
  async function finish(prepared,options={}){
   if(!prepared.eligible)fail('BELOW_COMPLETION_THRESHOLD',422);
-  const sourceDigest=reading67AnswerFingerprint(prepared.gate.parsed),inputFingerprint=sha256(JSON.stringify({operationId:prepared.operationId,sourceDigest,grader:pins.sha256}));
+  const sourceDigest=reading67AnswerFingerprint(prepared.gate.parsed),inputFingerprint=validationIdentity(prepared.operationId,sourceDigest);
   if(options.validationState&&options.validationState.inputFingerprint!==inputFingerprint)fail('VALIDATION_INPUT_MISMATCH',409);
   const checked=prepared.prompt?await validate(prepared,{...options,onCheckpoint:async state=>{state.inputFingerprint=inputFingerprint;await options.onCheckpoint?.(state);}}):{state:{round:0,reviewedHash:sha256('[]'),decisions:{},aiValue:{results:[]}}};
   const audits=new Map(checked.state.aiValue.results.map(r=>[r.target_id,r]));
@@ -88,5 +90,5 @@ export async function loadReading67PeopleGrader({snapshotPath,expectedSha256,aud
   const feedback=Object.fromEntries(rows.map(r=>[r.target_id,{status:r.verdict==='missing'?'blank':r.verdict,modelAnswer:r.correct_answer,reason:r.feedback||(r.verdict==='correct'?'Phần trả lời phù hợp với tiêu chí.':'Phần này chưa có câu trả lời.'),nextStep:r.next_step,raw:r}]));
   return {grading,feedback,completeness:prepared.gate.completeness,pins,audit:{unitAudit:checked.state.aiValue,gateway:checked.response?.gatewayMeta},providerResponse:checked.response||null,context:{operationId:prepared.operationId,sourceDigest}};
  }
- return {pins,config:definition,profile,parseWeb,inspectWeb,prepareWeb,finish,validationVersion:PEOPLE_VALIDATION_VERSION};
+ return {pins,config:definition,profile,parseWeb,inspectWeb,prepareWeb,finish,validationIdentity,validationVersion:PEOPLE_VALIDATION_VERSION};
 }

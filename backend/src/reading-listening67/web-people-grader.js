@@ -1,3 +1,4 @@
+import {approvedProvider} from './web-provider-contract.mjs';
 /** Đọc snapshot CTA đã ghim, giữ key/luật chọn và rubric nén; kiểm/bổ sung AI bằng hàng bền Homework. */
 import {readFile} from 'node:fs/promises';
 import vm from 'node:vm';
@@ -67,7 +68,7 @@ export async function loadReading67PeopleGrader({snapshotPath,expectedSha256,aud
   try{return JSON.parse(text);}catch{return {invalidResponse:'AI_RESPONSE_INVALID'};}
  };
  function decode(response){
-  const meta=response?.gatewayMeta;if(meta?.model_id!==model||meta?.thinking_level!==thinking||!meta?.worker||meta.worker!==meta.dispatcher_worker)fail('GRADER_PROVIDER_CHANGED');
+  const meta=response?.gatewayMeta;if(!approvedProvider(response,model,!(meta?.model_id!==model||meta?.thinking_level!==thinking||!meta?.worker||meta.worker!==meta.dispatcher_worker)))fail('GRADER_PROVIDER_CHANGED');
   const text=response.candidates?.find(c=>c.finishReason==='STOP')?.content?.parts?.filter(p=>typeof p.text==='string'&&!p.thought).map(p=>p.text).join('');
   try{if(!text)fail('AI_RESPONSE_INVALID');return JSON.parse(text);}catch{fail('AI_RESPONSE_INVALID');}
  }

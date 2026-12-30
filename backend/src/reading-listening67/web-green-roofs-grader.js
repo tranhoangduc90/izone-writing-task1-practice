@@ -1,3 +1,4 @@
+import {approvedProvider} from './web-provider-contract.mjs';
 /** Kế thừa snapshot CTA Green roofs: giữ ID/rubric và chấm tập hai đáp án;
  * audit nén được kiểm và bổ sung bằng hàng bền hiện hành, không chạy writer Docs cũ. */
 import {readFile} from 'node:fs/promises';
@@ -62,7 +63,7 @@ export async function loadGreenRoofsGrader({snapshotPath,expectedSha256,auditPat
  });
  function jsonResponse(response){
   const meta=response?.gatewayMeta,worker=/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
-  if(meta?.model_id!==pins.model||meta?.thinking_level!==pins.thinking||!worker.test(meta?.worker||'')||!worker.test(meta?.dispatcher_worker||''))fail('GRADER_PROVIDER_CHANGED');
+  if(!approvedProvider(response,pins.model,!(meta?.model_id!==pins.model||meta?.thinking_level!==pins.thinking||!worker.test(meta?.worker||'')||!worker.test(meta?.dispatcher_worker||''))))fail('GRADER_PROVIDER_CHANGED');
   const candidate=response.candidates?.find(c=>c.finishReason==='STOP'),text=candidate?.content?.parts?.filter(p=>typeof p.text==='string'&&!p.thought).map(p=>p.text).join('');
   try{if(!text)fail('AI_RESPONSE_INVALID');return JSON.parse(text);}catch{fail('AI_RESPONSE_INVALID');}
  }

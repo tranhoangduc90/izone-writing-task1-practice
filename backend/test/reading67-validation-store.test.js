@@ -65,3 +65,20 @@ test('Hai bộ chấm chung DB chỉ nhận job đúng mã và version; phục h
  await legacy.recoverExpired();assert.equal((await next.attempt(nextScope,nextSent.attemptId)).status,'processing');
  await next.recoverExpired();assert.equal((await next.attempt(nextScope,nextSent.attemptId)).status,'queued');
 });
+
+test('Replay only the applied initial response of an untouched mismatched job',async t=>{
+ const {store}=await setup(t),job=await store.claim(),initial=randomUUID();
+ async function record(callId,phase,round){
+  await store.validation.round(job,{callId,phase,round,status:'calling',promptHash:'fixture',validationVersion:'test-v1'});
+  await store.validation.round(job,{callId,phase,status:'received',response:{phase}});
+  await store.validation.checkpoint(job,{version:'test-v1',phase:'repair',round,lastCallId:callId,issues:[{targetId:null}],lastRepairError:{message:'GRADER_PROVIDER_CHANGED'}});
+ }
+ await record(initial,'initial',1);
+ await record(randomUUID(),'repair',2);
+ await assert.rejects(store.validation.load({...job,leaseToken:randomUUID()}),{code:'JOB_LEASE_NOT_OWNED'});
+ const recovered=await store.validation.load(job);
+ assert.equal(recovered.received.call_id,initial);
+ assert.deepEqual(recovered.received.response,{phase:'initial'});
+ await record(randomUUID(),'initial',3);
+ assert.ok((await store.validation.load(job)).unfinished);
+});

@@ -1,3 +1,4 @@
+import {replayProviderFailure} from './web-provider-contract.mjs';
 /** Lưu intent/response/checkpoint có lease; tiến trình khác không được hoàn tất hoặc ghi đè. */
 import {randomUUID} from 'node:crypto';
 export function createValidationStore({db,assertOwner}){
@@ -9,6 +10,11 @@ export function createValidationStore({db,assertOwner}){
     const received=(await tx.query("SELECT * FROM reading_listening67.web_validation_round WHERE job_id=$1 AND status='received' ORDER BY created_at DESC LIMIT 1",[job.jobId])).rows[0];
     // Đã nhận nhưng không còn nội dung để phát lại. Giữ biên nhận, chờ đối soát thay vì gọi AI lần nữa.
     if(received && received.response == null) return {state,unfinished:unfinished ?? received};
+    if(!unfinished && !received && replayProviderFailure(state)){
+      const original=(await tx.query("SELECT * FROM reading_listening67.web_validation_round WHERE job_id=$1 AND phase='initial' AND status='applied' LIMIT 2",[job.jobId])).rows;
+      if(original.length!==1 || !original[0].response) return {state,unfinished:{status:'unknown'}};
+      return {state,received:original[0]};
+    }
     return {state,unfinished,received};
   });}
   async function checkpoint(job,state){return owned(job,async tx=>{

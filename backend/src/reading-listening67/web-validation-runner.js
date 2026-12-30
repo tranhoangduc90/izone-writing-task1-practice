@@ -1,3 +1,4 @@
+import {providerMismatch} from './web-provider-contract.mjs';
 /** Cơ chế kiểm/bổ sung dùng chung: mỗi claim một lời gọi, khóa trường, lưu checkpoint và kiểm nội dung đến đạt. */
 import {createHash,randomUUID} from 'node:crypto';
 import {validateAudit,mergeRepair,repairScope} from './web-validation.js';
@@ -103,8 +104,13 @@ export function createReading67ValidationRunner({version,chooseIssue,feedbackSta
       await onCheckpoint(state);
       throw new WebGradingError('AI_VALIDATION_NEEDS_REVIEW',409,{issues:state.issues});
     };
+    const holdProvider=async error=>{
+      state.lastRepairError={code:'GRADER_PROVIDER_CHANGED',message:error.message};
+      state.issues=[{targetId:null,scope:'response',code:'GRADER_PROVIDER_CHANGED',message:'Cần kiểm tra nguồn phản hồi.'}];
+      return hold();
+    };
     // The rejected provider response remains in the round log and job until replaced.
-    if(!state.aiValue&&!state.targetRetries&&options.replayResponse&&!options.recoveredRound){state.originalResponse=options.replayResponse;try{state.aiValue=decode(options.replayResponse,prepared);}catch(error){state.issues=[{targetId:null,scope:'response',code:'AI_RESPONSE_INVALID',message:error.message}];state.phase='repair';}}
+    if(!state.aiValue&&!state.targetRetries&&options.replayResponse&&!options.recoveredRound){state.originalResponse=options.replayResponse;try{state.aiValue=decode(options.replayResponse,prepared);}catch(error){if(providerMismatch(error))return holdProvider(error);state.issues=[{targetId:null,scope:'response',code:'AI_RESPONSE_INVALID',message:error.message}];state.phase='repair';}}
     const previousDuplicate=duplicateTarget(state.aiValue);
     if(previousDuplicate)return hold(previousDuplicate);
     const phase=options.recoveredRound?.phase||state.phase;
@@ -128,7 +134,8 @@ export function createReading67ValidationRunner({version,chooseIssue,feedbackSta
       state.round++;state.lastCallId=callId;delete state.serviceError;
       if(phase==='initial'){
         state.originalResponse=response;if(options.onProviderResponse)await options.onProviderResponse(clone(response));
-        try{state.aiValue=decode(response,prepared);}catch(error){state.issues=[{targetId:null,scope:'response',code:'AI_RESPONSE_INVALID',message:error.message}];state.phase='repair';return pending();}
+        delete state.lastRepairError;
+        try{state.aiValue=decode(response,prepared);}catch(error){if(providerMismatch(error))return holdProvider(error);state.issues=[{targetId:null,scope:'response',code:'AI_RESPONSE_INVALID',message:error.message}];state.phase='repair';return pending();}
       }else if(phase==='repair'){
         try{
           const supplement=supplementalJson(response,prepared);
@@ -153,6 +160,7 @@ export function createReading67ValidationRunner({version,chooseIssue,feedbackSta
           if(rejectionUnchanged(state,nextValue,nextSteps))return hold();
           state.aiValue=nextValue;state.nextSteps=nextSteps;delete state.lastRepairError;
         }catch(error){
+          if(providerMismatch(error))return holdProvider(error);
           if(state.issues.some(issue=>issue.code==='AI_CONTENT_REJECTED'))return hold();
           state.lastRepairError={code:error.code||'AI_REPAIR_INVALID',message:error.message,
           ...(error.code === 'AI_REPAIR_LOCKED_FIELD' && error.details?.targetId
@@ -171,7 +179,7 @@ export function createReading67ValidationRunner({version,chooseIssue,feedbackSta
           state.approved=approved;
           if(issues.length){state.issues=issues;state.phase='repair';return pending();}
           state.phase='complete';state.reviewedHash=reviewedDigest(state);
-        }catch(error){state.issues=[{targetId:null,scope:'response',code:'AI_REVIEW_INVALID',message:error.message}];state.phase='review';return pending();}
+        }catch(error){if(providerMismatch(error))return holdProvider(error);state.issues=[{targetId:null,scope:'response',code:'AI_REVIEW_INVALID',message:error.message}];state.phase='review';return pending();}
       }
     }
     const duplicate=duplicateTarget(state.aiValue);

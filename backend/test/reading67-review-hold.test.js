@@ -1,3 +1,4 @@
+import {providerMismatch} from '../src/reading-listening67/web-provider-contract.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createReading67ValidationRunner} from '../src/reading-listening67/web-validation-runner.js';
@@ -88,9 +89,9 @@ function legacy(responses,kind){
   const source=readFileSync(new URL('../src/reading-listening67/web-headings-grader.js',import.meta.url),'utf8');
   const body=source.slice(source.indexOf(' const fields='),source.indexOf(' return {pins,config,profile,parseWeb'));
   const calls=[],states=[];
-  const ctx=vm.createContext({duplicateTarget,rejectionUnchanged,checkedItems,
+  const ctx=vm.createContext({providerMismatch,duplicateTarget,rejectionUnchanged,checkedItems,
     reading67AnswerFingerprint:()=>1,sha256:()=>1,randomUUID:()=>String(calls.length),VERSION:'v',
-    digest:JSON.stringify,clone:structuredClone,decode:x=>x,WebGradingError:Failure,fail:(code,status)=>{throw new Failure(code,status);},
+    digest:JSON.stringify,clone:structuredClone,decode:x=>{if(x?.providerError)throw new Failure("GRADER_PROVIDER_CHANGED",503);return x;},WebGradingError:Failure,fail:(code,status)=>{throw new Failure(code,status);},
     call:async()=>{calls.push(1);return responses.shift();},config:{ai_schema_version:'v',lesson_id:'t',grading_contract_version:'g',semantic_error_codes:['ERR']},
     pins:{sha256:'test'},contract:{kind},profile:{expected_target_ids:['a','b']},
     h:{cleanFeedback:x=>x,normalizeSpace:x=>x.trim(),mergeValidateCompose:()=>({target_results:[]})}});
@@ -254,4 +255,10 @@ test('older checkpoints may lack issues, values and individual rows',async()=>{
   assert.equal(check('result',{},{}),true);
   assert.equal(check('result',envelope([null,b]),envelope([b])),true);
   assert.equal(check('unit_audit',envelope([{...b,unit_audit:[{offset:1}]}]),envelope([{...b,unit_audit:[{offset:2}]}])),false);
+});
+for(const kind of ['headings','sentence_completion'])test(kind+' holds provider mismatch without retry',async()=>{
+ const f=legacy([{providerError:true}],kind);
+ for(let i=0;i<2;i++)await assert.rejects(f.step(),{code:'AI_VALIDATION_NEEDS_REVIEW'});
+ assert.equal(f.states.at(-1).phase,'needs_review');
+ assert.equal(f.calls.length,1);
 });

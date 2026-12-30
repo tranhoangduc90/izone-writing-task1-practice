@@ -1,3 +1,4 @@
+import {approvedProvider} from './web-provider-contract.mjs';
 /** Nhận rubric TF/NG riêng đã ghim và câu trả lời theo ID; dùng vòng kiểm/bổ sung chung của Materials. */
 import {
   BUTTERFLIES_VERSION, BUTTERFLIES_VALIDATION, BUTTERFLIES_POLICY_SHA256,
@@ -67,7 +68,7 @@ export async function loadReading67TfngGrader({snapshotPath,expectedSha256,provi
  };
  function jsonResponse(response){
   const meta=response?.gatewayMeta,worker=/^[A-Za-z0-9](?:[A-Za-z0-9_-]{0,62}[A-Za-z0-9])?$/;
-  if(meta?.model_id!==pins.model||meta?.thinking_level!==pins.thinking||!worker.test(meta?.worker||'')||!worker.test(meta?.dispatcher_worker||''))failure('GRADER_PROVIDER_CHANGED');
+  if(!approvedProvider(response,pins.model,!(meta?.model_id!==pins.model||meta?.thinking_level!==pins.thinking||!worker.test(meta?.worker||'')||!worker.test(meta?.dispatcher_worker||''))))failure('GRADER_PROVIDER_CHANGED');
   const candidate=response?.candidates?.find(c=>c.finishReason==='STOP');
   const output=candidate?.content?.parts?.filter(p=>typeof p.text==='string'&&!p.thought).map(p=>p.text).join('');
   if(!output)failure('AI_RESPONSE_INVALID');

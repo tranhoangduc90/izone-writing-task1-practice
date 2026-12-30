@@ -210,7 +210,7 @@ if((subjectActive||livingActive||lesson4ShareEnabled(lessons.lesson4)||lesson6Sh
   [settings.internalSecret,settings.secret].includes(writingEntryKey)))throw Error('WRITING_ENTRY_CONFIG_REQUIRED');
 const q51GuidedClasses=(process.env.HANDOUT67_Q51_GUIDED_CLASSES||'').split(',').map(value=>value.trim()).filter(Boolean);
 if(automaticPractice&&(!writingEntryKey||writingEntryKey.length<32))throw Error('WRITING_ENTRY_CONFIG_REQUIRED');
-const service=createService({store,roster,courseSnapshot:automaticPractice?lesson5CourseRoster:null,lesson9Snapshot:fashionAccess.enabled?lesson5CourseRoster:undefined,practiceReader:(activity,url)=>[LIVING_IDEAS,PRACTICE01_IDEAS].includes(activity)?readQ51Share(url):readSpeakingShare(url),secret:settings.secret,renderJob,lessons,q51GuidedClasses,
+const service=createService({store,roster,courseSnapshot:automaticPractice?lesson5CourseRoster:null,lesson5Snapshot:courseRosterPath?lesson5CourseRoster:null,lesson9Snapshot:fashionAccess.enabled?lesson5CourseRoster:undefined,practiceReader:(activity,url)=>[LIVING_IDEAS,PRACTICE01_IDEAS].includes(activity)?readQ51Share(url):readSpeakingShare(url),secret:settings.secret,renderJob,lessons,q51GuidedClasses,
   fashionHomeworkImport:process.env.HANDOUT67_LESSON9_HOMEWORK==='1',legacyFashionClasses,
   lesson5HomeworkImport:process.env.HANDOUT67_LESSON5_HOMEWORK==='1',
   lesson7HomeworkImport:process.env.HANDOUT67_LESSON7_HOMEWORK==='1',lesson7CanOpen:lesson7Scope.length>0||!!releaseFile,retryDelays:[0,5000,15000]});

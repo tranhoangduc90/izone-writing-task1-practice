@@ -32,6 +32,11 @@ jobs:
       - name: Kiểm tra giao diện
         working-directory: web
         run: npm test && npm run check
+      - name: Kiểm chuyển ý và giữ nháp của Writing Handout
+        working-directory: handout-writing67
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          node --wasm-num-compilation-tasks=1 --test test/lesson7-handoff.test.mjs
 
   deploy:
     needs: test

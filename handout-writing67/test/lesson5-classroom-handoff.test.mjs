@@ -31,7 +31,10 @@ test('Classroom homework transfers only to the paired Handout class and keeps ex
     s.practice={id:randomUUID(),status:'accepted',policy:LESSON4_SHARE_POLICY};
     s.responses.body2_idea1='Ý thứ nhất từ Lesson 4';
     s.responses.body2_idea2='Ý thứ hai từ Lesson 4';
-    for(const key of ['body1_topic','body2_topic'])s.steps[key].status='passed';
+    for(const key of ['body1_topic','body2_topic']){
+      s.steps[key].status='passed';
+      s.steps[key].history.push({status:'passed',jobRef:randomUUID(),snapshot:{...s.responses}});
+    }
     s.version++;
   });
   const saved=await store.read(original.ref);

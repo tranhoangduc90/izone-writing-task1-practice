@@ -28,7 +28,7 @@ const adminAuth=(q,key)=>{
 
 export async function authenticateReading67Homework(q,{authenticate,ownerEntry,classroomHomework,materialsSupport}){
   const docId=q.headers[READING_ENTRY_HEADER];
-  const review=!!lib67&&['/support67','/draft','/submit','/audio','/api/listening-homework67/audio','/lesson','/sc3/state','/sc3/draft','/sc3/check','/sc3/submit','/learner-v2/submit'].includes(q.path);
+  const review=!!lib67&&['/support67','/draft','/submit','/audio','/api/listening-homework67/audio','/lesson','/sc3/state','/sc3/draft','/sc3/check','/sc3/submit','/mi2','/mn2/state','/mn2/check','/mn2/submit','/mn2/draft','/mn2/mark','/mn2/unmark','/mn2/reset','/learner-v2/submit'].includes(q.path);
   const native=await classroomHomework?.authenticate(q,docId,{
     describe:q.path==='/lesson'||review,
     ...(materialsSupport&&q.path==='/lesson'||review?{includeMaterialsAuthority:true}:{}),
@@ -182,6 +182,20 @@ export function createReading67WebRouter({sc3,store,content,grader,authenticate,
         const active=sc3?.reviews&&await sc3.selected(p.scope);
         return {scope:active?{...p.scope,version:sc3.version}:p.scope,authorize,queue:active?sc3.reviews:store.reviews};
       };
+      if(sc3?.compressionReview){
+        const endpoint=reviewPath+'/compressions/current';
+        const decision=z.object({check:z.uuid(),request:z.uuid(),key:z.string().max(80),
+          token:z.string().regex(/^[0-9a-f]{64}$/),kind:z.enum(['correct','partial','incorrect']),
+          note:z.string().trim().min(3).max(240)}).strict();
+        const resolveCompression=async(q,r,write)=>{
+          if(write&&q.headers['x-izone-csrf']!=='1')throw new WebGradingError('CSRF_REJECTED',403);
+          const {scope,authorize}=await reviewAccess(q,r);
+          const data=await sc3.compressionReview(scope,authorize,write?parse(decision,q.body):null);
+          r.json({ok:true,...data});
+        };
+        router.get(endpoint,route((q,r)=>resolveCompression(q,r,false)));
+        router.post(endpoint,route((q,r)=>resolveCompression(q,r,true)));
+      }
       router.get('/teacher/reviews',route(async(q,r)=>{
         r.set('Cache-Control','private, no-store');
         const actor=reviewerSubject({google_subject:await identity.teacherSubject?.(q)});
@@ -213,7 +227,7 @@ export function createReading67WebRouter({sc3,store,content,grader,authenticate,
         return detail(q,r,action);
       }));
     }
-    router.get('/teacher/work/:classId/:studentRef',route(async(q,r)=>{const p=await teacherScope(q,r);const member=(await identity.roster(p.rosterClassId)).find(s=>s.studentRef===p.rosterStudentRef);const draft=await store.draft(p.scope),current=versionContent(draft.contentVersion);r.json({ok:true,...(member?await teacherReport67(materialsRevisions?.candidate.content??current,p,draft,identity,support67Stores):{}),content:sc3?{...current,sc3:await sc3.selected(p.scope)}:current,...revisionContext(current),identity:{ownerId:p.studentRef,courseId:p.classId,name:member?.name||'Học viên không còn trong danh sách đang học',className:p.classId},draft,attempts:await store.history(p.scope),archives:await store.archives(p.scope),firstCompleted:await store.firstCompleted(p.scope),readonly:true});}));
+    router.get('/teacher/work/:classId/:studentRef',route(async(q,r)=>{const p=await teacherScope(q,r);const member=(await identity.roster(p.rosterClassId)).find(s=>s.studentRef===p.rosterStudentRef);const draft=await store.draft(p.scope),current=versionContent(draft.contentVersion);r.json({ok:true,...(member?await teacherReport67(materialsRevisions?.candidate.content??current,p,(['mn2','mi2'].includes(sc3?.flag)&&await sc3.supportDraft?.(p.scope))||draft,identity,support67Stores):{}),content:sc3?{...current,[sc3.flag??'sc3']:await sc3.selected(p.scope)}:current,...revisionContext(current),identity:{ownerId:p.studentRef,courseId:p.classId,name:member?.name||'Học viên không còn trong danh sách đang học',className:p.classId},draft,attempts:await store.history(p.scope),archives:await store.archives(p.scope),firstCompleted:await store.firstCompleted(p.scope),readonly:true});}));
     router.get('/teacher/work/:classId/:studentRef/attempts/:id',route(async(q,r)=>{const p=await teacherScope(q,r);r.json({ok:true,...await viewAttempt(p.scope,parse(id,q.params.id),q.query.includeContent==='1')});}));
     if(observing){
       router.get('/teacher/work/:classId/:studentRef/status',route(async(q,r)=>{const p=await teacherScope(q,r);await observedStatus(p.scope,q,r);}));
@@ -259,7 +273,7 @@ export function createReading67WebRouter({sc3,store,content,grader,authenticate,
     if(materialsSupport)r.set('Cache-Control','no-store');
     const draft=materialsRevisions?await store.draft(scope(q)):null;
     const active=materialsRevisions?.byPin(draft.graderHash)??{content,grader};
-    return r.json({ok:true,...q.support67,content:sc3?{...active.content,sc3:await sc3.selected(scope(q))}:active.content,...(!butterflies||lessonFlow?revisionContext(active.content):{}),
+    return r.json({ok:true,...q.support67,content:sc3?{...active.content,[sc3.flag??'sc3']:await sc3.selected(scope(q))}:active.content,...(!butterflies||lessonFlow?revisionContext(active.content):{}),
       ...(lessonFlow?{butterflies:lessonFlow}:{}),identity:q.webIdentity,grader:{hash:active.grader.pins.sha256,version:active.grader.pins.workflowVersion},mode:'local_test_real_grading',...(learningSupport?{learningSupport}:{})});
   }));
   if(butterflies){

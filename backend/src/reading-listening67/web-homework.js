@@ -38,8 +38,16 @@ export function createReading67Homework({db,metadata,pageBase,owner,docs,managed
   return (await tx.query('INSERT INTO reading_listening67.web_homework_job(id,binding_id,event_key,sequence,kind,payload) VALUES($1,$2,$3,$4,$5,$6::jsonb) RETURNING *',[randomUUID(),b.id,key,sequence,kind,JSON.stringify(payload)])).rows[0];
  }
  async function state(tx,s,b){
+  if(s.code==='67-reading-materials-beyond-concrete-matching-information-nen-cap-1'){
+   const row=(await tx.query("SELECT payload FROM reading_listening67.web_homework_job WHERE binding_id=$1 AND event_key LIKE 'mi2:%' ORDER BY sequence DESC LIMIT 1",[b.id])).rows[0];
+   if(row)return row.payload;
+  }
   if(s.code==='67-reading-athletes-and-stress'){
    const row=(await tx.query("SELECT payload FROM reading_listening67.web_homework_job WHERE binding_id=$1 AND event_key LIKE 'sc3:%' ORDER BY sequence DESC LIMIT 1",[b.id])).rows[0];
+   if(row)return row.payload;
+  }
+  if(s.code==='67-reading-materials-to-take-us-beyond-concrete-matching-people'){
+   const row=(await tx.query("SELECT payload FROM reading_listening67.web_homework_job WHERE binding_id=$1 AND event_key LIKE 'mn2%' ORDER BY sequence DESC LIMIT 1",[b.id])).rows[0];
    if(row)return row.payload;
   }
   const draft=(await tx.query('SELECT run_no,revision FROM reading_listening67.web_draft WHERE '+clause,args(s))).rows[0];
@@ -213,5 +221,5 @@ export function createReading67Homework({db,metadata,pageBase,owner,docs,managed
  }
  async function practiceChanged(tx,s,id,outcome){const b=await ensure(tx,s);return append(tx,b,'practice:'+id+':'+outcome.status,'status',await state(tx,s,b));}
  const sc3=metadata.code==='67-reading-athletes-and-stress'?sentenceDocs({db,ensure,append,teacherUrl}):null;
- return {sc3,entryUrl,teacherUrl,start,submitted,outcome,register,inspectClassroomCta,status,once,previewStatus,refreshStatus,practiceChanged};
+ return {sc3,ensure,append,entryUrl,teacherUrl,start,submitted,outcome,register,inspectClassroomCta,status,once,previewStatus,refreshStatus,practiceChanged};
 }

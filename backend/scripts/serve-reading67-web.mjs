@@ -90,7 +90,18 @@ const materialsSupport=await loadMaterialsSupportRuntime({
  console.error(JSON.stringify({event:'materials_support_startup_error',errorCode:/^MATERIALS_[A-Z_]+$/.test(error.message)?error.message:'MATERIALS_SUPPORT_SETUP_FAILED'}));
  return null;
 });
-const store=createReading67WebStore({db,grader,materialsRevisions,homework:homeworkRuntime?.homework,jobScope:{code:content.code,version:content.version}});await store.recoverExpired();
+import {matchingAccess} from '../src/reading-listening67/matching-access.mjs';
+const infoPlan=config.matchingInformation;
+let infoRuntime;
+if(infoPlan){
+ const {information,code:infoCode}=await import('../src/reading-listening67/mi2/runtime.mjs');
+ if(content.code!==infoCode)throw Error('MI2_CONTENT');
+ if(!['review','gateway'].includes(infoPlan.mode)||!Array.isArray(infoPlan.courses)||infoPlan.courses.some(id=>!allowedClassIds.includes(id)))throw Error('MI2_CONFIG');
+ const gateway=infoPlan.mode==='gateway'?await (await import('../src/reading-listening67/mn2/gateway.mjs')).configuredGateway(db,infoPlan):null;
+ if(gateway&&!homeworkRuntime?.homework)throw Error('MI2_HOMEWORK');
+ infoRuntime=information({db,eligible:matchingAccess(infoPlan,identity),courses:infoPlan.courses,gateway,homework:homeworkRuntime?.homework,originalVersion:content.version});
+}
+const store=createReading67WebStore({db,grader,materialsRevisions,beforeWrite:infoRuntime?.guardLegacy,beforeSubmit:infoRuntime?.guardLegacy,homework:homeworkRuntime?.homework,jobScope:{code:content.code,version:content.version}});await store.recoverExpired();
 // Demo phát lại output AI thật đã lưu; qua cùng validator, không giả một kết quả mới.
 if(demo&&config.seed){
  const scope={ownerId:config.seed.studentRef,courseId:config.seed.classId,code:content.code,version:content.version};
@@ -122,7 +133,7 @@ const teacherSupport = await loadTeacherSupportRuntime({
 }).catch(() => { console.error(JSON.stringify({event:'k67_teacher_support_startup_error'})); return null; });
 if (teacherSupport) app.use('/api/reading-skills67/teacher/support', teacherSupport.router);
 for(const lesson of additionalLessons)app.use('/api/reading-skills67'+lesson.route,lesson.router);
-app.use('/api/reading-skills67',createReading67WebRouter({store,content,grader,materialsRevisions,materialsSupport,identity,authenticate:identity.authenticate,ownerEntry:homeworkRuntime?.ownerEntry,classroomHomework:homeworkRuntime?.classroomHomework,registerClassroomCopy:homeworkRuntime?.registerClassroomCopy,homework:homeworkRuntime?.homework,registerCta,adminKey:homeworkRuntime?.adminKey,config:{studentsOpen:classroom?config.studentsOpen===true:true,homeworkEnabled:!!homeworkRuntime,homeworkMode:homeworkRuntime?.mode,demo,demoGoogle:fixtureAuthority,googleClientId,authority:fixtureAuthority?'fixture':config.demoStudentFixture?'Student fixtures; teacher live Reading V1':'Reading context V1',...(demo?{demoStudent:{classId:config.seed.classId,studentRef:config.seed.studentRef}}:{})}}));
+app.use('/api/reading-skills67',createReading67WebRouter({sc3:infoRuntime,store,content,grader,materialsRevisions,materialsSupport,identity,authenticate:identity.authenticate,ownerEntry:homeworkRuntime?.ownerEntry,classroomHomework:homeworkRuntime?.classroomHomework,registerClassroomCopy:homeworkRuntime?.registerClassroomCopy,homework:homeworkRuntime?.homework,registerCta,adminKey:homeworkRuntime?.adminKey,config:{studentsOpen:classroom?config.studentsOpen===true:true,homeworkEnabled:!!homeworkRuntime,homeworkMode:homeworkRuntime?.mode,demo,demoGoogle:fixtureAuthority,googleClientId,authority:fixtureAuthority?'fixture':config.demoStudentFixture?'Student fixtures; teacher live Reading V1':'Reading context V1',...(demo?{demoStudent:{classId:config.seed.classId,studentRef:config.seed.studentRef}}:{})}}));
 const pages=path.resolve(config.pagesPath);
 app.get(['/reading-skills67/','/reading-skills67/index.html'],(q,r)=>{
  const entry=new URL(q.originalUrl,'http://local');
@@ -140,5 +151,5 @@ app.use('/reading-practice/fonts',express.static(path.join(pages,'reading-practi
 app.get('/health',async(_q,r)=>{try{await db.query('SELECT 1');r.json({ok:true,demo,studentsOpen:classroom?config.studentsOpen===true:true,authority:fixtureAuthority?'fixture':config.demoStudentFixture?'student_fixture_teacher_live':'live_context_read_only',homework:homeworkRuntime?.mode||'disabled',...(config.materialsLearningSupport?{materialsLearningSupport:materialsSupport?'ready':'disabled'}:{}),deployment:classroom?'IC2304 Lesson 10':'preview'});}catch{r.sendStatus(503);}});
 app.get('/favicon.ico',(_q,r)=>r.sendStatus(204));app.get('/',(_q,r)=>r.redirect(publicPath+'/reading-skills67/?server=1'));
 const mounted=express();mounted.use(publicPath||'/',app);
-const server=mounted.listen(port,https?'0.0.0.0':'127.0.0.1',()=>{if(config.workersEnabled!==false){worker.start();homeworkRuntime?.start();for(const lesson of additionalLessons)lesson.start();}console.log(JSON.stringify({ready:true,port,demo,homework:homeworkRuntime?.mode||'disabled'}));});
-let closing=false;async function close(){if(closing)return;closing=true;server.close();await worker.close();await materialsSupport?.close();await teacherSupport?.close();await homeworkRuntime?.close();for(const lesson of additionalLessons)await lesson.close();await sharedDocs?.close();await db.close();process.exit(0);}process.on('SIGINT',close);process.on('SIGTERM',close);
+const server=mounted.listen(port,https?'0.0.0.0':'127.0.0.1',()=>{if(config.workersEnabled!==false){worker.start();infoRuntime?.start();homeworkRuntime?.start();for(const lesson of additionalLessons)lesson.start();}console.log(JSON.stringify({ready:true,port,demo,homework:homeworkRuntime?.mode||'disabled'}));});
+let closing=false;async function close(){if(closing)return;closing=true;server.close();await worker.close();await infoRuntime?.close();await materialsSupport?.close();await teacherSupport?.close();await homeworkRuntime?.close();for(const lesson of additionalLessons)await lesson.close();await sharedDocs?.close();await db.close();process.exit(0);}process.on('SIGINT',close);process.on('SIGTERM',close);

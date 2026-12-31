@@ -57,7 +57,9 @@ async function resolve(q,{content,identity,store,scope,support67Stores,sc3},ente
  const studentScope=scope(q);
  const draft=await sc3?.supportDraft?.(studentScope)??await store.draft(studentScope);
  if(draft.contentVersion&&draft.contentVersion!==pack.version&&(!enteringV2||activeDraft(draft)))return null;
- const member=await identity.member(a.classId,a.studentRef);
+ const practice=['mn2','mi2'].includes(sc3?.flag)&&!person.classroomHomework&&identity.enrollment?.member;
+ const member=practice?await identity.enrollment.member(a.classId,a.studentRef):await identity.member(a.classId,a.studentRef);
+ if(practice&&person.erpId!==member.erpId)throw new WebGradingError('STUDENT_ACCESS_DENIED',403);
  if(member.ownerId!==a.studentRef||String(member.courseId)!==String(a.classId)||!member.erpId)
    throw new WebGradingError('STUDENT_ACCESS_DENIED',403);
  const subjects=[person.courseId,person.ownerId,member.erpId,draft.runNo||1];
@@ -98,7 +100,7 @@ export function addSupport(router,options){
   return r.json(input.action==='audio'?clipData(pack,input.key,result):{enabled:true,optional:pack.legacy,...result});
  }));
  router.use((q,r,next)=>{
-  if(!['/lesson','/draft','/submit','/sc3/state','/sc3/draft','/sc3/check','/sc3/submit','/learner-v2/submit'].includes(q.path))return next();
+  if(!['/lesson','/draft','/submit','/sc3/state','/sc3/draft','/sc3/check','/sc3/submit','/mi2','/mn2/state','/mn2/check','/mn2/submit','/mn2/draft','/mn2/mark','/mn2/unmark','/mn2/reset','/learner-v2/submit'].includes(q.path))return next();
   requireMain67(q,options).then(result=>{
    if(result){
     r.set('Cache-Control','no-store');

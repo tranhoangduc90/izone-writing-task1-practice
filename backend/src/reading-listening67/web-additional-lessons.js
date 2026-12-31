@@ -11,7 +11,7 @@ import {createReading67OwnerSource} from './web-owner-source.js';
 import {createReading67HomeworkRuntime} from './web-homework-runtime.js';
 import {createReading67WebStore,createReading67WebWorker} from './web-store.js';
 import {createReading67WebRouter} from './web-routes.js';
-export async function createAdditionalReading67Lessons({sentenceServices,sentenceTransport,configs=[],db,context,initial,verifyGoogle,cookiePath,googleClientId,demo=false,managedCodes=[],sharedDocs}){
+export async function createAdditionalReading67Lessons({namesServices,sentenceServices,sentenceTransport,configs=[],db,context,initial,verifyGoogle,cookiePath,googleClientId,demo=false,managedCodes=[],journal=null,sharedDocs}){
  if(!Array.isArray(configs)||configs.length>20||new Set(configs.map(c=>c.route)).size!==configs.length)throw Error('ADDITIONAL_LESSONS_INVALID');
  const runtimes=[];
  for(const config of configs){
@@ -32,7 +32,9 @@ export async function createAdditionalReading67Lessons({sentenceServices,sentenc
   sentenceServices??(config.sentenceCompletion?(await import('./sc3/rollout.mjs')).rollout({db,config,content,send:sentenceTransport}):null):null;
  const sc3=selectedServices?
   (await import('./sc3/native.mjs')).sentenceRuntime({db,createReading67WebStore,createReading67WebWorker,
-    reading67AnswerFingerprint:(await import('./web-grader.js')).reading67AnswerFingerprint},{...selectedServices,docs:homeworkRuntime?.homework.sc3}):null;
+    reading67AnswerFingerprint:(await import('./web-grader.js')).reading67AnswerFingerprint},{...selectedServices,docs:homeworkRuntime?.homework.sc3}):
+  content.code==='67-reading-materials-to-take-us-beyond-concrete-matching-people'&&config.matchingNames&&homeworkRuntime?
+  await (await import('./mn2/attach.mjs')).attachNames({db,identity,config,content,homework:homeworkRuntime.homework,journal,createReading67WebStore,createReading67WebWorker,services:namesServices}):null;
  const store=createReading67WebStore({db,grader,materialsRevisions,beforeWrite:sc3?.guardLegacy??butterflies?.beforeWrite,beforeSubmit:sc3?.guardLegacy??butterflies?.beforeSubmit,homework:homeworkRuntime?.homework,jobScope:{code:content.code,version:content.version}});
   await store.recoverExpired();
   const worker=createReading67WebWorker({materialsRevisions,store,grader,onError:error=>console.error(JSON.stringify({event:'reading_homework_grading_error',lesson:content.lesson,code:error.code||'FAILED'}))});

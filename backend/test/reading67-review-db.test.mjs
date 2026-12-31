@@ -123,10 +123,30 @@ try {
    let active=true,subject='viewer';
    const api=express();
    api.use(createReading67WebRouter({store,content:{code,version:owner.version,type:'green-roofs'},grader,
-     identity:{authorizeTeacher:async()=>({google_subject:subject}),member:async()=>active}}));
+     identity:{teacherSubject:async()=>subject,authorizeTeacher:async()=>({google_subject:subject}),member:async()=>active}}));
    const path='/teacher/reviews/'+owner.courseId+'/'+owner.ownerId+'/'+sent.attemptId;
    await request(api).get(path).expect(403);
+   await request(api).get('/teacher/reviews').expect(403);
    subject=await who();
+   const queue=await request(api).get('/teacher/reviews').expect(200);
+   assert.equal(queue.body.cases.some(x=>x.id===sent.attemptId),true);
+   // Bài không có luồng nén vẫn trả danh sách cũ, kể cả khi giao diện hỏi thêm.
+   const unsupported=await request(api).get('/teacher/reviews?includeCompression=1').expect(200);
+   assert.deepEqual(unsupported.body,queue.body);
+   const compressionReview=Object.assign(async()=>({items:[{}, {kind:'correct'}]}),{
+     candidates:async()=>[{classId:owner.courseId,studentRef:owner.ownerId,compression:true}]
+   });
+   const mixed=express();
+   mixed.use(createReading67WebRouter({store,content:{code,version:owner.version},grader,
+     sc3:{bind(){},compressionReview},
+     identity:{teacherSubject:async()=>subject,authorizeTeacher:async()=>({google_subject:subject}),member:async()=>active}}));
+   for(const query of ['', '?includeCompression=', '?includeCompression=0', '?includeCompression=1&includeCompression=1']){
+     const legacy=await request(mixed).get('/teacher/reviews'+query).expect(200);
+     assert.deepEqual(legacy.body,queue.body);
+   }
+   const both=await request(mixed).get('/teacher/reviews?includeCompression=1').expect(200);
+   assert.equal(both.body.compressionIncluded,true);
+   assert.deepEqual(both.body.cases,[...queue.body.cases,{classId:owner.courseId,studentRef:owner.ownerId,compression:true,pending:1}]);
    const {body:detail}=await request(api).get(path).expect(200);
    assert.equal(detail.review.attemptId,sent.attemptId);
    await request(api).post(path).send({}).expect(403);

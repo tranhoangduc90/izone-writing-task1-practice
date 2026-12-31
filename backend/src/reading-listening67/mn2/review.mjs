@@ -26,7 +26,7 @@ function primary(rows,key){
 // Phân xử đúng bản đã kiểm. Không thay nhãn của một ô đã có kết luận.
 export function compressionReview(db,code,version,selected){
  const rubric=code.endsWith('matching-people')?cellOf:info;
- return async (s,authorize,action)=>{
+ async function review(s,authorize,action){
   if(s.code!==code||!await selected(s))throw new WebGradingError('REVIEW_DENIED',403);
   const args=[s.ownerId,s.courseId,code,version];
   const actor=await authorize();
@@ -56,5 +56,14 @@ export function compressionReview(db,code,version,selected){
   }
   if(actor!==await authorize())throw new WebGradingError('REVIEW_DENIED',403);
   return {items};
- };
+ }
+ // Chỉ tìm hồ sơ có thể còn chờ. Sau kiểm quyền, dùng cùng quy tắc với màn chi tiết.
+ review.candidates=async()=> (await db.query(`SELECT DISTINCT course_id AS "classId",owner_id AS "studentRef",true AS compression
+   FROM ${table} c WHERE assignment_code=$1 AND content_version=$2 AND status='done'
+   AND EXISTS (SELECT 1 FROM jsonb_object_keys(c.answers) AS k(key)
+     WHERE COALESCE(c.manual->k.key->>'kind',c.carry->k.key->>'kind',
+       CASE WHEN c.finished_at<=c.deadline_at OR c.finished_at IS NULL THEN c.result->k.key->>'kind' END,
+       'pending')='pending')
+   ORDER BY 1,2`,[code,version])).rows;
+ return review;
 }

@@ -136,6 +136,9 @@ export function createReading67WebRouter({sc3,store,content,grader,authenticate,
     router.post('/student/logout',route(async(q,r)=>{await classroomHomework?.logout(q);await identity.logoutStudent(q);r.json({ok:true});}));
     router.post('/teacher/login',route(async(q,r)=>r.json(await identity.loginTeacher(q,r,parse(z.object({credential:z.string().min(10).max(10000),remember:z.boolean().default(true)}).strict(),q.body)))));
     router.post('/teacher/logout',route(async(q,r)=>{if(q.headers['x-izone-csrf']!=='1')throw new WebGradingError('CSRF_REJECTED',403);await identity.logoutTeacher(q,r);r.json({ok:true});}));
+    if(['mn2','mi2'].includes(sc3?.flag)){
+      router.use('/teacher',(q,r,next)=>{r.set('Cache-Control','private, no-store');next();});
+    }
     router.get('/teacher/classes',route(async(q,r)=>{
       const classes=await identity.teacherClasses(q);
       const enabled=process.env.READING67_REVIEW_SUBJECT;
@@ -144,16 +147,16 @@ export function createReading67WebRouter({sc3,store,content,grader,authenticate,
       r.json({ok:true,classes,...(reviewer?{reviewer:true}:{})});
     }));
     router.get('/teacher/students/:classId',route(async(q,r)=>{await identity.authorizeTeacher(q,r,q.params.classId);r.json({ok:true,students:await identity.roster(q.params.classId)});}));
-    const teacherScope=async(q,r,params=q.params)=>{
+    const teacherScope=async(q,r,params=q.params,checkClass=id=>identity.authorizeTeacher(q,r,id))=>{
       const p=parse(teacherRef,{classId:params.classId,studentRef:params.studentRef});
       const scope=makeScope({ownerId:p.studentRef,courseId:p.classId});
       if(!isClassroomHomeworkScope(p.classId)){
-        await identity.authorizeTeacher(q,r,p.classId);
+        await checkClass(p.classId);
         return {...p,scope,rosterClassId:p.classId,rosterStudentRef:p.studentRef};
       }
       if(!classroomHomework)throw new WebGradingError('HOMEWORK_ENTRY_NOT_FOUND',404);
       const target=await classroomHomework.teacherTarget(p.classId,p.studentRef);
-      await identity.authorizeTeacher(q,r,target.classId);
+      await checkClass(target.classId);
       await target.assertCurrent();
       return {...p,scope,rosterClassId:target.classId,rosterStudentRef:target.studentRef,assertCurrent:target.assertCurrent};
     };
@@ -201,14 +204,31 @@ export function createReading67WebRouter({sc3,store,content,grader,authenticate,
         const actor=reviewerSubject({google_subject:await identity.teacherSubject?.(q)});
         const candidates=await store.reviews.assigned(content.code,content.version,actor);
         if(sc3?.reviews)candidates.push(...await sc3.reviews.assigned(content.code,sc3.version,actor));
+        const includeCompression=q.query.includeCompression==='1'&&typeof sc3?.compressionReview?.candidates==='function';
+        if(includeCompression)candidates.push(...await sc3.compressionReview.candidates());
+        // Mỗi lớp chỉ gia hạn phiên một lần trong yêu cầu này. Vẫn xét riêng từng học viên.
+        const checked=new Map();
+        const checkClass=id=>{
+          if(!checked.has(id))checked.set(id,identity.authorizeTeacher(q,r,id,{fresh:true}).then(session=>{
+            if(reviewerSubject(session)!==actor)throw new WebGradingError('REVIEW_DENIED',403);
+          }));
+          return checked.get(id);
+        };
         const cases=[];
         for(const candidate of candidates){
           try{
-            const {authorize}=await reviewAccess(q,r,candidate);
-            if(await authorize()===actor)cases.push(candidate);
+            const p=await teacherScope(q,r,candidate,checkClass);
+            if(!p.assertCurrent&&!await identity.member(p.rosterClassId,p.rosterStudentRef))continue;
+            if(candidate.compression){
+              const {items}=await sc3.compressionReview(p.scope,async()=>actor);
+              const pending=items.filter(item=>!item.kind).length;
+              if(pending)cases.push({...candidate,pending});
+            }else cases.push(candidate);
           }catch(e){if(![403,404].includes(e.status))throw e;}
         }
-        r.json({ok:true,cases});
+        if(reviewerSubject({google_subject:await identity.teacherSubject?.(q)})!==actor)
+          throw new WebGradingError('REVIEW_DENIED',403);
+        r.json({ok:true,cases,...(includeCompression?{compressionIncluded:true}:{})});
       }));
       router.get(reviewPath,route(async(q,r)=>{
         const {scope,authorize,queue}=await reviewAccess(q,r);
@@ -332,7 +352,7 @@ export function createReading67WebRouter({sc3,store,content,grader,authenticate,
   router.get('/attempts/:id',route(async(q,r)=>r.json({ok:true,...await viewAttempt(scope(q),parse(id,q.params.id),q.query.includeContent==='1',true)})));
   router.use((error,q,r,_next)=>{
     const known=error instanceof WebGradingError||error instanceof SupportError||
-      q.path.startsWith('/teacher/reviews/') && [403,409].includes(error.status) && /^[A-Z_]{2,60}$/.test(error.code);
+      (q.path==='/teacher/reviews'||q.path.startsWith('/teacher/reviews/')) && [403,409].includes(error.status) && /^[A-Z_]{2,60}$/.test(error.code);
     const tooLarge=error.type==='entity.too.large';
     if(q.method==='PUT'&&q.path==='/draft'&&(tooLarge||['ANNOTATION_LIMIT','WEB_INVALID_INPUT','DRAFT_REVISION_CONFLICT','LESSON_VERSION_CHANGED'].includes(error.code))){
       const draft=q.body?.body;

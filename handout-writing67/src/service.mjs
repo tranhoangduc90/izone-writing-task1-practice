@@ -1,4 +1,5 @@
 import {canFillIdea} from './idea-import.mjs';
+import {newBrainstorm,markOutlineChange,applyBrainstorm} from './brainstorm.mjs';
 import {coursePractice,practiceActivities} from './course-practice.mjs';
 import {checkPracticeMember} from './practice-member.mjs';
 import {lesson9SaveCheck} from './lesson9-save.mjs';
@@ -974,9 +975,25 @@ export function createService({store, roster, lesson9Snapshot, lesson5Snapshot, 
     async openLesson3Writing(input){
       const context=lesson3WritingTarget(input);
       const {target,key,writingEntry}=context;
-      const session=await store.open(key,makeSession(target,lessonFor(target.activity),writingEntry));
+      const initial=makeSession(target,lessonFor(target.activity),writingEntry);
+      const session=await store.open(key,ref=>writingEntry?{...initial(ref),brainstorm:newBrainstorm()}:initial(ref));
       assertLesson3WritingSession(session,context);
       return opened(session,true);
+    },
+    // Internal only. Homework verifies the active student, source revision and pairing.
+    async brainstorm(input,command){
+      const context=lesson3WritingTarget(input);
+      if(!context.writingEntry||typeof input.studentRef!=='string')fail('WRITING_ENTRY_REQUIRED',403);
+      const current=await store.readIdentity(context.key);
+      if(!current)fail('SESSION_NOT_FOUND',404);
+      assertLesson3WritingSession(current,context);
+      const answer=await store.edit(current.ref,s=>{
+        assertLesson3WritingSession(s,context);
+        if(s.ref!==current.ref||!s.brainstorm)fail('WRITING_ENTRY_MISMATCH',409);
+        return applyBrainstorm(s,command,{id,hash,invalidateIdeaCheck,fail});
+      });
+      if(!answer)fail('SESSION_NOT_FOUND',404);
+      return answer;
     },
     async readLesson3WritingOutline(input){
       const context=lesson3WritingTarget(input);
@@ -996,6 +1013,7 @@ export function createService({store, roster, lesson9Snapshot, lesson5Snapshot, 
       }));
       return {activity,classRef,studentRef,version:session.version,...(context.writingEntry?{ref:session.ref}:{}),
         questionHash:createHash('sha256').update(lessonFor(activity).topic).digest('hex'),
+        ...(session.brainstorm?.confirmed===true?{confirmed:true}:{}),
         outlineOnly:true,approved:outlineRelation(session)==='passed',workflowMode:session.workflowMode,handoutMode:session.handoutMode,responses,steps};
     },
     async offerClassroomLesson5(input){
@@ -1363,6 +1381,7 @@ export function createService({store, roster, lesson9Snapshot, lesson5Snapshot, 
         if(s.version!==input.baseVersion)fail('VERSION_CONFLICT',409);
         if(Object.entries(input.responses).some(([k,v])=>s.responses[k]!==v))currentLesson6Rule(s);
         for(const [field,value] of Object.entries(input.responses)) {
+          if(s.brainstorm&&s.responses[field]!==value)markOutlineChange(s,field);
           if(isBodyOutline(s)&&!isTwoQuestionOutline(s)&&field==='stance'){
             if(value!==''&&!validOutlineStance(s,value))fail('OUTLINE_STANCE_INVALID');
             if(isPractice01Ideas(s)&&value!==s.responses.stance){
@@ -1510,6 +1529,7 @@ export function createService({store, roster, lesson9Snapshot, lesson5Snapshot, 
           const snapshot=entries=>Object.fromEntries(Object.entries(entries).map(([key,value])=>[flip(key),value]));
           for(const field of FIELDS.topic){
             const a=bodyKey(1,field),b=bodyKey(2,field);
+            if(s.brainstorm){markOutlineChange(s,a);markOutlineChange(s,b);}
             [s.responses[a],s.responses[b]]=[s.responses[b],s.responses[a]];
           }
           [s.steps.body1_topic,s.steps.body2_topic]=[s.steps.body2_topic,s.steps.body1_topic];

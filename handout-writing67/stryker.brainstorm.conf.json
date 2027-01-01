@@ -1,0 +1,27 @@
+{
+  "mutate": [
+    "src/brainstorm.mjs:17-18",
+    "src/brainstorm.mjs:35-75",
+    "src/brainstorm.mjs:79-90",
+    "src/service.mjs:654-657",
+    "src/service.mjs:986-995",
+    "src/service.mjs:1016-1016",
+    "src/service.mjs:1384-1384",
+    "src/service.mjs:1532-1532",
+    "src/http.mjs:59-62",
+    "src/http.mjs:181-188"
+  ],
+  "testRunner": "command",
+  "commandRunner": {
+    "command": "node test/brainstorm.test.mjs"
+  },
+  "coverageAnalysis": "off",
+  "concurrency": 2,
+  "reporters": [
+    "clear-text",
+    "json"
+  ],
+  "jsonReporter": {
+    "fileName": ".stryker-run-brainstorm/mutation.json"
+  }
+}

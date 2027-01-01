@@ -20,7 +20,11 @@ const livingAloneCode = 'hw-writing-67-practice-living-alone';
 const practiceSkillsCode = 'hw-writing-67-practice-skills';
 const legacyPracticeCode = 'hw-writing-67-practice-q51';
 const publicWritingCode = code => code === legacyPracticeCode ? practiceSkillsCode : code;
-export const classroomWritingCodes = Object.freeze([...writingIdeasCodes,
+const fastFoodLessons = [
+  'hw-writing-67-fast-food-analysis',
+  'hw-writing-67-fast-food-brainstorm',
+];
+export const classroomWritingCodes = Object.freeze([...writingIdeasCodes, ...fastFoodLessons,
   'hw-writing-67-than-bai-mua-sam-khong-can-thiet',
   'hw-writing-67-handout-lesson-7',
   'hw-writing-67-handout-lesson-9',
@@ -66,7 +70,7 @@ function documentParagraphs(document) {
 
 export function standaloneHomeworkCodes(document, allowed) {
   const codes = documentParagraphs(document).map(text=>publicWritingCode(text.trim())).filter(code=>allowed.has(code));
-  requireAdapter([practiceSkillsCode,livingAloneCode,subjectChoicesCode].every(key=>codes.filter(code=>code===key).length<=1), 'WRITING_HOMEWORK_CTA_CODE_AMBIGUOUS');
+  requireAdapter([...fastFoodLessons,practiceSkillsCode,livingAloneCode,subjectChoicesCode].every(key=>codes.filter(code=>code===key).length<=1), 'WRITING_HOMEWORK_CTA_CODE_AMBIGUOUS');
   return [...new Set(codes)];
 }
 
@@ -83,7 +87,10 @@ function exclusiveMarker(paragraphs, codes, errorCode) {
 }
 
 export function findFastFoodHomeworkCode(document) {
-  return exclusiveMarker(documentParagraphs(document), [fastFoodWritingCode], 'WRITING_FAST_FOOD_CTA_CODE_AMBIGUOUS');
+  // Only the two exact standalone markers belong to other lessons. Keep
+  // malformed mentions and unknown suffixes on the existing review path.
+  const paragraphs = documentParagraphs(document).filter(p => !fastFoodLessons.includes(p.trim()));
+  return exclusiveMarker(paragraphs, [fastFoodWritingCode], 'WRITING_FAST_FOOD_CTA_CODE_AMBIGUOUS');
 }
 
 export function findWritingHomeworkCode(document) {

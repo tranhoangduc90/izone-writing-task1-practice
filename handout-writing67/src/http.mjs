@@ -16,7 +16,7 @@ async function jsonBody(req,maxBytes=32768) {
 
 // Nhận HTTP, kiểm origin/token và dữ liệu trước khi gọi nghiệp vụ; chỉ trả mã lỗi an toàn.
 // ACK Check sau transaction. Không in bài, credential hoặc token khi SQL/AI lỗi.
-export function createApi({service,subjectService=null,teacher=null,processor=null,origins,internalSecret,trustedProxyAddresses=[],verifySharedTeacher=null,ssoBootstrapKey=null,writingEntryKey=null,lesson5OutlineKey=null,nativeWake=null,legacyWakeSecret=null,onLesson7Transfer=()=>{}}) {
+export function createApi({service,fastFoodChain=false,subjectService=null,teacher=null,processor=null,origins,internalSecret,trustedProxyAddresses=[],verifySharedTeacher=null,ssoBootstrapKey=null,writingEntryKey=null,lesson5OutlineKey=null,nativeWake=null,legacyWakeSecret=null,onLesson7Transfer=()=>{}}) {
   const normalize=ip=>ip?.startsWith('::ffff:')?ip.slice(7):ip;
   const trusted=new Set(trustedProxyAddresses.map(normalize));
   function networkAddress(req){
@@ -57,7 +57,7 @@ export function createApi({service,subjectService=null,teacher=null,processor=nu
       const lesson6Read=!origin&&writingEntryKey&&(lesson6Roster||lesson6Progress)&&
         equal(req.headers.authorization,'Bearer '+writingEntryKey);
       const lesson3Writing=req.method==='POST'&&[prefix+'/integrations/homework/lesson3/open-writing',
-        prefix+'/integrations/homework/lesson3/writing-outline'].includes(path);
+        prefix+'/integrations/homework/lesson3/writing-outline',prefix+'/integrations/homework/lesson3/brainstorm'].includes(path);
       const lesson3Entry=lesson3Writing&&!origin&&writingEntryKey&&equal(req.headers.authorization,'Bearer '+writingEntryKey);
       if(lesson3Writing&&!lesson3Entry)fail('WRITING_ENTRY_REQUIRED',403);
       const lesson7Writing=path===prefix+'/integrations/homework/lesson7/open-writing'||
@@ -181,6 +181,11 @@ export function createApi({service,subjectService=null,teacher=null,processor=nu
       else if(lesson3Entry){
         const input=await jsonBody(req);
         if(path.endsWith('/open-writing')){value=await service.openLesson3Writing(input);status=201;}
+        else if(path.endsWith('/brainstorm')){
+          if(fastFoodChain!==true)fail('NOT_FOUND',404);
+          if(!input?.input || !input.command)fail('BRAINSTORM_INVALID');
+          value={view:await service.brainstorm(input.input,input.command)};
+        }
         else value={outline:await service.readLesson3WritingOutline(input)};
       }
       else if([prefix+'/integrations/homework/lesson7/open-writing',prefix+'/integrations/homework/lesson7/writing-outline'].includes(path)&&req.method==='POST'){

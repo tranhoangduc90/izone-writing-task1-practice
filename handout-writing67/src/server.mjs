@@ -292,7 +292,7 @@ const ssoUrl=process.env.HANDOUT67_TEACHER_SSO_URL,ssoKeyFile=process.env.HANDOU
 if(Boolean(ssoUrl)!==Boolean(ssoKeyFile))throw Error('SSO_CONSUMER_CONFIG_REQUIRED');
 const ssoBootstrapKey=ssoKeyFile?fs.readFileSync(ssoKeyFile,'utf8').trim():null;
 const verifySharedTeacher=ssoUrl?createSharedTeacherVerifier({url:ssoUrl,key:ssoBootstrapKey}):null;
-const server=createApi({service,subjectService,teacher,processor,...settings,verifySharedTeacher,ssoBootstrapKey,writingEntryKey,
+const server=createApi({service,fastFoodChain:process.env.HANDOUT67_FAST_FOOD_CHAIN==='1',subjectService,teacher,processor,...settings,verifySharedTeacher,ssoBootstrapKey,writingEntryKey,
   nativeWake:nativeDispatch?wake.request:null,legacyWakeSecret:settings.wakeSecret,
   onLesson7Transfer:receipt=>console.log(JSON.stringify({event:'handout67_lesson7_transfer',...receipt}))});
 let sweeping=false,cleaning=false;

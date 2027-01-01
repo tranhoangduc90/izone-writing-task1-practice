@@ -1,3 +1,14 @@
+import {createHash as receiptDigest} from 'node:crypto';
+import {materialsReceiptDb} from './support-homework.js';
+export function materialsReceiptKey(person, draft, active, pre) {
+  if (!person?.ownerId || !person.courseId || !Number.isSafeInteger(draft?.runNo) || draft.runNo < 1 ||
+      active?.content?.code !== '67-reading-materials-beyond-concrete-matching-information-nen-cap-1' ||
+      active.content.version !== 'materials-mi-nen-l1-20261209-v2' ||
+      pre !== 'izone-materials-canteen-20261209-v6' ||
+      !active.grader?.pins?.sha256 || draft.graderHash !== active.grader.pins.sha256) return null;
+  return receiptDigest('sha256').update(JSON.stringify(['materials-browser-v1',person.courseId,person.ownerId,
+    draft.runNo,active.content.code,active.content.version,draft.graderHash,pre])).digest('hex');
+}
 import {deliveryEvidence} from './delivery67.mjs';
 import {reviewerSubject} from './web-review-store.mjs';
 import {addSupport,teacherReport67,entryMode67} from './support-homework.js';
@@ -32,7 +43,7 @@ export async function authenticateReading67Homework(q,{authenticate,ownerEntry,c
   const review=!!lib67&&['/support67','/draft','/submit','/audio','/api/listening-homework67/audio','/lesson','/sc3/state','/sc3/draft','/sc3/check','/sc3/submit','/mi2','/mn2/state','/mn2/check','/mn2/submit','/mn2/draft','/mn2/mark','/mn2/unmark','/mn2/reset','/learner-v2/submit'].includes(q.path);
   const native=await classroomHomework?.authenticate(q,docId,{
     describe:q.path==='/lesson'||review,
-    ...(materialsSupport&&q.path==='/lesson'||review?{includeMaterialsAuthority:true}:{}),
+    ...(materialsSupport&&['/lesson','/materials-receipt'].includes(q.path)||review?{includeMaterialsAuthority:true}:{}),
   });
   if(native)return native;
   const legacy=await authenticate(q);
@@ -281,6 +292,21 @@ export function createReading67WebRouter({sc3,store,content,grader,authenticate,
       r.json({ok:true,contexts});
     }));
   }
+  // Browser observation only. This never grants access, changes grades or unlocks a lesson.
+  if(materialsSupport&&materialsRevisions)router.post('/materials-receipt',route(async(q,r)=>{
+    if(q.headers['x-izone-csrf']!=='1')throw new WebGradingError('CSRF_REJECTED',403);
+    const input=parse(z.object({key:z.string().regex(/^[a-f0-9]{64}$/),completed:z.tuple([z.literal(true),z.literal(true),z.literal(true),z.literal(true)])}).strict(),q.body);
+    const draft=await store.draft(scope(q));
+    const active=materialsRevisions.byPin(draft.graderHash);
+    const bundle=await materialsSupport.forLearner(q.webIdentity);
+    const pre=bundle?.preHomework?.version;
+    const key=materialsReceiptKey(q.webIdentity,draft,active,pre);
+    if(!key||key!==input.key)throw new WebGradingError('LESSON_VERSION_CHANGED',409);
+    const db=materialsReceiptDb(support67Stores);
+    await db.query('INSERT INTO reading_listening67.k67_support_progress(scope,state) VALUES($1,$2) ON CONFLICT DO NOTHING',
+      [key,{source:'materials_browser_completed',pre,run:draft.runNo,version:active.content.version,grader:draft.graderHash,at:new Date().toISOString()}]);
+    r.json({ok:true});
+  }));
   const supportOptions={sc3,content:materialsRevisions?.candidate.content??content,identity,store,route,scope,support67Stores};
   if(butterflies)router.get('/lesson',async(q,r,next)=>{
     try{
@@ -299,8 +325,10 @@ export function createReading67WebRouter({sc3,store,content,grader,authenticate,
     if(materialsSupport)r.set('Cache-Control','no-store');
     const draft=materialsRevisions?await store.draft(scope(q)):null;
     const active=materialsRevisions?.byPin(draft.graderHash)??{content,grader};
+    const receiptKey=learningSupport&&materialsReceiptKey(q.webIdentity,draft,active,learningSupport.preHomework?.version);
+    if(receiptKey)r.set('Cache-Control','no-store');
     return r.json({ok:true,...q.support67,content:sc3?{...active.content,[sc3.flag??'sc3']:await sc3.selected(scope(q))}:active.content,...(!butterflies||lessonFlow?revisionContext(active.content):{}),
-      ...(lessonFlow?{butterflies:lessonFlow}:{}),identity:q.webIdentity,grader:{hash:active.grader.pins.sha256,version:active.grader.pins.workflowVersion},mode:'local_test_real_grading',...(learningSupport?{learningSupport}:{})});
+      ...(lessonFlow?{butterflies:lessonFlow}:{}),identity:q.webIdentity,grader:{hash:active.grader.pins.sha256,version:active.grader.pins.workflowVersion},mode:'local_test_real_grading',...(learningSupport?{learningSupport:receiptKey?{...learningSupport,receiptKey}:learningSupport}:{})});
   }));
   if(butterflies){
     router.post('/butterflies/progress',route(async(q,r)=>{

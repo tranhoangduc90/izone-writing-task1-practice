@@ -1,3 +1,9 @@
+export function readingStoragePair(code, storage, expected) {
+  return (code === '67-reading-materials-beyond-concrete-matching-information-nen-cap-1' &&
+    storage === 'materials-mi-nen-l1-prototype-20261022-v1' && expected === 'materials-mi-nen-l1-20261209-v2') ||
+    (code === '67-reading-homework-butterflies-britain-tfng' &&
+    storage === 'butterflies-tfng-l12-20261027-v1' && expected === 'butterflies-tfng-l12-20261216-v2');
+}
 import {createHash} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 
@@ -41,11 +47,19 @@ export function createDeliveryJournal({pool,log,registry,clock=Date.now}){
     !spec?'unknown_pack':spec.product!==product?'wrong_product':match?.errorCode?'ambiguous_template':
     !work.templateIds?.includes(match?.id)?'template_changed':
     receipt&&!receipt.version?'missing_version':
-    receipt&&receipt.version!==spec.version?'wrong_version':
+    receipt&&receipt.version!==spec.version?
+     (product==='reading_homework'&&readingStoragePair(code,receipt.version,spec.version)
+       ?'awaiting_runtime_proof':'wrong_version'):
     phase==='registered'?'awaiting_individual_copy':phase==='published'?'awaiting_registration':'awaiting_publication';
-   const details={...spec,reason,correlation:corr,template:match?.id?digest(match.id):null};
+   const details={...spec,reason,...((reason==='awaiting_runtime_proof'||reason==='wrong_version'&&product==='reading_homework'&&['RH10','RH12'].includes(spec?.pack))?{registrationVersion:receipt.version}:{}),correlation:corr,template:match?.id?digest(match.id):null};
    const fields=[course,issue,product,code,source,phase,scheduled,details];
-   const result=await pool.query(insert,[...fields,digest(fields)]);
+   // Re-reading the same source must not manufacture a conflict with a pre-upgrade notice.
+   let fingerprint=digest(fields);
+   if(reason==='awaiting_runtime_proof'){
+    const {registrationVersion,...prior}=details;
+    fingerprint=digest([...fields.slice(0,7),{...prior,reason:'wrong_version'}]);
+   }
+   const result=await pool.query(insert,[...fields,fingerprint]);
    if(result.rows.length)log({stage:'k67_delivery',phase,reason,correlation:corr,sourceAt:source,
     observedAt:new Date(result.rows[0].observed_at).toISOString()});
   }catch{

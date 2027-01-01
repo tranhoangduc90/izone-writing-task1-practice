@@ -24,11 +24,18 @@ export function createReading67HomeworkOwner({url,key,headerName='x-reading-owne
   if(reverse?(payload.courseId!==input.courseId||payload.googleUserId!==input.googleUserId):(payload.classId!==input.classId||payload.studentRef!==input.studentRef))fail('OWNER_MISMATCH',403);
   return {...payload,sourceRevision};
  }
+ async function timed(stage,operation,documents=0){
+  try{return await operation();}
+  catch(error){
+   if(error?.name!=='TimeoutError')throw error;
+   throw new WebGradingError('DOC_TIMEOUT',503,{lookup:stage+'_timeout',documents});
+  }
+ }
  async function classroom(path,params={},deadline=clock()+40000){
   const remaining=deadline-clock();if(remaining<=0)fail('HOMEWORK_LOOKUP_TIMEOUT',503);
   const token=await auth.getAccessToken(),endpoint=new URL('https://classroom.googleapis.com/v1/'+path);
   for(const [k,v] of Object.entries(params))if(v!==undefined)endpoint.searchParams.set(k,v);
-  const r=await fetcher(endpoint.href,{headers:{Authorization:'Bearer '+(typeof token==='string'?token:token.token)},signal:AbortSignal.timeout(Math.min(10000,remaining))});
+  const r=await timed(path.includes('studentSubmissions')?'submissions':'coursework',()=>fetcher(endpoint.href,{headers:{Authorization:'Bearer '+(typeof token==='string'?token:token.token)},signal:AbortSignal.timeout(Math.min(10000,remaining))}));
   if(!r.ok)throw withRetryAfter(new WebGradingError('HOMEWORK_HTTP_'+r.status,503),r);return r.json();
  }
  async function list(path,field,params,deadline){
@@ -64,7 +71,7 @@ export function createReading67HomeworkOwner({url,key,headerName='x-reading-owne
   const checkIssued=await checkLegacyOwner?.(result);
   if(checkIssued)Object.defineProperty(result,'checkIssued',{value:checkIssued});
   if(!deferDocumentCheck){
-   const doc=await docs.read(target.documentId);
+   const doc=await timed('verify_document',()=>docs.read(target.documentId));
    checkIssued?.(doc);
    locate(doc,{document_id:target.documentId,tab_id:target.tabId,code:metadata.code});
   }
@@ -90,8 +97,8 @@ export function createReading67HomeworkOwner({url,key,headerName='x-reading-owne
      if(checkLegacyOwner)await checkLegacyOwner({...identity,courseId:source.courseId,courseWorkId:s.courseWorkId,
       submissionId:s.id,documentId,googleUserId:source.googleUserId});
      const remaining=deadline-clock();
-     if(remaining<=0)fail('HOMEWORK_LOOKUP_TIMEOUT',503);
-     const doc=await docs.read(documentId,{timeoutMs:remaining});
+     if(remaining<=0)throw new WebGradingError('HOMEWORK_LOOKUP_TIMEOUT',503,{lookup:'document_timeout',documents:documents.size});
+     const doc=await timed('document',()=>docs.read(documentId,{timeoutMs:remaining}),documents.size);
      if(doc.documentId!==documentId)fail('DOC_IDENTITY_MISMATCH');
      documents.set(documentId,homeworkMarkerTabs(doc,metadata.code));
     }
@@ -103,7 +110,7 @@ export function createReading67HomeworkOwner({url,key,headerName='x-reading-owne
     if(targets.size>1)fail('DOC_STATUS_AMBIGUOUS');
    }
   }
-  if(!targets.size)fail('HOMEWORK_NOT_FOUND');
+  if(!targets.size)throw new WebGradingError('HOMEWORK_NOT_FOUND',409,{lookup:documents.size?'no_marker':'no_attachment',documents:documents.size});
   return verify(targets.values().next().value,options);
  }
  return {verify,resolve,checkLegacyOwner,resolveClassroom:input=>mapping(input,true)};

@@ -60,7 +60,9 @@ export function verifyClassroomCopy(auth,{fetcher=fetch}={}) {
     if(nativeHomework){
       if(assignment.workType!=='ASSIGNMENT'||!Array.isArray(assignment.materials)||templates.length>20)
         throw Object.assign(new Error('CLASSROOM_COPY_NOT_VERIFIED'),{code:'CLASSROOM_COPY_NOT_VERIFIED'});
-      return {templates,submissionState:copy.state};
+      const proof={templates,submissionState:copy.state};
+      Object.defineProperty(proof,'observedVersion',{value:assignment.updateTime});
+      return proof;
     }
     return speakingSnapshot;
   };

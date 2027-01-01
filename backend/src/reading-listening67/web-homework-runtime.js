@@ -1,3 +1,4 @@
+import {directEvidence} from './delivery67.mjs';
 /**
  * Khởi tạo hàng Docs riêng từ cấu hình private. Bản thử chỉ chấp nhận danh sách
  * hồ sơ giả được ghim; đường Classroom thật dùng owner V1 và không tự bật.
@@ -137,6 +138,10 @@ export async function createReading67HomeworkRuntime({config,db,content,identity
   };
  }
  const ownerEntry=createReading67OwnerEntry({db,identity,ownerSource,metadata,policy:config.ownerEntry});
+ if(ownerEntry&&config.owner.kind==='http'&&legacySource){
+  ownerEntry.delivery=directEvidence({db,metadata,issuedLink,docs,locate,
+   verify:t=>owner.resolve({courseId:t.classId,ownerId:t.studentRef,code:t.code,version:t.version},t,{deferDocumentCheck:true})});
+ }
  const product=content.code.startsWith('67-listening-')?'listening-homework':'reading-homework';
  const sharedWriter=sharedDocs&&createHomeworkSharedStatusWriter({db,product,managedCodes,...sharedDocs});
  const classroomWriter=classroomSharedDocs&&createHomeworkSharedStatusWriter({db,product,...classroomSharedDocs});

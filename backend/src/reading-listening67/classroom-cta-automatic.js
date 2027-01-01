@@ -136,7 +136,7 @@ export function writingIsolationMode(mode='0'){
 
 export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallbackDocs, adapters,
   maxCourses = 12, maxAssignments = 12, maxCopies = 4, maxScheduleCourses = 0,
-  log = () => {}, clock = Date.now, classroomSchedules, quotaRetry, isolateWriting=true, reduceReads=false, activation, cadence, readScope, readPaused,
+  log = () => {}, clock = Date.now, classroomSchedules, deliveryJournal, quotaRetry, isolateWriting=true, reduceReads=false, activation, cadence, readScope, readPaused,
   withReason=(_details,action)=>action() }) {
   if ((fallbackGet !== undefined && typeof fallbackGet !== 'function') ||
       (fallbackDocs !== undefined && (typeof fallbackGet !== 'function' || typeof fallbackDocs?.read !== 'function')) ||
@@ -157,7 +157,7 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
     ...(product.priorityCourseIds ?? []),
   ]));
   const readOnly = products.every(product => product.readOnly);
-  const scheduleObservers = products.filter(product => product.observesSchedules);
+  const scheduleObservers = products.filter(product => product.observesSchedules || deliveryJournal?.accepts(product.name));
   const createReaders=()=>[get,fallbackGet].filter(Boolean).map((accountGet,accountIndex)=>{
     const read=cadence?createInventoryMemo(accountGet).get:accountGet;
     return {accountIndex,readClassroom:accountGet,docs:accountIndex===1&&fallbackDocs?fallbackDocs:docs,
@@ -243,14 +243,20 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
     let complete=true;
     const permitted = scheduleObservers.filter(product => product.includes(audience,course.courseId));
     if (!permitted.length) return;
-    for await (const observed of reader.inventory.draftSchedules(course.courseId)) {
+    for await (const observed of reader.inventory.draftSchedules(course.courseId,{includeUnattached:!!deliveryJournal})) {
       const candidates = permitted.filter(product => product.includes(audience,course.courseId, observed.courseWorkId));
       if (!candidates.length) continue;
       try {
+        // A draft that lost its copy must supersede its old schedule in the
+        // delivery report, without changing existing classroom release rules.
+        const legacy = observed.templateIds?.length!==0 ? candidates.filter(product => product.observesSchedules) : [];
+        const matches = new Map();
         let supported = false;
         if (observed.scheduledAt !== null) {
-          for (const product of candidates) {
-            if ((await templateMatches(audience,observed.templateIds, product, observed, reader, draftTemplateCacheMs)).some(match => !match.errorCode)) {
+          for (const product of legacy) {
+            const found = await templateMatches(audience,observed.templateIds,product,observed,reader,draftTemplateCacheMs);
+            matches.set(product,found);
+            if (found.some(match=>!match.errorCode)) {
               supported = true;
               break;
             }
@@ -258,7 +264,21 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
         }
         await audience.revalidate(course.courseId);
         if (supported) await classroomSchedules.capture(observed);
-        else await classroomSchedules.clearIfObserved(observed);
+        else if (legacy.length) await classroomSchedules.clearIfObserved(observed);
+
+        // Do not change the existing release policy when observing Homework.
+        for (const product of candidates) {
+          if (!deliveryJournal?.accepts(product.name)) continue;
+          if (observed.scheduledAt === null) {
+            await deliveryJournal.observe(observed,product.name,null,'schedule_removed');
+            continue;
+          }
+          const found = matches.get(product) ??
+            await templateMatches(audience,observed.templateIds,product,observed,reader,draftTemplateCacheMs);
+          await audience.revalidate(course.courseId);
+          if (!found.length) await deliveryJournal.observe(observed,product.name,null,'schedule_removed');
+          for (const match of found) await deliveryJournal.observe(observed,product.name,match,'scheduled');
+        }
       } catch (error) {
         if (throttled(error)) throw error;
         complete=false;
@@ -640,6 +660,7 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
             }
             let assignmentStep = 'register_assignment';
             try {
+              if (!readOnly) await deliveryJournal?.observe(item,product.name,match,'published');
               if (!product.readOnly && beforeRollout) logScope.writeDeferred = 'before_rollout';
               if (match.errorCode) throw Object.assign(Error(match.errorCode), {code:match.errorCode});
               result.assignments++;
@@ -655,6 +676,8 @@ export function createAutomaticClassroomCtaScan({ get, fallbackGet, docs, fallba
                 || typeof receipt.className !== 'string' || !receipt.className || (readOnly && receipt.created)) {
                 throw Object.assign(Error('CTA_ASSIGNMENT_REGISTRATION_UNVERIFIED'), {code:'CTA_ASSIGNMENT_REGISTRATION_UNVERIFIED'});
               }
+              if (!readOnly && receipt.status==='registered')
+                await deliveryJournal?.observe(item,product.name,match,'registered',receipt);
               if (receipt.created) result.created++;
               assignmentStep = 'discover_copies';
               if(!native)await checkScope();

@@ -1,3 +1,4 @@
+import {deliveryEvidence} from './delivery67.mjs';
 import {reviewerSubject} from './web-review-store.mjs';
 import {addSupport,teacherReport67,entryMode67} from './support-homework.js';
 import {SupportError,lib as lib67} from './support67.js';
@@ -38,6 +39,11 @@ export async function authenticateReading67Homework(q,{authenticate,ownerEntry,c
   if(!legacy)throw new WebGradingError('WEB_UNAUTHORIZED',401);
   if(docId&&classroomHomework&&await classroomHomework.entry(docId))throw new WebGradingError('WEB_UNAUTHORIZED',401);
   if(docId&&ownerEntry)await ownerEntry.assert(docId,legacy);
+  if(review&&ownerEntry?.delivery&&process.env.K67_DELIVERY_RULES){
+    const person={...legacy};
+    Object.defineProperty(person,deliveryEvidence,{value:()=>ownerEntry.delivery(legacy,docId)});
+    return person;
+  }
   return legacy;
 }
 export function createReading67WebRouter({sc3,store,content,grader,authenticate,identity,config={},homework,registerCta,adminKey,practice,ownerEntry,classroomHomework,registerClassroomCopy,journal,materialsSupport,materialsRevisions,butterflies,support67Stores}){

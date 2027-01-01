@@ -17,6 +17,7 @@ import { createCtaCadence } from '../src/reading-listening67/classroom-cta-caden
 import { createCtaActivation } from '../src/reading-listening67/classroom-cta-activation.js';
 import { createCtaActivationStore } from '../src/reading-listening67/classroom-cta-activation-store.js';
 import { createK67NativeStore } from '../src/reading-listening67/classroom-cta-native-store.js';
+import { loadDeliveryJournal } from '../src/reading-listening67/classroom-cta-delivery.mjs';
 import { createAutomaticClassroomCtaScan, writingIsolationMode } from '../src/reading-listening67/classroom-cta-automatic.js';
 import { createWritingHomeworkCatalog } from '../src/reading-listening67/classroom-cta-writing-homework.js';
 import { createSpeakingCtaInventoryAdapter } from '../src/reading-listening67/classroom-cta-speaking-inventory.js';
@@ -394,6 +395,7 @@ const practiceVerifier=Object.keys(practiceProducts).length?createPracticeVerifi
   readers:[classroomGet,classroomFallbackGet].filter(Boolean),log}):undefined;
 const runAutomatic = autoAdapters.length ? createAutomaticClassroomCtaScan({
   get:classroomGet,fallbackGet:classroomFallbackGet,docs:templateDocs,fallbackDocs:fallbackTemplateDocs,
+  deliveryJournal:loadDeliveryJournal(pool,log),
   adapters:autoAdapters,log,classroomSchedules:practiceReleaseObservation,maxScheduleCourses:config.practiceClassroomScheduleCourses ?? 0,
   ...automaticScan, reduceReads:process.env.K67_CTA_REDUCE_READS==='1', isolateWriting:writingIsolationMode(process.env.K67_CTA_ISOLATE_WRITING), readPaused, quotaRetry: quotaStore, activation, cadence, withReason,
   readScope:createAutomaticCtaScope({read67:readClasses,read56:createK56ClassReader(mappingPool)}),

@@ -1,3 +1,4 @@
+import {deliveryEvidence} from './delivery67.mjs';
 import {randomBytes} from 'node:crypto';
 import {sha256, WebGradingError} from './web-grader.js';
 import {isClassroomHomeworkScope} from './web-classroom-homework-source.js';
@@ -258,7 +259,20 @@ export function createClassroomHomework({db, source, metadata, verifyGoogle, rea
     const target = rows[0]?.target;
     if (!target) return null;
     if (describe) {
-      const learner = {...(await source.verify(target, null, readIssuedLink)).student, classroomHomework: true};
+      const dynamic=includeMaterialsAuthority && Boolean(process.env.K67_DELIVERY_RULES);
+      const verified=await source.verify(target,null,readIssuedLink,{observeIssuedLink:dynamic});
+      const learner={...verified.student,classroomHomework:true};
+      if(dynamic && target.authorityClassId && target.authorityStudentRef){
+        Object.defineProperty(learner,deliveryEvidence,{value:async()=>{
+          const registration=await db.query('SELECT registered_at,source_version FROM '+assignmentTable+
+            ' WHERE course_id=$1 AND coursework_id=$2 AND assignment_code=$3 AND content_version=$4 AND template_document_id=$5',
+            [target.courseId,target.courseWorkId,target.code,target.version,target.templateDocumentId]);
+          if(registration.rows.length!==1)return;
+          const record=registration.rows[0];
+          return {target,registeredAt:new Date(record.registered_at).getTime(),sourceAt:new Date(record.source_version).getTime(),
+            observedVersion:verified.observedVersion,linkVerified:await verified.verifyEntryLink()};
+        }});
+      }
       if (includeMaterialsAuthority && target.authorityClassId && target.authorityStudentRef) {
         Object.defineProperty(learner, materialsAuthority, {value: {
           classId: target.authorityClassId,

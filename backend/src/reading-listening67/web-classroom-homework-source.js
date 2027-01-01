@@ -214,7 +214,7 @@ export function createClassroomHomeworkSource({auth, docs, locate, metadata, aut
       fail('CLASSROOM_HOMEWORK_SUBMITTED_LINK_UNVERIFIED',403);
   }
 
-  async function attest(event, previous = null, account = null, readIssuedLink = null, requireIssuedLink = false) {
+  async function attest(event, previous = null, account = null, readIssuedLink = null, requireIssuedLink = false, observeIssuedLink = false) {
     const {courseId,courseWorkId,submission,googleUserId,documentId,scope,source,course,student,email,transferred}=
       await verifyCustody(event,previous,account,readIssuedLink);
     let issuedLink;
@@ -243,7 +243,22 @@ export function createClassroomHomeworkSource({auth, docs, locate, metadata, aut
       if(doc.documentId!==documentId||readMarker(doc,documentId)!==tabId)fail('DOC_TARGET_CHANGED');
       checkIssuedLink(doc,documentId,tabId,issuedLink,'classroom_homework');
     }});
-    return {target, scope: {...scope, code: metadata.code, version: metadata.version},
+    // The source and owner have passed the original checks. Reuse this document,
+    // and defer the extra query until a new support decision is actually needed.
+    const verifyEntryLink=async()=>{
+      if(issuedLink)return true;
+      if(!previous)return false;
+      const link=await readIssuedLink(previous);
+      if(typeof link!=='string'||!link.startsWith('https://'))return false;
+      try{
+        checkIssuedLink(document,documentId,tabId,link,'classroom_homework');
+        return true;
+      }catch(error){
+        if(error.code==='CLASSROOM_HOMEWORK_SUBMITTED_LINK_UNVERIFIED')return false;
+        throw error;
+      }
+    };
+    return {...(observeIssuedLink?{verifyEntryLink,observedVersion:source.observedVersion}:{}),target, scope: {...scope, code: metadata.code, version: metadata.version},
       ...(requireIssuedLink&&learner.state==='mapped'?{erpSelection:{classId:learner.classId,studentRef:learner.studentRef,
         classCode:learner.classCode,name:student.profile.name.fullName}}:{}),
       student: {ownerId: scope.ownerId, courseId: scope.courseId, erpId: null,
@@ -252,12 +267,12 @@ export function createClassroomHomeworkSource({auth, docs, locate, metadata, aut
 
   return {
     checkLegacyOwner, attest, inspectAssignment, assertTargetAuthority,
-    async verify(target, account, readIssuedLink, {requireIssuedLink = false} = {}) {
+    async verify(target, account, readIssuedLink, {requireIssuedLink = false, observeIssuedLink = false} = {}) {
       if (target?.sourceMode !== 'classroom_homework') fail('DOC_IDENTITY_MISMATCH');
       return attest({
         classroom_course_id: target.courseId, coursework_id: target.courseWorkId, submission_id: target.submissionId,
         student_id: target.googleUserId, doc_id: target.documentId,
-      }, target, account, readIssuedLink, requireIssuedLink);
+      }, target, account, readIssuedLink, requireIssuedLink, observeIssuedLink);
     },
   };
 }

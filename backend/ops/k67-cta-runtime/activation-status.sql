@@ -86,3 +86,53 @@ SELECT split_part(work_key,'/',1) AS course_id,split_part(work_key,'/',2) AS cou
        WHEN NOT has_baseline THEN 'AWAITING_BASELINE'
        ELSE 'WATCHING' END AS watch
 FROM watches ORDER BY next_poll;
+
+-- Activation is not evidence of a displayed review. Compare the hash below
+-- with the owning service's first-entry report. Never count absent rows as 0.
+WITH targets AS (
+ SELECT course_id,coursework_id,product,code,source_version,
+   count(*) FILTER (WHERE status='verified' AND verified_at IS NOT NULL) AS verified_links,
+   max(verified_at) FILTER (WHERE status='verified') AS last_readback
+ FROM reading_listening67.cta_activation_target
+ WHERE product IN ('reading_practice','listening_practice','reading_homework','listening_homework')
+ GROUP BY course_id,coursework_id,product,code,source_version
+), source AS (
+ SELECT w.*,t.verified_links,t.last_readback
+ FROM reading_listening67.cta_activation_work w
+ LEFT JOIN targets t USING(course_id,coursework_id,product,code,source_version)
+ WHERE w.product IN ('reading_practice','listening_practice','reading_homework','listening_homework')
+), checks AS (
+ SELECT course_id,coursework_id,product,code,n.details->>'pack' AS pack,n.details->>'correlation' AS correlation,
+   n.source_at,n.observed_at,n.scheduled_at,n.phase,w.expected,w.copies,w.verified_links,w.last_readback,w.next_check,
+   CASE
+    WHEN n.phase IS NULL THEN 'unobserved'
+    WHEN n.reason='source_conflict' THEN n.reason
+    WHEN n.phase='schedule_removed' THEN 'schedule_removed'
+    WHEN n.reason NOT IN ('awaiting_individual_copy','awaiting_publication','awaiting_registration') THEN n.reason
+    WHEN n.phase='scheduled' AND n.scheduled_at<=now() THEN 'check_publication'
+    WHEN n.phase<>'registered' THEN n.reason
+    WHEN w.source_version IS NULL OR w.source_version !~ '(Z|[+-][0-9]{2}:[0-9]{2})$' THEN 'missing_source'
+    WHEN w.source_version::timestamptz<>n.source_at THEN 'recheck_revision'
+    WHEN w.content_version IS DISTINCT FROM n.details->>'version' THEN 'wrong_version'
+    WHEN w.expected IS NULL OR w.expected<=0 THEN 'check_roster'
+    WHEN w.copies IS DISTINCT FROM w.expected THEN 'check_individual_copy'
+    WHEN w.verified_links IS DISTINCT FROM w.expected::bigint OR w.reason IS NOT NULL THEN 'check_issued_link'
+    ELSE 'links_verified_check_entry' END AS outcome
+ FROM reading_listening67.k67_delivery_current n
+ FULL JOIN source w USING(course_id,coursework_id,product,code)
+)
+SELECT course_id,coursework_id,product,code,pack,correlation,phase,outcome,
+ expected,copies,verified_links,
+ source_at AT TIME ZONE 'Asia/Ho_Chi_Minh' AS source_vn,
+ observed_at AT TIME ZONE 'Asia/Ho_Chi_Minh' AS observed_vn,
+ scheduled_at AT TIME ZONE 'Asia/Ho_Chi_Minh' AS scheduled_vn,
+ last_readback AT TIME ZONE 'Asia/Ho_Chi_Minh' AS last_readback_vn,
+ next_check AT TIME ZONE 'Asia/Ho_Chi_Minh' AS next_check_vn,
+ CASE WHEN outcome IN ('missing_version','wrong_version','wrong_product','unknown_pack') THEN 'catalog'
+      WHEN outcome IN ('template_changed','ambiguous_template') THEN 'assignment_template'
+      WHEN outcome IN ('check_individual_copy','check_issued_link') THEN 'issued_document'
+      WHEN outcome='links_verified_check_entry' THEN 'service_entry_log'
+      WHEN outcome='check_roster' THEN 'class_membership'
+      WHEN outcome='schedule_removed' THEN 'no_new_grant'
+      ELSE 'source_and_scan_log' END AS inspect
+FROM checks ORDER BY product,course_id,coursework_id,code;

@@ -102,7 +102,7 @@ export function createClassroomCtaInventory({ get, maxPages = 100 }) {
     }
   }
 
-  async function* draftSchedules(courseId) {
+  async function* draftSchedules(courseId,{includeUnattached=false}={}) {
     requireSource(numericId(courseId),'CLASSROOM_SCOPE_INVALID');
     const seen=new Set();
     const path='courses/'+courseId+'/courseWork';
@@ -116,7 +116,7 @@ export function createClassroomCtaInventory({ get, maxPages = 100 }) {
       if(work.workType!=='ASSIGNMENT')continue;
       const templateIds=(work.materials||[]).map(item=>item.driveFile)
         .filter(material=>material?.shareMode==='STUDENT_COPY').map(material=>material.driveFile?.id);
-      if(!templateIds.length)continue;
+      if(!templateIds.length&&!includeUnattached)continue;
       requireSource(templateIds.every(id=>typeof id==='string'&&/^[A-Za-z0-9_-]{20,200}$/.test(id))&&
         new Set(templateIds).size===templateIds.length,'CLASSROOM_COPY_TEMPLATE_INVALID');
       requireSource(work.scheduledTime==null||versioned(work.scheduledTime),'CTA_PRACTICE_CLASSROOM_RELEASE_INVALID');

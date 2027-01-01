@@ -1,3 +1,4 @@
+import {enrollmentPolicy,recordEntry,reportEntry,ruleFor} from './delivery67.mjs';
 import {homeworkEnabled} from './rollout67.mjs';
 import {lib,readProgress67,runStep,clipData,supportKey,SupportError} from './support67.js';
 import {materialsAuthority} from './materials-support.js';
@@ -27,18 +28,39 @@ async function readState(db,id){
  return (await db.query('SELECT state FROM k67_support_progress WHERE scope=$1',[id])).rows[0]?.state;
 }
 
-async function pinMode({db,reader},member,subjects,pack,draft,enabled,enter){
+const selectedMode=state=>state.mode==='unavailable'?undefined:state.mode==='review';
+async function pinMode({db,reader},member,subjects,pack,draft,enabled,enter,person){
  // Pin once on entry, even if the student first enters in standard mode.
  // Never write a decision during a teacher read or use the classifier on a prior run.
  const key=supportKey([...subjects,'entry'],pack);
  const prior=await readState(db,key);
- if(prior)return prior.mode==='review';
+ if(prior)return selectedMode(prior);
  if(await readState(db,supportKey(subjects,pack)))return true;
- if(!enabled||activeDraft(draft))return undefined;
+ if(activeDraft(draft))return undefined;
+ const rule=ruleFor(pack);
+ let delivery=enter?await enrollmentPolicy(pack,person,member,rule,Date.now(),draft.runNo||1):undefined;
+ if(delivery&&rule.mode==='observe'){
+  reportEntry('k67_delivery_observed',pack,delivery.reason,{...delivery.receipt,legacy:enabled});
+  delivery=undefined;
+ }
+ if(delivery && delivery.reason!=='verified'){
+  if(!enter)return undefined;
+  return selectedMode(await recordEntry(db,key,delivery.reason,pack,delivery.receipt));
+ }
+ if(!enabled&&!delivery)return undefined;
  const subject={test:latestCompleteK67Policy,classId:String(member.courseId),contactId:member.erpId};
- const result=await reader(subject,{signal:AbortSignal.timeout(2500)});
- if(result.classId!==subject.classId||result.contactId!==subject.contactId||result.test!==subject.test||
-    !['needs_support','standard','pending'].includes(result.decision))throw Error('K67_CLASSIFICATION');
+ let result;
+ try{result=await reader(subject,{signal:AbortSignal.timeout(2500)})}
+ catch(error){
+  if(!delivery)throw error;
+  return selectedMode(await recordEntry(db,key,'classification_unavailable',pack,delivery.receipt));
+ }
+ if(!result||result.classId!==subject.classId||result.contactId!==subject.contactId||result.test!==subject.test||
+    !['needs_support','standard','pending'].includes(result.decision)){
+  if(!delivery)throw Error('K67_CLASSIFICATION');
+  return selectedMode(await recordEntry(db,key,'classification_invalid',pack,delivery.receipt));
+ }
+ if(delivery && enter)return selectedMode(await recordEntry(db,key,result.decision,pack,delivery.receipt));
  const review=result.decision==='needs_support';
  if(!enter)return review;
  await db.query('INSERT INTO k67_support_progress(scope,state) VALUES($1,$2) ON CONFLICT DO NOTHING',
@@ -66,7 +88,7 @@ async function resolve(q,{content,identity,store,scope,support67Stores,sc3},ente
  const services=support67Stores??connections();
  const enabled=homeworkEnabled(lib,content,person,a.classId);
  const enter=q.path==='/lesson'||q.path==='/support67';
- const selected=await pinMode(services,member,subjects,pack,draft,enabled,enter);
+ const selected=await pinMode(services,member,subjects,pack,draft,enabled,enter,person);
  if(selected!==undefined)q.mode67=selected?'needs_support':'standard';
  if(!selected)return null;
  return {db:services.db,subjects,pack,run:supportKey(subjects,pack)};

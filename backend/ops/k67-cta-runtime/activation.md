@@ -60,3 +60,11 @@ Quy tắc này thay hướng dẫn quét nháp toàn bộ danh mục giáo viên
 Đếm mỗi lượt một lần theo `run_id` của `cta_automatic_slot`. Với `automatic_classroom_scan`, ưu tiên `time_budget`, tiếp đến `quota` khi công việc bị hoãn, rồi mã đã lọc của biên nhận đầu trong `failure_details`. Chỉ khi thiếu mã mới lấy `link_conflict`, `copy_review` hoặc nhãn chung `inventory`. Dùng danh sách chi tiết khi một lượt có nhiều lỗi. Một lượt chưa hoàn tất không chứng minh Classroom bị giới hạn hoặc một học viên thiếu nút.
 
 Khi đọc nhật ký cũ có `partialReason=inventory`, nối theo mã lượt rồi ưu tiên `failure_details -> 0 ->> 'code'` nếu có. Không ghi đè nhật ký cũ. Đối chiếu trạng thái nguồn và từng đích trước khi thử lại.
+
+## Đối soát ôn trước theo lần giao và lượt vào bài
+
+Trong thư mục backend chạy `node ops/k67-cta-runtime/delivery-alerts.mjs < report-input.json` với đầu vào riêng tư, chỉ đọc. Lưu JSON trả về cùng kỳ báo cáo để dùng làm previous ở kỳ tiếp. Không chạy với quyền ghi của dịch vụ. Công cụ không tự gửi tin hoặc thay đổi lịch.
+
+- asOf là cuối kỳ có múi giờ. delivery là các dòng trạng thái lần giao từ activation-status.sql. entries là sự kiện đã chọn của bốn dịch vụ trong kỳ, gồm k67_entry_committed. correlation ghép đúng lần giao, scope phân biệt từng lượt. Chỉ dùng khóa băm trong báo cáo. Không suy ra đã thấy giao diện từ việc máy chủ đã chốt.
+- Nguồn thiếu hoặc không đọc đủ phải truyền null thay vì mảng rỗng. Kiểm unknown trước khi báo số lượng. deliveries và runs là số sự cố còn mở theo từng loại. events chỉ giữ thay đổi cần báo trong kỳ. Đối soát active dù events rỗng.
+- readbacks chỉ dùng sau khi kiểm đúng nguồn và lần giao. Mỗi dòng phải có id, correlation, scope khớp sự cố, at sau khi phát hiện tới hết kỳ, verified bằng true và receipt là SHA256 của biên nhận. Với lượt cá nhân cần thêm preserved bằng true sau khi xác minh lượt cũ nguyên vẹn. Chưa đủ chứng cứ thì giữ sự cố mở. Không giao lại, sửa lượt hay chấm lại để đóng cảnh báo.

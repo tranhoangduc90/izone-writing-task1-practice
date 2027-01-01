@@ -1,3 +1,7 @@
+export function readingDocsLimit(code, attempts, lookup) {
+  if (code === 'HOMEWORK_NOT_FOUND' && lookup === 'no_marker') return attempts >= 3;
+  return attempts >= 8;
+}
 import {confirmDocument} from './web-review-store.mjs';
 import {sentenceDocs} from './sc3/native-docs.mjs';
 /**
@@ -190,11 +194,16 @@ export function createReading67Homework({db,metadata,pageBase,owner,docs,managed
    const missing=code==='HOMEWORK_NOT_FOUND';
    const recoverable=/^(?:DOC_(?:WRITE_UNAVAILABLE|TIMEOUT|NO_WRITABLE_ACCOUNT|TRANSPORT_UNAVAILABLE|NEEDS_RECONCILIATION|GOOGLE_AUTH_UNAVAILABLE|DOCUMENT_BUSY)|OWNER_SOURCE_UNAVAILABLE|COURSE67_SCOPE_UNAVAILABLE|(?:DOC|HOMEWORK)_HTTP_(?:429|5\d\d)|HOMEWORK_LOOKUP_TIMEOUT)$/.test(code);
    const hard=/^(?:DOC_(?:IDENTITY|TAB|CODE|STATUS|CTA|MANUAL|LINK|RANGE|TARGET)|CLASSROOM_HOMEWORK_REQUIRES_ERP_REVIEW|CLASSROOM_HOMEWORK_SUBMITTED_|OWNER_MISMATCH|DOCUMENT_OWNER_MISMATCH|HOMEWORK_LESSON_MISMATCH|DOC_HTTP_40[134]|HOMEWORK_HTTP_40[134])/.test(code);
-   const blocked=hard||(!missing&&!recoverable&&job.attempts>=8);
+   const blocked=hard||(metadata.code.startsWith('67-reading-')
+     ?readingDocsLimit(code,job.attempts,error.details?.lookup)
+     :!missing&&!recoverable&&job.attempts>=8);
    const delay=missing?300:recoverable
     ?homeworkRetrySeconds([60,300,900][job.attempts-1]||3600,error.retryAfter,clock())
     :Math.min(300,2**job.attempts);
    const updated=await db.query("UPDATE reading_listening67.web_homework_job SET status=$3,error_code=$4,available_at=now()+$5*interval '1 second',lease_until=NULL WHERE id=$1 AND lease_id=$2 AND status='processing' RETURNING id",[job.id,job.leaseId,blocked?'blocked':'pending',code,delay]);
+   if(blocked&&updated.rows.length&&metadata.code.startsWith('67-reading-'))console.warn(JSON.stringify({
+     event:'reading67_docs_reconciliation_required',jobId:job.id,assignmentCode:metadata.code,
+     code,attempts:job.attempts,lookup:error.details?.lookup,documents:error.details?.documents}));
    if(recoverable&&job.attempts===4&&updated.rows.length)console.warn(JSON.stringify({event:'reading67_docs_recovery_delayed',code,assignmentCode:metadata.code,jobId:job.id}));
   }
   return true;

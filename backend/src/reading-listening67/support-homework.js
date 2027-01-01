@@ -147,3 +147,5 @@ export async function teacherReport67(content,p,draft,identity,support67Stores){
  await p.assertCurrent?.();
  return supportReport67?{supportReport67}:{};
 }
+
+export function materialsReceiptDb(stores){return (stores??connections()).db;}

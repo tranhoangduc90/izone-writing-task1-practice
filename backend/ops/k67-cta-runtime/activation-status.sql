@@ -103,25 +103,34 @@ WITH targets AS (
  WHERE w.product IN ('reading_practice','listening_practice','reading_homework','listening_homework')
 ), checks AS (
  SELECT course_id,coursework_id,product,code,n.details->>'pack' AS pack,n.details->>'correlation' AS correlation,
+   w.content_version AS registration_version,n.details->>'version' AS expected_version,compatible,
    n.source_at,n.observed_at,n.scheduled_at,n.phase,w.expected,w.copies,w.verified_links,w.last_readback,w.next_check,
    CASE
     WHEN n.phase IS NULL THEN 'unobserved'
     WHEN n.reason='source_conflict' THEN n.reason
     WHEN n.phase='schedule_removed' THEN 'schedule_removed'
-    WHEN n.reason NOT IN ('awaiting_individual_copy','awaiting_publication','awaiting_registration') THEN n.reason
+    WHEN n.reason NOT IN ('awaiting_individual_copy','awaiting_publication','awaiting_registration') AND NOT (compatible AND n.reason IN ('wrong_version','awaiting_runtime_proof')) THEN n.reason
     WHEN n.phase='scheduled' AND n.scheduled_at<=now() THEN 'check_publication'
     WHEN n.phase<>'registered' THEN n.reason
     WHEN w.source_version IS NULL OR w.source_version !~ '(Z|[+-][0-9]{2}:[0-9]{2})$' THEN 'missing_source'
     WHEN w.source_version::timestamptz<>n.source_at THEN 'recheck_revision'
-    WHEN w.content_version IS DISTINCT FROM n.details->>'version' THEN 'wrong_version'
+    WHEN w.content_version IS DISTINCT FROM n.details->>'version' AND NOT compatible THEN 'wrong_version'
     WHEN w.expected IS NULL OR w.expected<=0 THEN 'check_roster'
     WHEN w.copies IS DISTINCT FROM w.expected THEN 'check_individual_copy'
     WHEN w.verified_links IS DISTINCT FROM w.expected::bigint OR w.reason IS NOT NULL THEN 'check_issued_link'
     ELSE 'links_verified_check_entry' END AS outcome
  FROM reading_listening67.k67_delivery_current n
  FULL JOIN source w USING(course_id,coursework_id,product,code)
+ CROSS JOIN LATERAL (SELECT COALESCE(n.product='reading_homework' AND n.phase='registered'
+  AND (n.details->>'registrationVersion' IS NULL OR n.details->>'registrationVersion'=w.content_version)
+  AND ((n.code='67-reading-materials-beyond-concrete-matching-information-nen-cap-1'
+        AND n.details->>'version'='materials-mi-nen-l1-20261209-v2'
+        AND w.content_version='materials-mi-nen-l1-prototype-20261022-v1')
+    OR (n.code='67-reading-homework-butterflies-britain-tfng'
+        AND n.details->>'version'='butterflies-tfng-l12-20261216-v2'
+        AND w.content_version='butterflies-tfng-l12-20261027-v1')),false) AS compatible) versions
 )
-SELECT course_id,coursework_id,product,code,pack,correlation,phase,outcome,
+SELECT course_id,coursework_id,product,code,pack,correlation,phase,outcome,registration_version,expected_version,compatible,
  expected,copies,verified_links,
  source_at AT TIME ZONE 'Asia/Ho_Chi_Minh' AS source_vn,
  observed_at AT TIME ZONE 'Asia/Ho_Chi_Minh' AS observed_vn,
